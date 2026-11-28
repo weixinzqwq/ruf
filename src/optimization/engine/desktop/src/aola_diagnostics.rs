@@ -126,8 +126,6 @@ impl PerformanceLog {
                 "skipBattleBackdropRequested":std::env::var("AOLA_SKIP_BATTLE_BACKDROP").as_deref() == Ok("1"),
                 "optimizeBackpackRequested":std::env::var("AOLA_OPTIMIZE_BACKPACK").as_deref() == Ok("1"),
                 "longRunMaintenance":ruffle_render::backend::aola_long_run_maintenance(),
-                "hideNoticeRequested":std::env::var("AOLA_HIDE_NOTICE").as_deref() == Ok("1"),
-                "blockSkillRequested":std::env::var("AOLA_BLOCK_SKILL").as_deref() == Ok("1"),
                 "dxgiCachePressureRequested":std::env::var("AOLA_DXGI_CACHE_PRESSURE").as_deref() == Ok("1")},
             "processResourceWorker":{
                 "completedJobs":ruffle_core::aoqi_work::BACKGROUND_JOBS.load(Ordering::Relaxed),

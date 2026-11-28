@@ -241,30 +241,24 @@ impl ActivePlayer {
             navigator.with_aola_cache(root.join("cache")).expect("Cannot initialize Aola resource cache")
                 .with_aola_weekly_patches(root)
         } else {navigator};
-        let hide_notice = preferences.cli.aola_host
-            && std::env::var_os("AOLA_HIDE_NOTICE").as_deref() == Some(std::ffi::OsStr::new("1"));
-        let block_skill = preferences.cli.aola_host
-            && std::env::var_os("AOLA_BLOCK_SKILL").as_deref() == Some(std::ffi::OsStr::new("1"));
         let hide_transform_portrait = preferences.cli.aola_host
             && std::env::var_os("AOLA_HIDE_TRANSFORM_PORTRAIT").as_deref() == Some(std::ffi::OsStr::new("1"));
         let skip_battle_backdrop = preferences.cli.aola_host
             && std::env::var_os("AOLA_SKIP_BATTLE_BACKDROP").as_deref() == Some(std::ffi::OsStr::new("1"));
         // Tool settings are consulted at the SWF call site, including after startup.
         let live_display = preferences.cli.aola_host && std::env::var("AOLA_MYPRO_TOOLS").as_deref() == Ok("1");
-        let patch_battle = live_display || block_skill || hide_transform_portrait || skip_battle_backdrop;
+        let patch_battle = live_display || hide_transform_portrait || skip_battle_backdrop;
         let mut navigator = navigator;
-        if hide_notice || patch_battle {
+        if patch_battle {
             let exe = std::env::current_exe().ok();
             let root = exe.as_deref().and_then(std::path::Path::parent);
             if live_display && let Some(root) = root {
                 navigator = navigator.with_aola_game_ui(root.join("swf-game-ui"));
             }
-            if live_display || hide_notice {
+            if live_display {
                 navigator = navigator.with_aola_notice(root.map(|r| r.join("swf-notice")).as_deref());
             }
-            if patch_battle {
-                navigator = navigator.with_aola_battle(root.map(|r| r.join("swf-battle")).as_deref());
-            }
+            navigator = navigator.with_aola_battle(root.map(|r| r.join("swf-battle")).as_deref());
         }
         let navigator = if preferences.cli.aola_host {
             let legacy = std::env::var("AOLA_PET_PATCH").unwrap_or_default();
@@ -357,7 +351,7 @@ impl ActivePlayer {
         #[cfg(windows)]
         if crate::aola_host::enabled() {
             builder = builder.with_external_interface(Box::new(crate::aola_host::AolaInterface::new(
-                hide_notice, block_skill, hide_transform_portrait, skip_battle_backdrop,
+                hide_transform_portrait, skip_battle_backdrop,
             )));
         }
         if !opt.gamepad_button_mapping.is_empty() {
@@ -455,23 +449,23 @@ impl ActivePlayer {
                 Box::new(on_metadata),
             );
 
+            let aola_default_font = cfg_select! {
+                windows => { crate::aola_host::enabled().then_some("SimSun") }
+                _ => { None }
+            };
             player_lock.set_default_font(
                 DefaultFont::Serif,
-                vec![
-                    "Times New Roman".into(),
-                    "Tinos".into(),
-                    "Liberation Serif".into(),
-                    "DejaVu Serif".into(),
-                ],
+                aola_default_font.into_iter()
+                    .chain(["Times New Roman", "Tinos", "Liberation Serif", "DejaVu Serif"])
+                    .map(str::to_owned)
+                    .collect(),
             );
             player_lock.set_default_font(
                 DefaultFont::Sans,
-                vec![
-                    "Arial".into(),
-                    "Arimo".into(),
-                    "Liberation Sans".into(),
-                    "DejaVu Sans".into(),
-                ],
+                aola_default_font.into_iter()
+                    .chain(["Arial", "Arimo", "Liberation Sans", "DejaVu Sans"])
+                    .map(str::to_owned)
+                    .collect(),
             );
             player_lock.set_default_font(
                 DefaultFont::Typewriter,

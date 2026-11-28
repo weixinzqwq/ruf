@@ -36,11 +36,17 @@ def run(candidate, runner, work):
     body = body[:start] + _doabc(helper) + _doabc(prefix + (work / "sites.abc").read_bytes()) + body[start + len(raw):]
     (fixture / "test.swf").write_bytes(b"FWS\x12" + struct.pack("<I", len(body) + 8) + body)
     (fixture / "test.toml").write_text("num_frames = 2\n", encoding="ascii")
-    normal = "switchMovie,skillMovie,turnMovie delay=16"
-    skipped = "switchEnd11,refresh,bs1,bg2,up3,skillEnd,turnEnd delay=1"
+    replacement = "appearMovie,switchMovie,transformMovie,transformTween,scale=0.25/0.5,"
+    skipped_replacement = "gotPet3,switchEnd11,transformEnd,scale=1/1,"
+    attack = "criticalMovie,skillMovie,turnMovie delay=16"
+    skipped_attack = "refresh,bs1,bg2,up3,skillEnd,turnEnd delay=1"
+    normal = replacement + attack
+    skipped = skipped_replacement + skipped_attack
     expected = [
         "default d,h,m-2,m0,m2," + normal, "damage h,m0,m2," + normal, "healing d,m-2,m0," + normal,
-        "correct-rate", "skip d,h,m-2,m0,m2," + skipped, "correct-rate", "all m0," + skipped,
+        "correct-rate", "attack-only d,h,m-2,m0,m2," + replacement + skipped_attack,
+        "replacement-only d,h,m-2,m0,m2," + skipped_replacement + attack,
+        "correct-rate", "both d,h,m-2,m0,m2," + skipped, "correct-rate", "all m0," + skipped,
         "host-absent d,h,m-2,m0,m2," + normal, "host-error d,h,m-2,m0,m2," + normal,
     ]
     (fixture / "output.txt").write_text("\n".join(expected) + "\n", encoding="ascii")

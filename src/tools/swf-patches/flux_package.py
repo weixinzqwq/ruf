@@ -25,7 +25,7 @@ BACKPACK_SUPPLIED = ROOT / "newpetpackage.swf"
 
 
 def write_launcher(path, *, background_zws=True, background_cws=True, direct_bitmap_groups=True,
-                   hide_notice=False, block_skill=False, hide_transform_portrait=True,
+                   hide_transform_portrait=True,
                    skip_battle_backdrop=False, optimize_backpack=True, long_run=True, battle_cleanup=True,
                    close_phases=None, orphan_goto=None, target_goto=None, fuse_glow=None,
                    ordinary_orphans=None, branch_prune=False, battle_gc_catchup=False, battle_texture_pool=None,
@@ -46,8 +46,6 @@ def write_launcher(path, *, background_zws=True, background_cws=True, direct_bit
         f'set "AOLA_BACKGROUND_ZWS={int(background_zws)}"',
         f'set "AOLA_BACKGROUND_CWS={int(background_cws)}"',
         f'set "AOLA_DIRECT_BITMAP_GROUPS={int(direct_bitmap_groups)}"',
-        f'set "AOLA_HIDE_NOTICE={int(hide_notice)}"',
-        f'set "AOLA_BLOCK_SKILL={int(block_skill)}"',
         f'set "AOLA_HIDE_TRANSFORM_PORTRAIT={int(hide_transform_portrait)}"',
         f'set "AOLA_SKIP_BATTLE_BACKDROP={int(skip_battle_backdrop)}"',
         f'set "AOLA_OPTIMIZE_BACKPACK={int(optimize_backpack)}"',
@@ -105,7 +103,7 @@ def package(output, executable, *, close_phases=False, orphan_goto=False, battle
         if not original.is_file():
             raise FileNotFoundError(f"Missing original game SWF: {original}")
     with executable.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        for marker in (b"aolaHideNotice", b"aolaBlockSkill", b"AOLA_HIDE_TRANSFORM_PORTRAIT",
+        for marker in (b"aolaBlockSkill", b"AOLA_HIDE_TRANSFORM_PORTRAIT",
                        b"AOLA_DISK_CACHE_BUDGET_MB", b"AOLA_DXGI_CACHE_PRESSURE", b"AOLA_BACKGROUND_ZWS",
                        b"AOLA_BACKGROUND_CWS", b"AOLA_DIRECT_BITMAP_GROUPS", b"AOLA_SKIP_BATTLE_BACKDROP",
                        b"AOLA_OPTIMIZE_BACKPACK", b"AOLA_LONG_RUN_MAINTENANCE", b"AOLA_BATTLE_CLEANUP",
@@ -124,9 +122,9 @@ def package(output, executable, *, close_phases=False, orphan_goto=False, battle
                                      (b"AOLA_BATTLE_GLOW_REUSE", b"glowCacheRebuilds")):
             raise ValueError(f"Desktop executable lacks glow cache diagnostics: {executable}")
         if mypro_tools and any(image.find(marker) < 0 for marker in
-                               (b"AOLA_MYPRO_TOOLS", b"aolaMyProMorphRevision", b"aolaMyProBackpackTarget",
+                               (b"AOLA_MYPRO_TOOLS", b"aolaMyProMorphRevision", b"aolaMyProBackpackTarget", b"aolaMyProBattleTarget",
                                 b"aolaMyProVisualSkinId", b"onAolaMyProVisualRefresh", b"morph.rules.replace",
-                                b"aolaHideBattleDamage", b"aolaHideBattleHealing", b"aolaSkipBattleAnimations",
+                                b"aolaHideBattleDamage", b"aolaHideBattleHealing", b"aolaSkipBattleAnimations", b"aolaSkipPetSwitchAnimations",
                                 b"aolaRefreshBattleBackground", b"setNativeAutoBattle", b"workshop.validate",
                                 b"onAolaOpenPanel", b"onAolaThemeApply", b"aolaLineupEditingAllowed")):
             raise ValueError(f"Desktop executable lacks the local tools and model rule support: {executable}")
@@ -170,9 +168,6 @@ def package(output, executable, *, close_phases=False, orphan_goto=False, battle
             ("run-foreground-cws.cmd", {"background_cws": False}),
             ("run-isolated-bitmap-groups.cmd", {"direct_bitmap_groups": False}),
             ("run-skip-battle-backdrop.cmd", {"skip_battle_backdrop": True}),
-            ("run-hide-notices.cmd", {"hide_notice": True}),
-            ("run-skill-fx-off.cmd", {"block_skill": True}),
-            ("run-reduced-fx.cmd", {"hide_notice": True, "block_skill": True}),
         )
         if battle_texture_pool:
             common = dict(target_goto="battle", fuse_glow=True, ordinary_orphans="battle",

@@ -397,7 +397,15 @@ function timeLabel(value) {
   if (value >= 1e11) return new Date(value).toLocaleTimeString("zh-CN",{hour12:false});
   return (value/1000).toFixed(1)+" 秒";
 }
-const presentationOptions = {hideNotice:"隐藏公告",blockWanyu:"跳过万域之潮出招演出",hideTransformPortrait:"隐藏变身立绘",skipBattleBackdrop:"跳过战场背景切换",hideBattleDamage:"隐藏伤害浮字",hideBattleHealing:"隐藏治疗浮字",skipBattleAnimations:"跳过战斗演出",battleInputNormalFps:"选技能时恢复原版帧率（防回合倒计时过快）"};
+const presentationOptions = {
+  hideTransformPortrait:"隐藏变身立绘",
+  skipBattleBackdrop:"跳过战场背景切换",
+  hideBattleDamage:"隐藏伤害浮字",
+  hideBattleHealing:"隐藏治疗浮字",
+  skipBattleAnimations:"跳过出手动画",
+  skipPetSwitchAnimations:"跳过替换动画及替换特效",
+  battleInputNormalFps:"选技能时恢复原版帧率（防回合倒计时过快）"
+};
 let rehearsal=null, workshopVersion=0;
 let ownBagText=null, ownBagPending=false, ownBagCapture=null;
 function clearOwnBagAction() {

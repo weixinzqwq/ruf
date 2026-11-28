@@ -41,6 +41,7 @@ VERSION = re.compile(r"[0-9]{1,32}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,123}\.swf")
 VERSION_SYMBOL = b"mmo.versiondata.VersionData_versionClass"
+BATTLE_PRESENTATION_MARKERS = (b"aolaSkipPetSwitchAnimations", b"aolaMyProBattleTarget")
 
 
 def version(value):
@@ -331,7 +332,8 @@ def build_candidate(resource, official, work):
 
 
 REGRESSIONS = {
-    "battle": ("test_mypro_battle_effects.py", "test_mypro_battle_background.py", "test_mypro_battle_auto.py"),
+    "battle": ("test_mypro_battle_effects.py", "test_mypro_battle_burst.py",
+               "test_mypro_battle_background.py", "test_mypro_battle_auto.py"),
     "backpack": ("test_mypro_backpack.py", "test_mypro_lineup.py"),
     "notice": ("test_notice_patch.py",),
 }
@@ -340,6 +342,8 @@ REGRESSIONS = {
 def qualify(resource, candidate, runner, work):
     data = bounded_read(candidate, MOVIE_LIMIT)
     swf_tags(data, MOVIE_LIMIT, fws=True)
+    if resource == "battle" and not all(marker in data for marker in BATTLE_PRESENTATION_MARKERS):
+        raise ValueError("Battle candidate is missing the switch-animation or burst-model hook")
     # FFDec must independently parse the emitted file. Builders also verify
     # their specific patched methods, or exact intact tags for startup helpers.
     run_command("readback", [JAVA, "-Djava.awt.headless=true", "-jar", FFDEC,
@@ -386,6 +390,8 @@ def same_candidate(patches, entry):
             return False
         data = bounded_read(file, MOVIE_LIMIT)
         swf_tags(data, MOVIE_LIMIT, fws=True)
+        if entry["resource"] == "battle" and not all(marker in data for marker in BATTLE_PRESENTATION_MARKERS):
+            return False
         return fingerprint(data) == entry["candidateSha256"]
     except (OSError, ValueError, struct.error):
         return False

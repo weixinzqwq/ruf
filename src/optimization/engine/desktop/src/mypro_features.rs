@@ -1,4 +1,4 @@
-//! Display policies already implemented by the versioned notice and battle SWFs.
+//! Display policies implemented by the versioned battle SWF.
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -19,17 +19,20 @@ pub fn battle_event(event:&str,id:u64) {
     match event {"battle-enter"=>morph::battle(true,id),"battle-exit"=>morph::battle(false,id),_=>{}}
 }
 
-const OPTIONS: [(&str, Option<&str>); 8] = [
-    ("hideNotice", Some("AOLA_HIDE_NOTICE")),
-    ("blockWanyu", Some("AOLA_BLOCK_SKILL")),
+const OPTIONS: [(&str, Option<&str>); 7] = [
     ("hideTransformPortrait", Some("AOLA_HIDE_TRANSFORM_PORTRAIT")),
     ("skipBattleBackdrop", Some("AOLA_SKIP_BATTLE_BACKDROP")),
     ("hideBattleDamage", Some("AOLA_HIDE_BATTLE_DAMAGE")),
     ("hideBattleHealing", Some("AOLA_HIDE_BATTLE_HEALING")),
     ("skipBattleAnimations", Some("AOLA_SKIP_BATTLE_ANIMATIONS")),
     ("battleInputNormalFps", None),
+    ("skipPetSwitchAnimations", Some("AOLA_SKIP_PET_SWITCH_ANIMATIONS")),
 ];
-const BATTLE_INPUT_NORMAL_FPS: u16 = 1 << 7;
+const LEGACY_OPTIONS: [&str; 8] = [
+    "hideNotice", "blockWanyu", "hideTransformPortrait", "skipBattleBackdrop",
+    "hideBattleDamage", "hideBattleHealing", "skipBattleAnimations", "battleInputNormalFps",
+];
+const BATTLE_INPUT_NORMAL_FPS: u16 = 1 << 5;
 const INITIALIZED: u16 = 1 << 15;
 static DISPLAY: AtomicU16 = AtomicU16::new(0);
 
@@ -65,11 +68,28 @@ fn read_preferences(root: &Path, defaults: u16) -> Result<(u64,u16), String> {
     let mut buf=Vec::new();
     file.take(8193).read_to_end(&mut buf).map_err(|e|e.to_string())?;
     if buf.len()>8192 {return Err("Preferences too large".into());}
-    let v:Value=serde_json::from_slice(&buf).map_err(|e|e.to_string())?;
-    let count=match v["schemaVersion"].as_u64() {Some(1)=>4,Some(2)=>7,Some(3)=>OPTIONS.len(),_=>return Err("Invalid preferences format".into())};
-    let fields=v["values"].as_object().ok_or("Invalid preferences format")?;
-    if fields.len()!=count || !OPTIONS[..count].iter().all(|(key,_)|fields.contains_key(*key)) {return Err("Invalid preferences format".into());}
-    Ok((v["revision"].as_u64().ok_or("Invalid revision")?,edit(defaults,&v["values"])?))
+    let mut v: Value = serde_json::from_slice(&buf).map_err(|e| e.to_string())?;
+    let schema = v["schemaVersion"].as_u64();
+    let revision = v["revision"].as_u64().ok_or("Invalid revision")?;
+    let fields = v.get_mut("values").and_then(Value::as_object_mut).ok_or("Invalid preferences format")?;
+    if schema == Some(4) {
+        if fields.len() != OPTIONS.len() || !OPTIONS.iter().all(|(key, _)| fields.contains_key(*key)) {
+            return Err("Invalid preferences format".into());
+        }
+    } else {
+        let count = match schema {
+            Some(1) => 4,
+            Some(2) => 7,
+            Some(3) => LEGACY_OPTIONS.len(),
+            _ => return Err("Invalid preferences format".into()),
+        };
+        if fields.len() != count || !LEGACY_OPTIONS[..count].iter().all(|key| fields.get(*key).is_some_and(Value::is_boolean)) {
+            return Err("Invalid preferences format".into());
+        }
+        fields.remove("hideNotice");
+        fields.remove("blockWanyu");
+    }
+    Ok((revision, edit(defaults, &v["values"])?))
 }
 
 fn save(root: &Path, revision:u64,bits:u16,defaults:u16) -> Result<(),String> {
@@ -82,7 +102,7 @@ fn save(root: &Path, revision:u64,bits:u16,defaults:u16) -> Result<(),String> {
     let path=root.join("display.json");
     let write=|| -> io::Result<()> {
         let mut f=fs::File::create(&tmp)?;
-        serde_json::to_writer_pretty(&mut f,&json!({"schemaVersion":3,"revision":revision+1,"values":values(bits)}))?;
+        serde_json::to_writer_pretty(&mut f,&json!({"schemaVersion":4,"revision":revision+1,"values":values(bits)}))?;
         f.write_all(b"\n")?; f.sync_all()?; drop(f);
         if path.exists() {fs::copy(&path,root.join("display.previous.json"))?;}
         fs::rename(&tmp,&path)
@@ -165,25 +185,41 @@ mod tests {
     fn aola_mypro_display_settings_preserve_other_bits_and_revision() {
         let root=std::env::temp_dir().join(format!("aola-mypro-prefs-{}-{}",std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let bits=edit(4,&json!({"skipBattleBackdrop":true})).unwrap();
-        assert_eq!(bits,12);
         fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("display.json"),r#"{"schemaVersion":1,"revision":0,"values":{"hideNotice":false,"blockWanyu":false,"hideTransformPortrait":true,"skipBattleBackdrop":true}}"#).unwrap();
-        let defaults = 64 | BATTLE_INPUT_NORMAL_FPS;
-        assert_eq!(read_preferences(&root,defaults).unwrap(),(0,76 | BATTLE_INPUT_NORMAL_FPS));
-        let mut legacy = values(bits);
-        legacy.as_object_mut().unwrap().remove("battleInputNormalFps");
-        fs::write(root.join("display.json"),json!({"schemaVersion":2,"revision":0,"values":legacy}).to_string()).unwrap();
-        assert_eq!(read_preferences(&root,defaults).unwrap(),(0,bits | BATTLE_INPUT_NORMAL_FPS));
-        assert!(edit(bits,&json!({"blockWanyu":1})).is_err());
-        let disabled = edit(bits | BATTLE_INPUT_NORMAL_FPS,&json!({"battleInputNormalFps":false})).unwrap();
-        assert_eq!(disabled,bits);
-        save(&root,0,disabled,defaults).unwrap();
-        assert_eq!(read_preferences(&root,defaults).unwrap(),(1,bits));
-        assert!(save(&root,0,4,defaults).is_err());
-        let enabled = edit(4,&json!({"battleInputNormalFps":true})).unwrap();
-        save(&root,1,enabled,defaults).unwrap();
-        assert_eq!(read_preferences(&root,defaults).unwrap(),(2,4 | BATTLE_INPUT_NORMAL_FPS));
+        let path = root.join("display.json");
+        let attack = 1 << 4;
+        let replacement = 1 << 6;
+        let defaults = BATTLE_INPUT_NORMAL_FPS | replacement;
+        for (schema, count, expected) in [
+            (1, 4, 3 | BATTLE_INPUT_NORMAL_FPS),
+            (2, 7, 3 | attack | BATTLE_INPUT_NORMAL_FPS),
+            (3, 8, 3 | attack),
+        ] {
+            let legacy: serde_json::Map<String, Value> = LEGACY_OPTIONS[..count].iter().map(|key| {
+                let checked = matches!(*key, "hideNotice" | "blockWanyu" | "hideTransformPortrait"
+                    | "skipBattleBackdrop" | "skipBattleAnimations");
+                ((*key).to_owned(), Value::Bool(checked))
+            }).collect();
+            fs::write(&path, json!({"schemaVersion":schema,"revision":7,"values":legacy}).to_string()).unwrap();
+            assert_eq!(read_preferences(&root, BATTLE_INPUT_NORMAL_FPS).unwrap(), (7, expected));
+            assert_eq!(read_preferences(&root, defaults).unwrap(), (7, expected | replacement));
+        }
+        assert!(edit(0, &json!({"blockWanyu":true})).is_err());
+        let attack_only = 3 | attack;
+        let both = edit(attack_only, &json!({"skipPetSwitchAnimations":true})).unwrap();
+        assert_eq!(both, attack_only | replacement);
+        let replacement_only = edit(both, &json!({"skipBattleAnimations":false})).unwrap();
+        assert_eq!(replacement_only, 3 | replacement);
+        save(&root, 7, replacement_only, defaults).unwrap();
+        let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["schemaVersion"], 4);
+        assert_eq!(stored["values"], values(replacement_only));
+        assert_eq!(read_preferences(&root, 0).unwrap(), (8, replacement_only));
+        assert!(save(&root, 7, 0, defaults).is_err());
+        let mut malformed = stored;
+        malformed["values"].as_object_mut().unwrap().remove("skipPetSwitchAnimations");
+        fs::write(&path, malformed.to_string()).unwrap();
+        assert!(read_preferences(&root, defaults).is_err());
         assert!(root.join("display.previous.json").is_file());
         fs::remove_dir_all(root).unwrap();
     }

@@ -6,6 +6,7 @@ import com.jpexs.decompiler.flash.abc.ABC;
 import com.jpexs.decompiler.flash.abc.avm2.AVM2Code;
 import com.jpexs.decompiler.flash.abc.avm2.instructions.AVM2Instruction;
 import com.jpexs.decompiler.flash.abc.types.MethodBody;
+import com.jpexs.decompiler.flash.abc.types.Multiname;
 import com.jpexs.decompiler.flash.abc.types.Namespace;
 import com.jpexs.decompiler.flash.abc.types.traits.TraitMethodGetterSetter;
 import static com.jpexs.decompiler.flash.abc.avm2.instructions.AVM2Instructions.*;
@@ -33,13 +34,21 @@ class MyProEffectsProbeSites {
         for (var i : code.code.subList(first, end)) {
             int opcode = i.definition.instructionCode;
             int[] args = i.operands == null ? null : i.operands.clone();
-            if (opcode == GetLex || opcode == GetProperty || opcode == CallProperty || opcode == CallPropVoid) {
+            if (opcode == GetLex || opcode == GetProperty || opcode == CallProperty || opcode == CallPropVoid
+                    || opcode == SetProperty) {
                 var mn = game.constants.getMultiname(args[0]);
-                String name = game.constants.getString(mn.name_index);
-                args[0] = opcode == GetLex
-                        ? probe.constants.getQnameId(name, Namespace.KIND_PACKAGE,
-                                mn.getNamespace(game.constants).getName(game.constants).toRawString(), true)
-                        : probe.constants.getPublicQnameId(name, true);
+                if (opcode == GetProperty && mn.kind == Multiname.MULTINAMEL) {
+                    // The model-change guard indexes the fixture's pet array dynamically.
+                    int pub = probe.constants.getNamespaceId(Namespace.KIND_PACKAGE, "", 0, true);
+                    int ns = probe.constants.getNamespaceSetId(new int[]{pub}, true);
+                    args[0] = probe.constants.getMultinameId(Multiname.createMultinameL(false, ns), true);
+                } else {
+                    String name = game.constants.getString(mn.name_index);
+                    args[0] = opcode == GetLex
+                            ? probe.constants.getQnameId(name, Namespace.KIND_PACKAGE,
+                                    mn.getNamespace(game.constants).getName(game.constants).toRawString(), true)
+                            : probe.constants.getPublicQnameId(name, true);
+                }
             }
             var mapped = new AVM2Instruction(0, i.definition, args);
             offsets.put(i.getAddress(), length);
@@ -83,7 +92,11 @@ class MyProEffectsProbeSites {
             lift(game, probe, "SkillResultMovieHandler", "showReallyHit", "damage", "hit");
             lift(game, probe, "SkillResultMovieHandler", "showIncMovie", "healing", "heal");
             lift(game, probe, "SkillResultMovieHandler", "showMultipleHit", "multiple", "multi");
-            lift(game, probe, "fightcontroller.SwitchPm", "showSwitchMc", "skip", "change");
+            lift(game, probe, "MCPetContainer", "onResPrepared", "skipSwitch", "appear");
+            lift(game, probe, "fightcontroller.SwitchPm", "showSwitchMc", "skipSwitch", "change");
+            lift(game, probe, "fightcontroller.ChangePetView", "onPetChange", "skipSwitch", "onPetChange");
+            lift(game, probe, "fightcontroller.ChangePetView", "onGotPet", "skipSwitch", "transform");
+            lift(game, probe, "MCPetContainer", "onStartCriEff", "skip", "critical");
             lift(game, probe, "fightcontroller.UseSkill", "handleMovie", "skip", "skill");
             lift(game, probe, "fightcontroller.BattleNextTurn", "checkPlayMovie", "skip", "next");
             lift(game, probe, "fightcontroller.UseSkill", "getMuiltHitDecHpDelayFrame", "skip", "delay");

@@ -139,7 +139,7 @@ class MyProBattleEffectsPatch {
     void pets() throws Exception {
         method("MCPetContainer", "onResPrepared");
         at(0x78, CallPropVoid, member("setMiracleLight"), 0);
-        guard(0x7c, "skip", seq(SELF, SELF, op(GetProperty, pub("locaId")), invoke("dispatchGotPet", 1), END));
+        guard(0x7c, "skipSwitch", seq(SELF, SELF, op(GetProperty, pub("locaId")), invoke("dispatchGotPet", 1), END));
         finish();
         method("MCPetContainer", "onStartCriEff");
         at(1, PushScope);
@@ -148,18 +148,18 @@ class MyProBattleEffectsPatch {
         method(CTRL + "SwitchPm", "showSwitchMc");
         at(0x11, IfFalse);
         at(0x15, GetLocal2); // A missing pet has no switch animation or completion.
-        guard(0x15, "skip", seq(SELF, op(GetLocal1), invoke("onSwitchEnd", 1), END));
+        guard(0x15, "skipSwitch", seq(SELF, op(GetLocal1), invoke("onSwitchEnd", 1), END));
         finish();
         method(CTRL + "ChangePetView", "onPetChange");
         int accessor = at(0x55, SetProperty).operands[0];
         at(0x6a, CallPropVoid, pub("addChildAt"), 2);
-        guard(0x6e, "skip", seq(field("_petContainer"), op(PushByte, 1), op(SetProperty, pub("scaleX")),
+        guard(0x6e, "skipSwitch", seq(field("_petContainer"), op(PushByte, 1), op(SetProperty, pub("scaleX")),
                 field("_petContainer"), op(PushByte, 1), op(SetProperty, pub("scaleY")), END));
         finish();
         method(CTRL + "ChangePetView", "onGotPet");
         at(0x21, ReturnVoid);
         at(0x23, GetProperty, member("_curPet"));
-        guard(0x22, "skip", seq(field("fightPanel"), op(GetProperty, pub("petMCList")), field("_locaId"),
+        guard(0x22, "skipSwitch", seq(field("fightPanel"), op(GetProperty, pub("petMCList")), field("_locaId"),
                 op(GetProperty, accessor), op(SetLocal2), SELF, op(GetLocal2), op(GetProperty, pub("parent")),
                 op(GetLocal2), op(CallProperty, pub("getChildIndex"), 1), op(GetLocal2), invoke("onPetChange", 2),
                 SELF, invoke("onEffectMoviePlayed", 0), END));
@@ -221,6 +221,43 @@ class MyProBattleEffectsPatch {
         finish();
     }
 
+    void burstMorph() throws Exception {
+        method("MCPetContainer", "showGQKillBigMovie");
+        // The native callback also reads maxFlaId in slot 1 for dialog/visibility cleanup.
+        // Set that captured value only after the target route passes the catalog check.
+        at(0x118, GetLocal0);
+        at(0x119, GetProperty, member("_gqKillBigMovieLoader"));
+        at(0x11c, GetScopeObject, 1);
+        at(0x11e, GetSlot, 1);
+        at(0x120, GetLocal0);
+        at(0x121, GetProperty, member("raceId"));
+        at(0x124, GetScopeObject, 1);
+        at(0x126, GetSlot, 3);
+        int callback = at(0x128, NewFunction).operands[0];
+        at(0x12b, PushByte, -1);
+        at(0x12d, PushTrue);
+        at(0x12e, GetScopeObject, 1);
+        at(0x130, GetSlot, 4);
+        at(0x132, CallPropVoid, pub("loadMovie"), 7);
+        at(0x136, ReturnVoid);
+        int fightData = abc.constants.getQnameId("FightData", Namespace.KIND_PACKAGE,
+                "mmo.petfightnew.common", false);
+        int allEffects = abc.constants.getQnameId("isAllFightSkillEffect", Namespace.KIND_NAMESPACE,
+                "mmo.interfaces.option:IGameOptionService", false);
+        if (fightData == 0 || allEffects == 0) throw new IllegalStateException("Missing burst presentation API");
+        int target = body.max_regs++;
+        byte[] playTarget = seq(op(GetScopeObject, 1), op(GetLocal, target), op(SetSlot, 1),
+                field("_gqKillBigMovieLoader"), slot(1), op(GetLocal, target), slot(3),
+                op(NewFunction, callback), op(PushByte, -1), op(PushTrue), op(PushByte, 0),
+                op(CallPropVoid, pub("loadMovie"), 7), END);
+        prefixes.put(0x118, seq(op(GetLex, helper), field("flaId"), op(GetLex, fightData),
+                op(GetProperty, pub("instance")), field("_loacId"), slot(3),
+                field("_gameOptionSvr"), op(GetProperty, allEffects), field("_petSkinDataSvr"), field("_pmSvr"),
+                op(CallProperty, pub("battleBurstTarget"), 7), op(ConvertI), op(SetLocal, target),
+                op(GetLocal, target), whenTrue(playTarget)));
+        finish();
+    }
+
     public static void main(String[] args) throws Exception {
         ABC abc;
         try (var stream = Files.newInputStream(Path.of(args[0]))) {
@@ -233,16 +270,16 @@ class MyProBattleEffectsPatch {
         var originals = new HashMap<Integer, byte[]>();
         for (var b : abc.bodies) originals.put(b.method_info, b.getCodeBytes().clone());
         var patch = new MyProBattleEffectsPatch(abc);
-        patch.numbers(); patch.pets(); patch.skills(); patch.queue();
+        patch.numbers(); patch.pets(); patch.skills(); patch.queue(); patch.burstMorph();
         try (var out = Files.newOutputStream(Path.of(args[2]))) { abc.saveToStream(out); }
         var stored = new ABC(new ABCInputStream(new MemoryInputStream(Files.readAllBytes(Path.of(args[2])))),
                 abc.parentTag.getSwf(), abc.parentTag);
-        if (patch.checked.size() != 20 || stored.bodies.size() != originals.size())
+        if (patch.checked.size() != 21 || stored.bodies.size() != originals.size())
             throw new IllegalStateException("Unexpected number of changed methods");
         for (var b : stored.bodies) {
             var expected = patch.checked.getOrDefault(b.method_info, originals.get(b.method_info));
             if (!Arrays.equals(b.getCodeBytes(), expected)) throw new IllegalStateException("Serialized method #" + b.method_info + " mismatch");
         }
-        System.out.println("Re-read 20 guarded methods and " + (originals.size() - 20) + " untouched methods");
+        System.out.println("Re-read 21 patched methods and " + (originals.size() - 21) + " untouched methods");
     }
 }

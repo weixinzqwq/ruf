@@ -16,6 +16,10 @@ use url::Url;
 
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_MOVIE_BYTES: usize = 128 * 1024 * 1024;
+const BATTLE_PRESENTATION_MARKERS: [&[u8]; 2] = [
+    b"aolaSkipPetSwitchAnimations",
+    b"aolaMyProBattleTarget",
+];
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Resource {
@@ -280,6 +284,12 @@ impl Selection {
             self.audit("candidate-invalid");
             return None;
         }
+        if self.resource == Resource::Battle && BATTLE_PRESENTATION_MARKERS.iter().any(|marker| {
+            !candidate.windows(marker.len()).any(|bytes| bytes == *marker)
+        }) {
+            self.audit("candidate-presentation-outdated");
+            return None;
+        }
         self.audit("external-hit");
         Some(candidate)
     }
@@ -426,7 +436,17 @@ mod tests {
     async fn verified_bodies_are_replaced_once_for_network_and_cache() {
         let data = tempfile::tempdir().unwrap();
         let original = movie(1);
-        let candidate = movie(2);
+        let mut candidate = movie(2);
+        let end = candidate.split_off(candidate.len() - 4); // ShowFrame and End
+        for marker in BATTLE_PRESENTATION_MARKERS {
+            let tag = (43 << 6) | (marker.len() + 1) as u16; // FrameLabel
+            candidate.extend_from_slice(&tag.to_le_bytes());
+            candidate.extend_from_slice(marker);
+            candidate.push(0);
+        }
+        candidate.extend_from_slice(&end);
+        let size = candidate.len() as u32;
+        candidate[4..8].copy_from_slice(&size.to_le_bytes());
         let file = "battle.fws.swf";
         let patches = write_manifest(data.path(), &[
             entry(Resource::Battle, "261127000000000", file, &original, &candidate),
@@ -463,6 +483,22 @@ mod tests {
         assert_eq!(wrap(&original, "cache", 200, false).body().await.unwrap(), original);
         fs::remove_file(patches.join(file)).unwrap();
         assert_eq!(wrap(&original, "cache", 200, false).body().await.unwrap(), original);
+    }
+
+    #[test]
+    fn older_battle_patch_does_not_shadow_the_current_recipe() {
+        let data = tempfile::tempdir().unwrap();
+        let original = movie(1);
+        let candidate = movie(2);
+        let file = "old-battle.fws.swf";
+        let patches = write_manifest(data.path(), &[
+            entry(Resource::Battle, "261127000000000", file, &original, &candidate),
+        ]);
+        fs::write(patches.join(file), candidate).unwrap();
+        let manifest = Arc::new(Manifest::read(data.path()).unwrap());
+        let (get, url) = request(Resource::Battle, "261127000000000");
+        let selection = manifest.requested(&get, &url, &[], false, false).unwrap();
+        assert!(selection.external(&original).is_none());
     }
 
     #[test]

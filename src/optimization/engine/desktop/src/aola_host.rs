@@ -375,6 +375,16 @@ fn backpack_target(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRul
         .unwrap_or_default()
 }
 
+fn battle_target(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRuleSnapshot) -> u32 {
+    let [source, Value::Bool(is_own)] = arguments(args) else { return 0 };
+    if !rules.enabled || (!*is_own && !rules.enemy_enabled) { return 0; }
+    let Some(source) = asset_id(source) else { return 0 };
+    rules.battle_map.get(&source)
+        .copied()
+        .filter(|target| *target != source)
+        .unwrap_or_default()
+}
+
 fn visual_skin_id(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRuleSnapshot) -> u32 {
     let [view, skin @ Value::Number(_), confirmed @ ..] = arguments(args) else { return 0 };
     let Some(view) = asset_id(view).filter(|_| rules.enabled && confirmed.len() <= 1) else {
@@ -428,27 +438,16 @@ fn cookie_script(key: &str, value: &str, expires: f64) -> String {
 }
 
 pub struct AolaInterface {
-    hide_notice: bool,
-    observed_notice_channels: Cell<u8>,
-    block_skill: bool,
     hide_transform_portrait: bool,
     skip_battle_backdrop: bool,
     observed_battle_effects: Cell<u8>,
 }
 
 impl AolaInterface {
-    pub fn new(
-        hide_notice: bool,
-        block_skill: bool,
-        hide_transform_portrait: bool,
-        skip_battle_backdrop: bool,
-    ) -> Self {
+    pub fn new(hide_transform_portrait: bool, skip_battle_backdrop: bool) -> Self {
         Self {
-            hide_notice,
-            block_skill,
             hide_transform_portrait,
             skip_battle_backdrop,
-            observed_notice_channels: Cell::new(0),
             observed_battle_effects: Cell::new(0),
         }
     }
@@ -458,7 +457,6 @@ impl AolaInterface {
             return Value::Bool(false);
         };
         let (bit, blocked) = match name.as_str() {
-            "wanyu-zhichao" => (1, crate::mypro_features::setting(1, self.block_skill)),
             "transform-portrait-yiren" => (2, self.hide_transform_portrait),
             "transform-portrait-jiuri" => (4, self.hide_transform_portrait),
             "transform-portrait-juexing" => (8, self.hide_transform_portrait),
@@ -468,11 +466,7 @@ impl AolaInterface {
             "battle-backdrop-xinghui" => (128, self.skip_battle_backdrop),
             _ => return Value::Bool(false),
         };
-        let blocked = match bit {
-            2 | 4 | 8 | 16 | 32 => crate::mypro_features::setting(2, blocked),
-            64 | 128 => crate::mypro_features::setting(3, blocked),
-            _ => blocked,
-        };
+        let blocked = crate::mypro_features::setting(usize::from(bit >= 64), blocked);
         let observed = self.observed_battle_effects.get();
         if blocked && observed & bit == 0 {
             self.observed_battle_effects.set(observed | bit);
@@ -480,35 +474,16 @@ impl AolaInterface {
         }
         Value::Bool(blocked)
     }
-
-    fn notice_result(&self, args: &[Value]) -> Value {
-        let channel = match arguments(args).first() {
-            Some(Value::String(value)) => value.as_str(),
-            _ => "",
-        };
-        let (bit, label) = match channel {
-            "random" => (1, "random"),
-            "honor" => (2, "honor"),
-            "title" => (4, "title"),
-            "broadcast" => (8, "broadcast"),
-            "coming" => (16, "coming"),
-            _ => (32, "default"),
-        };
-        let observed = self.observed_notice_channels.get();
-        if observed & bit == 0 {
-            self.observed_notice_channels.set(observed | bit);
-            record("notice-channel", label);
-        }
-        Value::Bool(crate::mypro_features::setting(0, self.hide_notice))
-    }
 }
 
 impl ExternalInterfaceProvider for AolaInterface {
     fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
         match name {
-            "aolaHideBattleDamage" => return Value::Bool(crate::mypro_features::setting(4, false)),
-            "aolaHideBattleHealing" => return Value::Bool(crate::mypro_features::setting(5, false)),
-            "aolaSkipBattleAnimations" => return Value::Bool(crate::mypro_features::setting(6, false)),
+            "aolaHideNotice" => return Value::Bool(false),
+            "aolaHideBattleDamage" => return Value::Bool(crate::mypro_features::setting(2, false)),
+            "aolaHideBattleHealing" => return Value::Bool(crate::mypro_features::setting(3, false)),
+            "aolaSkipBattleAnimations" => return Value::Bool(crate::mypro_features::setting(4, false)),
+            "aolaSkipPetSwitchAnimations" => return Value::Bool(crate::mypro_features::setting(6, false)),
             "aolaBattleBackgroundRevision" => return Value::from(crate::mypro_features::background::revision()),
             "aolaBattleBackgroundJpeg" => return Value::String(crate::mypro_features::background::jpeg()),
             "aolaLineupEditingAllowed" => return Value::Bool(crate::mypro_host::enabled() && !crate::mypro_services::in_battle()),
@@ -537,11 +512,15 @@ impl ExternalInterfaceProvider for AolaInterface {
                 &ruffle_core::mypro_observer::morph_rule_snapshot(),
             ));
         }
+        if name == "aolaMyProBattleTarget" {
+            if !crate::mypro_host::enabled() { return Value::from(0u32); }
+            return Value::from(battle_target(
+                args,
+                &ruffle_core::mypro_observer::morph_rule_snapshot(),
+            ));
+        }
         if name == "aolaBlockSkill" {
             return self.skill_result(args);
-        }
-        if name == "aolaHideNotice" {
-            return self.notice_result(args);
         }
         record("external-call", name);
         let args = arguments(args);
@@ -876,6 +855,27 @@ mod tests {
     }
 
     #[test]
+    fn aola_battle_target_respects_enemy_rules_and_requires_a_different_model() {
+        let mut rules = ruffle_core::mypro_observer::MorphRuleSnapshot {
+            backpack_map: [(6044, 5994)].into(),
+            battle_map: [(5336, 6044), (5994, 5994)].into(),
+            ..Default::default()
+        };
+        let query = |rules: &_, source, own| battle_target(&[Value::from(source), Value::Bool(own)], rules);
+        assert_eq!(query(&rules, 5336, true), 0);
+        rules.enabled = true;
+        assert_eq!(query(&rules, 5336, true), 6044);
+        assert_eq!(query(&rules, 5336, false), 0);
+        rules.enemy_enabled = true;
+        assert_eq!(query(&rules, 5336, false), 6044);
+        assert_eq!(query(&rules, 6044, true), 0);
+        assert_eq!(query(&rules, 5994, true), 0);
+        assert_eq!(battle_target(&[Value::from(5336)], &rules), 0);
+        assert_eq!(battle_target(&[Value::from(5336), Value::from(2)], &rules), 0);
+        assert_eq!(battle_target(&[Value::Number(5336.5), Value::Bool(true)], &rules), 0);
+    }
+
+    #[test]
     fn aola_visual_skin_prefers_poster_then_confirmed_backpack_target() {
         let mut rules = ruffle_core::mypro_observer::MorphRuleSnapshot {
             enabled: true,
@@ -951,30 +951,16 @@ mod tests {
     }
 
     #[test]
-    fn aola_notice_callback_shares_one_boolean_and_records_each_channel_once() {
-        for enabled in [false, true] {
-            let interface = AolaInterface::new(enabled, false, false, false);
-            for name in ["random", "honor", "title", "broadcast", "coming", "random"] {
-                assert!(
-                    matches!(interface.notice_result(&[Value::String(name.into())]), Value::Bool(v) if v == enabled)
-                );
-            }
-            assert_eq!(interface.observed_notice_channels.get(), 31);
-            assert!(matches!(interface.notice_result(&[]), Value::Bool(v) if v == enabled));
-            assert_eq!(interface.observed_notice_channels.get(), 63);
-        }
-    }
-    #[test]
-    fn aola_battle_callbacks_gate_portraits_and_attack_independently() {
-        for mask in 0..8 {
-            let (block_skill, hide_portrait, skip_backdrop) =
-                (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
-            let interface = AolaInterface::new(false, block_skill, hide_portrait, skip_backdrop);
+    fn aola_battle_callbacks_gate_portraits_and_backdrops_independently() {
+        for mask in 0..4 {
+            let (hide_portrait, skip_backdrop) = (mask & 1 != 0, mask & 2 != 0);
+            let interface = AolaInterface::new(hide_portrait, skip_backdrop);
             let skill = Value::String("wanyu-zhichao".into());
             for malformed in [
                 vec![],
                 vec![Value::Bool(true)],
                 vec![Value::String("other".into())],
+                vec![skill.clone()],
                 vec![skill.clone(), skill.clone()],
             ] {
                 assert!(matches!(
@@ -986,7 +972,6 @@ mod tests {
             let mut expected_mask = 0;
             for (name, bit, enabled) in [
                 ("transform-portrait-yiren", 2, hide_portrait),
-                ("wanyu-zhichao", 1, block_skill),
                 ("transform-portrait-jiuri", 4, hide_portrait),
                 ("transform-portrait-juexing", 8, hide_portrait),
                 ("transform-portrait-dengshen", 16, hide_portrait),

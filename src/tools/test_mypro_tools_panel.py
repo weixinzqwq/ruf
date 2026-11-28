@@ -360,8 +360,12 @@ def local_file(route):
 
 def presentation(page, fixture):
     page.locator("[data-tab=settings]").click()
+    expect(page.get_by_role("checkbox", name="隐藏公告")).to_have_count(0)
+    expect(page.get_by_role("checkbox", name="跳过万域之潮出招演出")).to_have_count(0)
     damage = page.locator("#setting-hideBattleDamage")
     healing = page.locator("#setting-hideBattleHealing")
+    attack = page.get_by_role("checkbox", name="跳过出手动画")
+    replacement = page.get_by_role("checkbox", name="跳过替换动画及替换特效")
     normal_fps = page.get_by_role("checkbox", name="选技能时恢复原版帧率（防回合倒计时过快）")
     expect(normal_fps).to_be_checked()
     normal_fps.uncheck()
@@ -372,7 +376,15 @@ def presentation(page, fixture):
     expect(damage).to_be_checked()
     expect(healing).not_to_be_checked()
     healing.check()
-    page.locator("#setting-skipBattleAnimations").check()
+    attack.check()
+    expect(attack).to_be_checked()
+    expect(replacement).not_to_be_checked()
+    replacement.check()
+    expect(replacement).to_be_checked()
+    expect(attack).to_be_checked()
+    attack.uncheck()
+    expect(attack).not_to_be_checked()
+    expect(replacement).to_be_checked()
     expect(damage).to_be_checked()
     auto = page.locator("#native-auto")
     auto.check()
@@ -382,7 +394,8 @@ def presentation(page, fixture):
     page.locator("#background-clear").click()
     expect(page.locator("#background-status")).to_have_text("使用游戏背景")
     assert fixture.display == {"battleInputNormalFps": False, "hideBattleDamage": True,
-                               "hideBattleHealing": True, "skipBattleAnimations": True}
+                               "hideBattleHealing": True, "skipBattleAnimations": False,
+                               "skipPetSwitchAnimations": True}
 
 
 def main():

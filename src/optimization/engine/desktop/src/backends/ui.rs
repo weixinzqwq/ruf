@@ -400,7 +400,7 @@ impl UiBackend for DesktopUiBackend {
                 if !crate::aola_host::enabled() { return Vec::new(); }
                 let mut queries=vec![query.clone()];
                 self.load_device_font(query,register);
-                for name in ["Microsoft YaHei","SimSun"] {
+                for name in ["SimSun", "Microsoft YaHei"] {
                     if name.eq_ignore_ascii_case(&query.name) { continue; }
                     let fallback=FontQuery::new(query.font_type,name.to_owned(),query.is_bold,query.is_italic);
                     self.load_device_font(&fallback,register);
