@@ -59,8 +59,9 @@ package aola.tools {
                         return listed(versions, res.getGQKillBigCommonMovieRes(target).resPath)
                             && listed(versions, res.getGQKillBigCommonMovieSkinRes(target).resPath) ? target : 0;
                     }
+                    // The official 6044 full movie has four default-version SWFs outside the catalog.
                     for (var shard:int = 0; shard < res.FILE_NUM_OF_BITMAP_GQ_KILL_MOVIE; shard++) {
-                        if (!listed(versions, res.getBitmapGQKillBigMovieURL(target, shard))) return 0;
+                        if (!listed(versions, res.getBitmapGQKillBigMovieURL(target, shard), target == 6044)) return 0;
                     }
                     return target;
                 }
@@ -74,10 +75,31 @@ package aola.tools {
             }
         }
 
-        private static function listed(versions:Object, path:String):Boolean {
+        public static function playMappedBurst(loader:Object, target:int, originalMovieId:int, originalRaceId:int,
+                                               faceId:int, originalType:int, onLoaded:Function):void {
+            var settled:Boolean = false;
+            loader.loadMovie(target, target, faceId, function(movie:Object, tips:Object = null):void {
+                if (settled) return;
+                settled = true;
+                if (movie == null) {
+                    loader.loadMovie(originalMovieId, originalRaceId, faceId, onLoaded, -1, true, originalType);
+                } else {
+                    onLoaded.call({aolaMappedBurstId: target}, movie, tips);
+                }
+            }, -1, true, 0);
+        }
+
+        public static function loadedBurstId(callbackContext:*, originalId:int):int {
+            if (callbackContext != null && Object(callbackContext).hasOwnProperty("aolaMappedBurstId")) {
+                return int(callbackContext.aolaMappedBurstId);
+            }
+            return originalId;
+        }
+
+        private static function listed(versions:Object, path:String, allowDefault:Boolean = false):Boolean {
             // VersManager returns "1210" for an absent SWF key.
             var version:String = versions.getVersion(path);
-            return version != null && version != "" && version != "1210";
+            return version != null && version != "" && (version != "1210" || allowDefault);
         }
     }
 }

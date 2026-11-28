@@ -12,6 +12,7 @@ import com.jpexs.decompiler.flash.abc.avm2.instructions.AVM2Instruction;
 import com.jpexs.decompiler.flash.abc.types.MethodBody;
 import com.jpexs.decompiler.flash.abc.types.Namespace;
 import com.jpexs.decompiler.flash.abc.types.traits.TraitMethodGetterSetter;
+import com.jpexs.decompiler.flash.abc.types.traits.TraitSlotConst;
 import com.jpexs.helpers.MemoryInputStream;
 import static com.jpexs.decompiler.flash.abc.avm2.instructions.AVM2Instructions.*;
 
@@ -223,8 +224,6 @@ class MyProBattleEffectsPatch {
 
     void burstMorph() throws Exception {
         method("MCPetContainer", "showGQKillBigMovie");
-        // The native callback also reads maxFlaId in slot 1 for dialog/visibility cleanup.
-        // Set that captured value only after the target route passes the catalog check.
         at(0x118, GetLocal0);
         at(0x119, GetProperty, member("_gqKillBigMovieLoader"));
         at(0x11c, GetScopeObject, 1);
@@ -244,17 +243,31 @@ class MyProBattleEffectsPatch {
                 "mmo.petfightnew.common", false);
         int allEffects = abc.constants.getQnameId("isAllFightSkillEffect", Namespace.KIND_NAMESPACE,
                 "mmo.interfaces.option:IGameOptionService", false);
-        if (fightData == 0 || allEffects == 0) throw new IllegalStateException("Missing burst presentation API");
+        int movieId = abc.constants.getQnameId("maxFlaId", Namespace.KIND_PACKAGE_INTERNAL,
+                "mmo.petfightnew.common", false);
+        if (fightData == 0 || allEffects == 0 || movieId == 0 || body.traits.traits.stream().noneMatch(
+                t -> t instanceof TraitSlotConst slot && slot.slot_id == 1 && slot.name_index == movieId))
+            throw new IllegalStateException("Missing burst presentation API or captured movie ID");
         int target = body.max_regs++;
-        byte[] playTarget = seq(op(GetScopeObject, 1), op(GetLocal, target), op(SetSlot, 1),
-                field("_gqKillBigMovieLoader"), slot(1), op(GetLocal, target), slot(3),
-                op(NewFunction, callback), op(PushByte, -1), op(PushTrue), op(PushByte, 0),
-                op(CallPropVoid, pub("loadMovie"), 7), END);
+        byte[] playTarget = seq(op(GetLex, helper), field("_gqKillBigMovieLoader"), op(GetLocal, target),
+                slot(1), field("raceId"), slot(3), slot(4), op(NewFunction, callback),
+                op(CallPropVoid, pub("playMappedBurst"), 7), END);
         prefixes.put(0x118, seq(op(GetLex, helper), field("flaId"), op(GetLex, fightData),
                 op(GetProperty, pub("instance")), field("_loacId"), slot(3),
                 field("_gameOptionSvr"), op(GetProperty, allEffects), field("_petSkinDataSvr"), field("_pmSvr"),
                 op(CallProperty, pub("battleBurstTarget"), 7), op(ConvertI), op(SetLocal, target),
                 op(GetLocal, target), whenTrue(playTarget)));
+        finish();
+
+        // Only a successful target load supplies a receiver with a mapped ID. The callback's
+        // nested dialog and daily-play handlers then use the ID of the movie that actually loaded.
+        methodName = "showGQKillBigMovie callback";
+        body = abc.findBody(callback);
+        if (body == null || body.exceptions.length != 0)
+            throw new IllegalStateException("Unexpected burst callback");
+        at(0, NewActivation); at(1, Dup); at(2, SetLocal3); at(3, PushScope);
+        prefixes.put(4, seq(op(FindPropertyStrict, movieId), op(GetLex, helper), SELF, op(GetLex, movieId),
+                op(CallProperty, pub("loadedBurstId"), 2), op(SetProperty, movieId)));
         finish();
     }
 
@@ -274,12 +287,12 @@ class MyProBattleEffectsPatch {
         try (var out = Files.newOutputStream(Path.of(args[2]))) { abc.saveToStream(out); }
         var stored = new ABC(new ABCInputStream(new MemoryInputStream(Files.readAllBytes(Path.of(args[2])))),
                 abc.parentTag.getSwf(), abc.parentTag);
-        if (patch.checked.size() != 21 || stored.bodies.size() != originals.size())
+        if (patch.checked.size() != 22 || stored.bodies.size() != originals.size())
             throw new IllegalStateException("Unexpected number of changed methods");
         for (var b : stored.bodies) {
             var expected = patch.checked.getOrDefault(b.method_info, originals.get(b.method_info));
             if (!Arrays.equals(b.getCodeBytes(), expected)) throw new IllegalStateException("Serialized method #" + b.method_info + " mismatch");
         }
-        System.out.println("Re-read 21 patched methods and " + (originals.size() - 21) + " untouched methods");
+        System.out.println("Re-read 22 patched methods and " + (originals.size() - 22) + " untouched methods");
     }
 }

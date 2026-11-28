@@ -1,4 +1,4 @@
-"""Exercise the shipped GQ burst selector with an offline host and resource catalog."""
+"""Exercise shipped GQ burst selection and playback with offline fixtures."""
 import argparse
 import os
 from pathlib import Path
@@ -38,10 +38,16 @@ def run(candidate, runner, work):
     (fixture / "test.toml").write_text("num_frames = 2\n", encoding="ascii")
     (fixture / "output.txt").write_text(
         "no-rule 0 123/true\nown-bitmap 456 123/true\nenemy-off 0 123/false\n"
-        "enemy-on 456 123/false\nmissing-shard 0 123/true\nmissing-common-skin 0 123/true\n"
+        "enemy-on 456 123/false\nmissing-shard 0 123/true\n"
+        "verified-default-bitmap 6044 123/true\nunlisted-default-simple 0 123/true\n"
+        "unlisted-default-common 0 123/true\nunverified-default-bitmap 0 123/true\n"
+        "missing-common-skin 0 123/true\n"
         "common 456 123/true\nmissing-simple 0 123/true\nsimple 456 123/true\n"
         "forced-full 456 123/true\nexcluded 0 123/true\nsimple-skin 10456 123/true\n"
-        "projected-model 456 210/true\nhost-absent 0 -\nhost-error 0 -\n",
+        "projected-model 456 210/true\nhost-absent 0 -\nhost-error 0 -\n"
+        "load 6044 6044 1 -1 true 0 false\ncallback 6044 true false true false\n"
+        "load 6044 6044 1 -1 true 0 false\nload 4280 4321 1 -1 true 1 true\n"
+        "callback 4280 false true true true\nnormal-callback 4280\n",
         encoding="ascii")
     result = subprocess.run([runner, label, "--exact"], cwd=work, capture_output=True, timeout=60,
                             env={**os.environ, "RUFFLE_TEST_OPTS": "--compile-mode use-precompiled"})

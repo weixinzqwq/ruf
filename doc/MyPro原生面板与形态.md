@@ -70,7 +70,9 @@
 
 「功能面板 → 表现 → 游戏表现」现在可以分别开关「跳过出手动画」和「跳过替换动画及替换特效」。出手开关管理攻击、爆发、倒地和原有回合演出分支。替换开关管理普通换宠、首次及换宠登场、变身换模，保留模型挂载和对应完成回调。新版保存 `display.json` v4，可读取 v1–v3 的有效设置。原 `skipBattleAnimations` 的值沿用到出手开关，新替换开关默认关闭，可用 `AOLA_SKIP_PET_SWITCH_ANIMATIONS=1` 修改缺省值。旧公告与万域之潮独立开关从面板和保存文件移除。[设置定义](../src/optimization/engine/desktop/src/mypro_features.rs) · [战斗补丁](../src/tools/swf-patches/MyProBattleEffectsPatch.java)
 
-具备国庆爆发演出的出手分支，在 `MCPetContainer.showGQKillBigMovie()` 调用原加载器前查询战斗模型规则。源 ID 按战斗模型的实际资源 ID 取值，己方以模型资源的背面标记为准。目标的完整分片、简化或通用演出资源通过本地版本目录检查后，交给游戏原加载器。规则关闭、未命中、敌方替换关闭或目录缺少目标素材时，使用原演出 ID。[查询与目录检查](../src/tools/swf-patches/MyProBattleEffects.as) · [宿主匹配](../src/optimization/engine/desktop/src/aola_host.rs)
+具备国庆爆发演出的出手分支，在 `MCPetContainer.showGQKillBigMovie()` 调用原加载器前查询战斗模型规则。源 ID 按战斗模型的实际资源 ID 取值，己方以模型资源的背面标记为准。目标的完整分片、简化或通用演出资源通过本地版本目录检查后，交给游戏原加载器。规则关闭、未命中、敌方替换关闭或目标素材未通过检查时，使用原演出 ID。目标加载返回空动画时，使用原演出的 ID、种族、朝向及技能变体重试。只有取得目标演出时，播放和每日首次播放回调才使用目标 ID。[查询与加载回退](../src/tools/swf-patches/MyProBattleEffects.as) · [战斗回调](../src/tools/swf-patches/MyProBattleEffectsPatch.java)
+
+11 月 28 日实战中，`5336 → 6044` 的三个背面模型分片均已替换。全特效爆发过场有单独的四个 SWF，官方在 `pet/gqkillbigmovie/alleffect/gqkillbig6044/` 提供 `allgqkillbig6044_0~1210.swf` 至 `allgqkillbig6044_3~1210.swf`。它们使用游戏的默认版本号 `1210`，旧补丁据此跳过了 6044。新补丁允许这套已核实的 6044 全特效资源。四个 SWF 已在本地解析，配置引用的 110 帧均有对应位图。当周 `loginpetfightnew~2026112610403723.swf` 的通用演出列表也确认 6044 使用分片路径。简化和通用演出继续按各自的资源检查结果选择。两版战斗 SWF 均通过 FFDec 回读及四项离线 AVM2 回归，覆盖旧版问题、目标回调和原版重试。实战待用游戏的全特效选项复测同一技能。[本场日志](../dist/aola-battle-animations-20261128/aola-data/diagnostics/startup-1795878361133-19816.jsonl) · [本地验证素材与日志](../build/gq-6044-audit) · [新运行包](../dist/aola-gq-burst-6044-20261128/run-game.cmd)
 
 Windows 奥拉星宿主的设备字形回退先尝试宋体，再尝试微软雅黑。通用 `_serif` 和 `_sans` 各自以宋体为首选，再按原顺序尝试各自候选。[设备字体回退](../src/optimization/engine/desktop/src/backends/ui.rs) · [通用字体设置](../src/optimization/engine/desktop/src/player.rs)
 

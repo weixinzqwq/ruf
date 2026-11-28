@@ -1,4 +1,5 @@
 package {
+    import flash.display.MovieClip;
     import flash.display.Sprite;
     import flash.utils.getDefinitionByName;
     import probe.external.ExternalInterface;
@@ -37,6 +38,15 @@ package {
             sample("enemy-on", 1);
             delete VersManager.versions["full-456-3"];
             sample("missing-shard");
+            ExternalInterface.targets[123] = 6044;
+            sample("verified-default-bitmap");
+            sample("unlisted-default-simple", 2, false);
+            GQKillBigConfig.common[6044] = true;
+            sample("unlisted-default-common");
+            delete GQKillBigConfig.common[6044];
+            ExternalInterface.targets[123] = 6045;
+            sample("unverified-default-bitmap");
+            ExternalInterface.targets[123] = 456;
             GQKillBigConfig.common[456] = true;
             VersManager.versions["shared"] = "1";
             sample("missing-common-skin");
@@ -61,6 +71,30 @@ package {
             ExternalInterface.available = true;
             ExternalInterface.fail = true;
             sample("host-error");
+            ExternalInterface.fail = false;
+
+            var mappedMovie:MovieClip = new MovieClip();
+            var originalMovie:MovieClip = new MovieClip();
+            var tips:MovieClip = new MovieClip();
+            var originalContext:Object = {};
+            var pending:Function;
+            var onLoaded:Function = function(movie:MovieClip, movieTips:MovieClip):void {
+                trace("callback", effects.loadedBurstId(this, 4280), movie === mappedMovie,
+                      movie === originalMovie, movieTips === tips, this === originalContext);
+            };
+            var loader:Object = {
+                loadMovie: function(movieId:int, raceId:int, faceId:int, callback:Function,
+                                    quality:int, forceFull:Boolean, type:int):void {
+                    trace("load", movieId, raceId, faceId, quality, forceFull, type, callback === onLoaded);
+                    pending = callback;
+                }
+            };
+            effects.playMappedBurst(loader, 6044, 4280, 4321, 1, 1, onLoaded);
+            pending(mappedMovie, tips);
+            effects.playMappedBurst(loader, 6044, 4280, 4321, 1, 1, onLoaded);
+            pending(null, tips);
+            pending.call(originalContext, originalMovie, tips);
+            trace("normal-callback", effects.loadedBurstId(null, 4280));
         }
     }
 }
