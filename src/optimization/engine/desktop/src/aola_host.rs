@@ -377,7 +377,8 @@ fn backpack_target(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRul
 
 fn battle_target(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRuleSnapshot) -> u32 {
     let [source, Value::Bool(is_own)] = arguments(args) else { return 0 };
-    if !rules.enabled || (!*is_own && !rules.enemy_enabled) { return 0; }
+    // The battle map already reflects the rules frozen for the current battle.
+    if !*is_own && !rules.enemy_enabled { return 0; }
     let Some(source) = asset_id(source) else { return 0 };
     rules.battle_map.get(&source)
         .copied()
@@ -651,7 +652,7 @@ impl LoginBrowser {
         let size = window.inner_size();
         let mut context = WebContext::new(Some(DATA_ROOT.get().unwrap().join("webview")));
         let webview = WebViewBuilder::new_with_web_context(&mut context)
-            .with_incognito(true)
+            .with_incognito(std::env::var("AOLA_WEBVIEW_INCOGNITO").as_deref() == Ok("1"))
             .with_visible(false)
             .with_focused(false)
             .with_bounds(Rect {
@@ -855,15 +856,24 @@ mod tests {
     }
 
     #[test]
+    fn aola_battle_target_uses_frozen_rules_after_morph_is_disabled() {
+        let rules = ruffle_core::mypro_observer::MorphRuleSnapshot {
+            enabled: false,
+            battle_map: [(5336, 6044)].into(),
+            ..Default::default()
+        };
+        assert_eq!(battle_target(&[Value::from(5336), Value::Bool(true)], &rules), 6044);
+    }
+
+    #[test]
     fn aola_battle_target_respects_enemy_rules_and_requires_a_different_model() {
         let mut rules = ruffle_core::mypro_observer::MorphRuleSnapshot {
+            enabled: true,
             backpack_map: [(6044, 5994)].into(),
             battle_map: [(5336, 6044), (5994, 5994)].into(),
             ..Default::default()
         };
         let query = |rules: &_, source, own| battle_target(&[Value::from(source), Value::Bool(own)], rules);
-        assert_eq!(query(&rules, 5336, true), 0);
-        rules.enabled = true;
         assert_eq!(query(&rules, 5336, true), 6044);
         assert_eq!(query(&rules, 5336, false), 0);
         rules.enemy_enabled = true;

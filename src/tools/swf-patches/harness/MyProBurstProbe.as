@@ -2,6 +2,8 @@ package {
     import flash.display.Bitmap;
     import flash.display.MovieClip;
     import flash.display.Sprite;
+    import flash.system.ApplicationDomain;
+    import flash.utils.ByteArray;
     import flash.utils.getDefinitionByName;
     import flash.utils.setTimeout;
     import probe.external.ExternalInterface;
@@ -108,16 +110,12 @@ package {
             return exports;
         }
 
-        private function begin(value:Object, exports:Object):Object {
-            var domain:Object = {
-                applicationDomain: {
-                    hasDefinition: function(name:String):Boolean { return exports.hasOwnProperty(name); },
-                    getDefinition: function(name:String):Class {
-                        if (!exports.hasOwnProperty(name)) throw new ReferenceError(name);
-                        return exports[name] as Class;
-                    }
-                }
-            };
+        private function begin(value:Object, exports:Object, config:String = "0,0,0;1,0,0;0,1,0"):Object {
+            var originalApp:ApplicationDomain = new ApplicationDomain(ApplicationDomain.currentDomain);
+            var originalMemory:ByteArray = new ByteArray();
+            originalMemory.length = ApplicationDomain.MIN_DOMAIN_MEMORY_LENGTH;
+            originalApp.domainMemory = originalMemory;
+            var domain:Object = {applicationDomain:originalApp, definitions:{}};
             var originalMovie:MovieClip = new MovieClip();
             var tips:MovieClip = new MovieClip();
             var originalContext:Object = {};
@@ -143,6 +141,7 @@ package {
                     }));
                 }
             };
+            ResScheduler.offer(exports, config);
             effects.playMappedBurst(loader, value, 4280, 4321, 1, 1, onLoaded);
             check("mapped-load-arguments", state.calls[0] == [value.target, value.target, 1, -1, true, 0, false].join(","));
             return state;
@@ -167,9 +166,12 @@ package {
             ResScheduler.reset();
             var state:Object = begin(value, exports);
             check("all-paths-queued", ResScheduler.requests.length == 4);
+            var targetDomain:Object = ResScheduler.requests[0].domain;
+            check("fresh-target-child-domain", targetDomain !== state.domain &&
+                  targetDomain.realDomain.parentDomain.domainMemory === state.domain.applicationDomain.domainMemory);
             for (var i:int = 0; i < 4; ++i) {
                 var req:Object = ResScheduler.requests[i];
-                check("same-domain", req.path == paths[i] && req.domain === state.domain &&
+                check("same-target-domain", req.path == paths[i] && req.domain === targetDomain &&
                       req.cls == "" && req.priority == ResPriority.NORMAL);
             }
             ResScheduler.complete(paths[3]);
@@ -206,6 +208,29 @@ package {
             state = begin(value, exports);
             for each (var path:String in paths) ResScheduler.complete(path);
             passed("bitmap-missing-frame-export", fallback(state));
+
+            ResScheduler.reset();
+            exports = bitmapExports(value);
+            state = begin(value, exports, "0,0,0;-1,0,0;1,1,0");
+            for each (path in paths) ResScheduler.complete(path);
+            passed("bitmap-mixed-blank-and-visible-frames", success(state, 6045) &&
+                   state.played[0].movie.frameIds.join(",") == "0,-1,1");
+
+            ResScheduler.reset();
+            state = begin(value, exports, "-1,0,0;-1,0,0;-1,1,0");
+            for each (path in paths) ResScheduler.complete(path);
+            passed("bitmap-all-blank-frames-fall-back", fallback(state));
+
+            ResScheduler.reset();
+            state = begin(value, exports);
+            ResScheduler.complete(paths[0]);
+            ResScheduler.complete(paths[1]);
+            targetDomain = ResScheduler.requests[0].domain;
+            check("partial-target-has-symbol", targetDomain.definitions.hasOwnProperty(value.movieClass));
+            ResScheduler.fail(paths[2]);
+            passed("partial-target-exports-stay-out-of-original-domain", fallback(state) &&
+                   !state.domain.definitions.hasOwnProperty(value.movieClass) &&
+                   !state.domain.definitions.hasOwnProperty(value.bitmapPrefix + "_0"));
         }
 
         private function testCommon():void {
@@ -343,7 +368,7 @@ package probe.movie {
 package mmo.common.bitmapmovie {
     public class BitmapMovieClipParser {
         public static function getConfigData(name:String, domain:Object):String {
-            return domain.hasDefinition(name) ? "0,0,0;1,0,0;0,1,0" : "";
+            return domain.hasDefinition(name) ? domain.getConfig() : "";
         }
         public static function parseConfig(config:String):Array {
             var frames:Array = [];
@@ -359,9 +384,11 @@ package mmo.common.bitmapmovie {
     import flash.display.MovieClip;
     public class BitmapMovieClip extends MovieClip {
         public var prefix:String;
+        public var frameIds:Array = [];
         public function BitmapMovieClip(config:Array, prefix:String, domain:Object) {
             if (config.length != 3 || !domain.hasDefinition(prefix + "_1")) throw new Error("incomplete movie");
             this.prefix = prefix;
+            for each (var frame:Object in config) frameIds.push(frame.bitmapId);
         }
     }
 }
@@ -370,12 +397,20 @@ package mmo.loader.scheduler {
     public class ResScheduler {
         public static var requests:Array;
         public static var throwPath:String;
+        private static var offered:Object;
+        private static var offeredConfig:String;
         public static function reset():void {
             requests = [];
             throwPath = null;
         }
+        public static function offer(exports:Object, config:String):void {
+            offered = exports;
+            offeredConfig = config;
+        }
         public static function getRes(resource:Object):void {
             if (resource.path == throwPath) throw new Error("failed to schedule");
+            resource.exports = offered;
+            resource.domain.bitmapConfig = offeredConfig;
             requests.push(resource);
         }
         public static function cancel(path:String, callback:Function):void {
@@ -389,7 +424,11 @@ package mmo.loader.scheduler {
             }
             throw new Error("unexpected resource " + path);
         }
-        public static function complete(path:String, subscriber:int = 0):void { find(path, subscriber).ready(null, null); }
+        public static function complete(path:String, subscriber:int = 0):void {
+            var resource:Object = find(path, subscriber);
+            for (var name:String in resource.exports) resource.domain.definitions[name] = resource.exports[name];
+            resource.ready(null, null);
+        }
         public static function fail(path:String):void { find(path, 0).fail(); }
     }
 }
@@ -399,6 +438,31 @@ package mmo.loader.scheduler {
         public static function createTempByDomain(path:String, ready:Function, domain:*, cls:String,
                                                  priority:int, fail:Function):Object {
             return {path:path, ready:ready, domain:domain, cls:cls, priority:priority, fail:fail};
+        }
+    }
+}
+
+package mmo.loader.scheduler {
+    import flash.system.ApplicationDomain;
+
+    public class ResDomain {
+        public var realDomain:ApplicationDomain;
+        public var applicationDomain:Object;
+        public var definitions:Object = {};
+        public var bitmapConfig:String;
+
+        public static function decorate(domain:ApplicationDomain):ResDomain { return new ResDomain(domain); }
+
+        public function ResDomain(domain:ApplicationDomain) {
+            realDomain = domain;
+            applicationDomain = {
+                hasDefinition: function(name:String):Boolean { return definitions.hasOwnProperty(name); },
+                getDefinition: function(name:String):Class {
+                    if (!definitions.hasOwnProperty(name)) throw new ReferenceError(name);
+                    return definitions[name] as Class;
+                },
+                getConfig: function():String { return bitmapConfig; }
+            };
         }
     }
 }

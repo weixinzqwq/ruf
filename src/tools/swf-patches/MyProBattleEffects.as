@@ -4,6 +4,7 @@ package aola.tools {
     import flash.display.DisplayObject;
     import flash.display.MovieClip;
     import flash.external.ExternalInterface;
+    import flash.system.ApplicationDomain;
     import flash.utils.clearTimeout;
     import flash.utils.getDefinitionByName;
     import flash.utils.setTimeout;
@@ -119,6 +120,7 @@ package aola.tools {
             if (plan == null) return false;
 
             var scheduler:Object;
+            var targetDomain:Object;
             var pending:Array = [];
             var remaining:int = plan.paths.length;
             var timer:uint;
@@ -144,7 +146,7 @@ package aola.tools {
                     if (--remaining != 0) return;
                     var movie:MovieClip;
                     try {
-                        movie = completeBurstMovie(plan, resDomain.applicationDomain);
+                        movie = completeBurstMovie(plan, targetDomain.applicationDomain);
                     } catch (error:Error) {
                         fail();
                         return;
@@ -158,13 +160,15 @@ package aola.tools {
                 }
                 pending[index] = ready;
                 // A blank class lets the scheduler report completion even when a SWF lacks its expected exports.
-                scheduler.getRes(params.createTempByDomain(plan.paths[index], ready, resDomain, "", priority, fail));
+                scheduler.getRes(params.createTempByDomain(plan.paths[index], ready, targetDomain, "", priority, fail));
             }
 
             try {
                 scheduler = getDefinitionByName("mmo.loader.scheduler.ResScheduler");
                 var params:Object = getDefinitionByName("mmo.loader.scheduler.ResParams");
                 var priority:Object = getDefinitionByName("mmo.loader.scheduler.ResPriority");
+                var domains:Object = getDefinitionByName("mmo.loader.scheduler.ResDomain");
+                targetDomain = domains.decorate(new ApplicationDomain(resDomain.applicationDomain));
                 plan.cancel = cancel;
                 timer = setTimeout(fail, 15000);
                 for (var i:int = 0; i < plan.paths.length && !settled; i++) request(i, params, priority.NORMAL);
@@ -180,11 +184,15 @@ package aola.tools {
                 var data:String = parser.getConfigData(plan.movieClass, domain);
                 if (!data) return null;
                 var frames:Array = parser.parseConfig(data);
-                if (frames.length == 0) return null;
+                var hasValidBitmap:Boolean = false;
                 for each (var frame:Object in frames) {
                     var id:Number = frame.bitmapId;
-                    if (id < 0 || id != int(id) || !domain.hasDefinition(plan.bitmapPrefix + "_" + id)) return null;
+                    if (isNaN(id) || id != int(id)) return null;
+                    if (id < 0) continue;
+                    if (!domain.hasDefinition(plan.bitmapPrefix + "_" + id)) return null;
+                    hasValidBitmap = true;
                 }
+                if (!hasValidBitmap) return null;
                 var bitmapMovie:Class = getDefinitionByName("mmo.common.bitmapmovie.BitmapMovieClip") as Class;
                 return new bitmapMovie(frames, plan.bitmapPrefix, domain) as MovieClip;
             }

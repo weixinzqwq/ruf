@@ -41,7 +41,10 @@ VERSION = re.compile(r"[0-9]{1,32}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,123}\.swf")
 VERSION_SYMBOL = b"mmo.versiondata.VersionData_versionClass"
-BATTLE_PRESENTATION_MARKERS = (b"aolaSkipPetSwitchAnimations", b"aolaMyProBattleTarget", b"loadCompleteBurst")
+BATTLE_PRESENTATION_MARKERS = (
+    b"aolaSkipPetSwitchAnimations", b"aolaMyProBattleTarget", b"loadCompleteBurst",
+    b"mmo.loader.scheduler.ResDomain",
+)
 
 
 def version(value):
