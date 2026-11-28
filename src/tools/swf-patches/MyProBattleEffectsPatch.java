@@ -248,15 +248,15 @@ class MyProBattleEffectsPatch {
         if (fightData == 0 || allEffects == 0 || movieId == 0 || body.traits.traits.stream().noneMatch(
                 t -> t instanceof TraitSlotConst slot && slot.slot_id == 1 && slot.name_index == movieId))
             throw new IllegalStateException("Missing burst presentation API or captured movie ID");
-        int target = body.max_regs++;
-        byte[] playTarget = seq(op(GetLex, helper), field("_gqKillBigMovieLoader"), op(GetLocal, target),
+        int plan = body.max_regs++;
+        byte[] playTarget = seq(op(GetLex, helper), field("_gqKillBigMovieLoader"), op(GetLocal, plan),
                 slot(1), field("raceId"), slot(3), slot(4), op(NewFunction, callback),
                 op(CallPropVoid, pub("playMappedBurst"), 7), END);
         prefixes.put(0x118, seq(op(GetLex, helper), field("flaId"), op(GetLex, fightData),
                 op(GetProperty, pub("instance")), field("_loacId"), slot(3),
                 field("_gameOptionSvr"), op(GetProperty, allEffects), field("_petSkinDataSvr"), field("_pmSvr"),
-                op(CallProperty, pub("battleBurstTarget"), 7), op(ConvertI), op(SetLocal, target),
-                op(GetLocal, target), whenTrue(playTarget)));
+                op(CallProperty, pub("battleBurstPlan"), 7), op(SetLocal, plan),
+                op(GetLocal, plan), whenTrue(playTarget)));
         finish();
 
         // Only a successful target load supplies a receiver with a mapped ID. The callback's
@@ -268,6 +268,22 @@ class MyProBattleEffectsPatch {
         at(0, NewActivation); at(1, Dup); at(2, SetLocal3); at(3, PushScope);
         prefixes.put(4, seq(op(FindPropertyStrict, movieId), op(GetLex, helper), SELF, op(GetLex, movieId),
                 op(CallProperty, pub("loadedBurstId"), 2), op(SetProperty, movieId)));
+        finish();
+
+        method("manager.GQKillBigMovieLoader", "loadMovie");
+        at(1, PushScope);
+        at(0xf, SetProperty, member("_onLoaded"));
+        at(0x12, GetLex, abc.constants.getQnameId("FightResConfig", Namespace.KIND_PACKAGE,
+                "mmo.play.petfight.common.config", false));
+        byte[] cancel = seq(op(GetLex, helper), field("_onLoaded"), op(CallPropVoid, pub("cancelCompleteBurst"), 1));
+        prefixes.put(2, cancel);
+        prefixes.put(0x12, seq(op(GetLex, helper), op(GetLocal, 4), field("_domain"), field("applyLoaded"),
+                op(CallProperty, pub("loadCompleteBurst"), 3), whenTrue(END)));
+        finish();
+
+        method("manager.GQKillBigMovieLoader", "dispose");
+        at(1, PushScope); at(2, GetLocal0);
+        prefixes.put(2, cancel);
         finish();
     }
 
@@ -287,12 +303,12 @@ class MyProBattleEffectsPatch {
         try (var out = Files.newOutputStream(Path.of(args[2]))) { abc.saveToStream(out); }
         var stored = new ABC(new ABCInputStream(new MemoryInputStream(Files.readAllBytes(Path.of(args[2])))),
                 abc.parentTag.getSwf(), abc.parentTag);
-        if (patch.checked.size() != 22 || stored.bodies.size() != originals.size())
+        if (patch.checked.size() != 24 || stored.bodies.size() != originals.size())
             throw new IllegalStateException("Unexpected number of changed methods");
         for (var b : stored.bodies) {
             var expected = patch.checked.getOrDefault(b.method_info, originals.get(b.method_info));
             if (!Arrays.equals(b.getCodeBytes(), expected)) throw new IllegalStateException("Serialized method #" + b.method_info + " mismatch");
         }
-        System.out.println("Re-read 22 patched methods and " + (originals.size() - 22) + " untouched methods");
+        System.out.println("Re-read 24 patched methods and " + (originals.size() - 24) + " untouched methods");
     }
 }
