@@ -23,17 +23,17 @@ pub enum RuffleEvent {
     #[cfg(windows)]
     AolaCookie(String, String, String),
     #[cfg(windows)]
-    MyProPageReady(u64),
+    WxPageReady(u64),
     #[cfg(windows)]
-    MyProRequest(u64, String),
+    WxRequest(u64, String),
     #[cfg(windows)]
-    MyProGameFocus(bool),
+    WxGameFocus(bool),
     #[cfg(windows)]
-    MyProFullscreen(bool),
+    WxFullscreen(bool),
     #[cfg(windows)]
-    MyProOpenPanel,
+    WxOpenPanel,
     #[cfg(windows)]
-    MyProTogglePanel,
+    WxTogglePanel,
     /// A deferred native host command is ready on the window thread.
     AoqiWake,
     /// Recreate the AS runtime while retaining the in-memory login handoff.

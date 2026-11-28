@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock};
 use url::Url;
 
 mod battle_profile { include!("aola_battle_profile.rs"); }
-mod mypro_supplied { include!("aola_mypro_supplied.rs"); }
-mod mypro_archived { include!("aola_mypro_archived.rs"); }
+mod wx_supplied { include!("aola_wx_supplied.rs"); }
+mod wx_archived { include!("aola_wx_archived.rs"); }
 
 type ModelEdits = &'static [(usize, usize, &'static [u8])];
 
@@ -188,11 +188,11 @@ impl DisplayPatch {
     pub(super) fn candidate(&self) -> io::Result<&[u8]> {
         self.candidate.get_or_init(|| {
             let base = self.recipe.build(self.original()?)?;
-            if std::env::var("AOLA_MYPRO_TOOLS").as_deref() != Ok("1") { return Ok(base); }
+            if std::env::var("AOLA_WX_TOOLS").as_deref() != Ok("1") { return Ok(base); }
             let (name, edits): (_, ModelEdits) = match self.recipe.resource {
-                Resource::Battle => ("mypro-model.swf", battle_profile::MODEL_EDITS),
-                Resource::SuppliedBackpack => ("supplied-mypro.swf", mypro_supplied::EDITS),
-                Resource::ArchivedBackpack => ("archived-mypro.swf", mypro_archived::EDITS),
+                Resource::Battle => ("wx-model.swf", battle_profile::MODEL_EDITS),
+                Resource::SuppliedBackpack => ("supplied-wx.swf", wx_supplied::EDITS),
+                Resource::ArchivedBackpack => ("archived-wx.swf", wx_archived::EDITS),
                 Resource::Notice => return Ok(base),
             };
             let expected = edits.iter().fold(base.len(), |n, &(_, removed, after)| n - removed + after.len());
@@ -201,10 +201,10 @@ impl DisplayPatch {
                 f.take(expected as u64 + 1).read_to_end(&mut model)
             }).is_ok() && model.len() == expected && matches_model_overlay(&base, &model, edits);
             if valid {
-                self.recipe.audit("mypro-model", "profile-ready");
+                self.recipe.audit("wx-model", "profile-ready");
                 Ok(model)
             } else {
-                self.recipe.audit("mypro-model", "missing-or-invalid");
+                self.recipe.audit("wx-model", "missing-or-invalid");
                 Ok(base)
             }
         })

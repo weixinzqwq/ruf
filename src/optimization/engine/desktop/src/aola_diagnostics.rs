@@ -18,7 +18,7 @@ pub(crate) enum SampleKind { Interval, MovieEnd, ProcessEnd }
 
 pub struct PerformanceLog {
     file: File,
-    previous: Option<(Instant, PerformanceSnapshot)>,
+    previous: Option<(Instant, PerformanceSnapshot, ruffle_core::HotMethodStats)>,
     movie_generation: u64,
     last_breakdown_cycle: Option<u64>,
 }
@@ -42,7 +42,7 @@ impl PerformanceLog {
     }
 
     pub fn due(&self) -> bool {
-        self.previous.is_none_or(|(time, _)| time.elapsed().as_secs() >= 5)
+        self.previous.is_none_or(|(time, _, _)| time.elapsed().as_secs() >= 5)
     }
 
     pub fn sample(&mut self, player: &mut Player, window: &Window, presentation: PresentationStats, kind: SampleKind) -> io::Result<()> {
@@ -57,13 +57,21 @@ impl PerformanceLog {
             gc_ns: gc.total_ns, gc_slices: gc.slices,
             resources: player.renderer().resource_stats().unwrap_or_default(),
         };
-        let interval = self.previous.map_or(json!({"available":false,"reason":"first-sample-for-movie"}), |(time, previous)| {
+        let hot = ruffle_core::hot_method_stats();
+        let interval = self.previous.map_or(json!({"available":false,"reason":"first-sample-for-movie"}), |(time, previous, old_hot)| {
             let mut interval = performance_interval(previous, snapshot, now.duration_since(time).as_secs_f64());
+            interval["avm2HotMethods"] = json!({
+                "jitEntries": hot.jit_entries.saturating_sub(old_hot.jit_entries),
+                "getterEntries": hot.getter_entries.saturating_sub(old_hot.getter_entries),
+                "guardFallbacks": hot.guard_fallbacks.saturating_sub(old_hot.guard_fallbacks),
+                "jitCompilations": hot.jit_compilations.saturating_sub(old_hot.jit_compilations),
+                "cachedKernelHits": hot.cached_kernel_hits.saturating_sub(old_hot.cached_kernel_hits),
+            });
             interval["tickUpdate"] = tick_interval(previous.player, snapshot.player);
             interval["hostPresentGaps"] = present_gaps(previous.presentation, presentation);
             interval
         });
-        self.previous = Some((now, snapshot));
+        self.previous = Some((now, snapshot, hot));
         let slow_callbacks = player.take_slow_tick_callbacks().into_iter().map(|row| json!({
             "stage":ruffle_core::tick_profile::STAGE_NAMES[row.stage],
             "kind":ruffle_core::tick_profile::CALLBACK_NAMES[row.kind],
@@ -94,7 +102,7 @@ impl PerformanceLog {
                 "libraryGpuSweepCpuMs":gc.library_gpu_cache_sweep.total_ns as f64/1e6,
                 "orphanSlots":gc.orphan_slots});
         let mut row = json!({
-            "schema":7,"game":"aola","build":BUILD,"fluxPortBuild":"aola-flux-v1","myProPortBuild":"aola-mypro-morph-http-v1",
+            "schema":7,"game":"aola","build":BUILD,"wxPortBuild":"aola-wx-morph-http-v1",
             "longRunBuild":"aola-weak-keys-battle-gc-v1",
             "weakDictionary":{"inserted":gc.weak_dictionary_inserted, "pruned":gc.weak_dictionary_pruned},
             "battleMaintenance":{"entries":gc.battle_entries, "exits":gc.battle_exits,
@@ -146,6 +154,14 @@ impl PerformanceLog {
             row["petSwitchTiming"] = json!({ "enabled":true, "events":events });
         }
         row["ordinaryOrphanMode"] = player.ordinary_orphan_mode().into();
+        row["avm2HotMethods"] = json!({
+            "enabled": hot.enabled, "eligibleMethods": hot.eligible_methods,
+            "promotedMethods": hot.promoted_methods, "jitCompilations": hot.jit_compilations,
+            "jitEntries": hot.jit_entries, "getterEntries": hot.getter_entries,
+            "guardFallbacks": hot.guard_fallbacks, "compileFallbacks": hot.compile_fallbacks,
+            "startupWarmShapes": ruffle_core::avm2_hot_cache::startup_shapes(),
+            "warmHintsUsed": hot.warm_hints_used, "cachedKernelHits": hot.cached_kernel_hits,
+        });
         row["optimizationMode"]["texturePoolOptimizationRequested"] = (std::env::var("AOLA_BATTLE_TEXTURE_POOL").as_deref() == Ok("1")).into();
         row["optimizationMode"]["battleGlowReuseRequested"] = (std::env::var("AOLA_BATTLE_GLOW_REUSE").as_deref() == Ok("1")).into();
         row["ordinaryOrphanBranchPruneRequested"] = (std::env::var("AOLA_ORDINARY_BRANCH_PRUNE").as_deref() == Ok("1")).into();

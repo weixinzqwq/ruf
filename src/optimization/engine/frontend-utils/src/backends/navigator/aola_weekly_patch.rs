@@ -1,7 +1,7 @@
 //! Verified external replacements for the five versioned Aola main movies.
 use super::{aola_display_patch, aola_game_ui, fetch};
 use ruffle_core::backend::navigator::{NavigationMethod, Request, SuccessResponse};
-use ruffle_core::mypro_observer::{
+use ruffle_core::wx_observer::{
     clear_patch_version_mismatch, compare_patch_versions, observe_patch_version_mismatch,
 };
 use ruffle_core::swf::{extensions::ReadSwfExt, read::Reader};
@@ -16,9 +16,11 @@ use url::Url;
 
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_MOVIE_BYTES: usize = 128 * 1024 * 1024;
-const BATTLE_PRESENTATION_MARKERS: [&[u8]; 2] = [
+const BATTLE_PRESENTATION_MARKERS: [&[u8]; 4] = [
     b"aolaSkipPetSwitchAnimations",
-    b"aolaMyProBattleTarget",
+    b"aolaWxBattleTarget",
+    b"loadCompleteBurst",
+    b"mmo.loader.scheduler.ResDomain",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -50,6 +52,16 @@ impl Resource {
             Self::Notice => "/play/messagesend/messagesendservice",
             Self::Control => "/play/control/controlv2",
             Self::Start => "/play/start",
+        }
+    }
+
+    fn presentation_markers(self) -> &'static [&'static [u8]] {
+        match self {
+            Self::Battle => &BATTLE_PRESENTATION_MARKERS,
+            Self::Backpack => &[b"aolaWxBackpackTarget"],
+            Self::Control => &[b"aola.tools.WxGameUiDomain\0"],
+            Self::Start => &[b"aola.tools.WxGameUi\0"],
+            Self::Notice => &[],
         }
     }
 
@@ -284,7 +296,7 @@ impl Selection {
             self.audit("candidate-invalid");
             return None;
         }
-        if self.resource == Resource::Battle && BATTLE_PRESENTATION_MARKERS.iter().any(|marker| {
+        if self.resource.presentation_markers().iter().any(|marker| {
             !candidate.windows(marker.len()).any(|bytes| bytes == *marker)
         }) {
             self.audit("candidate-presentation-outdated");
@@ -486,19 +498,21 @@ mod tests {
     }
 
     #[test]
-    fn older_battle_patch_does_not_shadow_the_current_recipe() {
+    fn older_panel_patches_do_not_shadow_current_recipes() {
         let data = tempfile::tempdir().unwrap();
         let original = movie(1);
         let candidate = movie(2);
-        let file = "old-battle.fws.swf";
-        let patches = write_manifest(data.path(), &[
-            entry(Resource::Battle, "261127000000000", file, &original, &candidate),
-        ]);
-        fs::write(patches.join(file), candidate).unwrap();
-        let manifest = Arc::new(Manifest::read(data.path()).unwrap());
-        let (get, url) = request(Resource::Battle, "261127000000000");
-        let selection = manifest.requested(&get, &url, &[], false, false).unwrap();
-        assert!(selection.external(&original).is_none());
+        let file = "old-panel.fws.swf";
+        for resource in [Resource::Battle, Resource::Backpack, Resource::Control, Resource::Start] {
+            let patches = write_manifest(data.path(), &[
+                entry(resource, "261127000000000", file, &original, &candidate),
+            ]);
+            fs::write(patches.join(file), &candidate).unwrap();
+            let manifest = Arc::new(Manifest::read(data.path()).unwrap());
+            let (get, url) = request(resource, "261127000000000");
+            let selection = manifest.requested(&get, &url, &[], false, false).unwrap();
+            assert!(selection.external(&original).is_none());
+        }
     }
 
     #[test]

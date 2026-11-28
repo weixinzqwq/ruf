@@ -303,10 +303,10 @@ pub fn exec<'gc>(
 // Only the handful of bound battle/backpack methods need this frame.
 #[cold]
 fn observe_panel(arguments: FunctionArgs<'_, '_>, succeeded: bool) {
-    if crate::mypro_observer::recording() && arguments.len() >= 2
+    if crate::wx_observer::recording() && arguments.len() >= 2
         && let (Value::String(url), Value::String(class)) = (arguments.get_at(0), arguments.get_at(1))
         && url.len() <= 768 && class.len() <= 192 {
-        crate::mypro_observer::observe(if succeeded {"panel"} else {"panel-error"}, &url.to_utf8_lossy(), &class.to_utf8_lossy());
+        crate::wx_observer::observe(if succeeded {"panel"} else {"panel-error"}, &url.to_utf8_lossy(), &class.to_utf8_lossy());
     }
 }
 
@@ -314,7 +314,7 @@ fn observe_panel(arguments: FunctionArgs<'_, '_>, succeeded: bool) {
 #[inline(never)]
 fn observe_swf_return<'gc>(operation: Operation, receiver: Value<'gc>, succeeded: bool,
     previous_managers: Option<usize>, activation: &mut Activation<'_, 'gc>) {
-    if operation == Operation::SwitchPet && succeeded && crate::mypro_observer::installed() {
+    if operation == Operation::SwitchPet && succeeded && crate::wx_observer::installed() {
         tracing::info!(target: "aola_swf_operation", operation = "pet-switch-completed");
     } else if operation == Operation::DisposeFight && Operation::tracks_battle_lifecycle() {
         activation.context.battle_maintenance.finish_dispose(previous_managers,

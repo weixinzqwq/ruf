@@ -22,7 +22,7 @@ CONTROL = "mmo.controlv2.controlbarskin.ControlBarSkinHandler"
 
 def reference_for(resource):
     if resource == "battle":
-        from patch_mypro_battle import active_version
+        from patch_wx_battle import active_version
 
         return ROOT / "resources/original" / f"petfightnew~{active_version()}.swf"
     if resource == "backpack":
@@ -31,7 +31,7 @@ def reference_for(resource):
         from patch_notice import REFERENCE as notice
 
         return notice
-    from mypro_game_ui import CONTROL as control, START
+    from wx_game_ui import CONTROL as control, START
 
     return control if resource == "control" else START
 
@@ -90,7 +90,7 @@ def locate(resource, text):
                     target = (LOADER, "loadJumpTipsOnMovie")
                 elif "dispose" in at:
                     target = (PET, "dispose")
-        elif resource == "backpack" and file == "MyProBackpackPatch.java":
+        elif resource == "backpack" and file == "WxBackpackPatch.java":
             if method == "revision":
                 target = (DETAIL, "updatePetIcon")
             elif method == "scale":

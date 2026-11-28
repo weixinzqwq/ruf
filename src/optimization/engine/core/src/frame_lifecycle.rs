@@ -122,7 +122,7 @@ pub fn run_all_phases_avm2(context: &mut UpdateContext<'_>) {
 /// This even extends to orphans - for example, calling `gotoAndStop` on an orphan will
 /// cause frame construction to get run for the *current frame* of other objects on the timeline
 /// (even if the goto was called from an enterFrame event handler).
-/// The optional MyPro-style path scopes construction and scripts to the target timeline.
+/// The optional Wx-style path scopes construction and scripts to the target timeline.
 pub fn run_inner_goto_frame<'gc>(
     context: &mut UpdateContext<'gc>,
     removed_frame_scripts: &[DisplayObject<'gc>],

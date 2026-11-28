@@ -295,7 +295,7 @@ impl<S: Subscriber> Layer<S> for DiagnosticLayer {
         }
         if event.metadata().target() == "aola_swf_operation" {
             if let Some(row) = swf_operation_event(event) {
-                crate::mypro_services::game_event(&row);
+                crate::wx_services::game_event(&row);
                 write_event(row);
             }
             return;
@@ -366,7 +366,7 @@ fn asset_id(value: &Value) -> Option<u32> {
     }
 }
 
-fn backpack_target(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRuleSnapshot) -> u32 {
+fn backpack_target(args: &[Value], rules: &ruffle_core::wx_observer::MorphRuleSnapshot) -> u32 {
     let [source] = arguments(args) else { return 0 };
     if !rules.enabled { return 0; }
     asset_id(source)
@@ -375,7 +375,7 @@ fn backpack_target(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRul
         .unwrap_or_default()
 }
 
-fn battle_target(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRuleSnapshot) -> u32 {
+fn battle_target(args: &[Value], rules: &ruffle_core::wx_observer::MorphRuleSnapshot) -> u32 {
     let [source, Value::Bool(is_own)] = arguments(args) else { return 0 };
     // The battle map already reflects the rules frozen for the current battle.
     if !*is_own && !rules.enemy_enabled { return 0; }
@@ -386,7 +386,7 @@ fn battle_target(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRuleS
         .unwrap_or_default()
 }
 
-fn visual_skin_id(args: &[Value], rules: &ruffle_core::mypro_observer::MorphRuleSnapshot) -> u32 {
+fn visual_skin_id(args: &[Value], rules: &ruffle_core::wx_observer::MorphRuleSnapshot) -> u32 {
     let [view, skin @ Value::Number(_), confirmed @ ..] = arguments(args) else { return 0 };
     let Some(view) = asset_id(view).filter(|_| rules.enabled && confirmed.len() <= 1) else {
         return 0;
@@ -467,7 +467,7 @@ impl AolaInterface {
             "battle-backdrop-xinghui" => (128, self.skip_battle_backdrop),
             _ => return Value::Bool(false),
         };
-        let blocked = crate::mypro_features::setting(usize::from(bit >= 64), blocked);
+        let blocked = crate::wx_features::setting(usize::from(bit >= 64), blocked);
         let observed = self.observed_battle_effects.get();
         if blocked && observed & bit == 0 {
             self.observed_battle_effects.set(observed | bit);
@@ -481,43 +481,43 @@ impl ExternalInterfaceProvider for AolaInterface {
     fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
         match name {
             "aolaHideNotice" => return Value::Bool(false),
-            "aolaHideBattleDamage" => return Value::Bool(crate::mypro_features::setting(2, false)),
-            "aolaHideBattleHealing" => return Value::Bool(crate::mypro_features::setting(3, false)),
-            "aolaSkipBattleAnimations" => return Value::Bool(crate::mypro_features::setting(4, false)),
-            "aolaSkipPetSwitchAnimations" => return Value::Bool(crate::mypro_features::setting(6, false)),
-            "aolaBattleBackgroundRevision" => return Value::from(crate::mypro_features::background::revision()),
-            "aolaBattleBackgroundJpeg" => return Value::String(crate::mypro_features::background::jpeg()),
-            "aolaLineupEditingAllowed" => return Value::Bool(crate::mypro_host::enabled() && !crate::mypro_services::in_battle()),
+            "aolaHideBattleDamage" => return Value::Bool(crate::wx_features::setting(2, false)),
+            "aolaHideBattleHealing" => return Value::Bool(crate::wx_features::setting(3, false)),
+            "aolaSkipBattleAnimations" => return Value::Bool(crate::wx_features::setting(4, false)),
+            "aolaSkipPetSwitchAnimations" => return Value::Bool(crate::wx_features::setting(6, false)),
+            "aolaBattleBackgroundRevision" => return Value::from(crate::wx_features::background::revision()),
+            "aolaBattleBackgroundJpeg" => return Value::String(crate::wx_features::background::jpeg()),
+            "aolaLineupEditingAllowed" => return Value::Bool(crate::wx_host::enabled() && !crate::wx_services::in_battle()),
             _ => {}
         }
-        if name == "aolaMyProMorphRevision" {
-            if !crate::mypro_host::enabled() || crate::mypro_services::in_battle() {
+        if name == "aolaWxMorphRevision" {
+            if !crate::wx_host::enabled() || crate::wx_services::in_battle() {
                 return Value::Undefined;
             }
-            let revision = ruffle_core::mypro_observer::morph_rule_snapshot().revision;
+            let revision = ruffle_core::wx_observer::morph_rule_snapshot().revision;
             return Value::Number(revision as f64);
         }
-        if name == "aolaMyProBackpackTarget" {
-            if !crate::mypro_host::enabled() {
+        if name == "aolaWxBackpackTarget" {
+            if !crate::wx_host::enabled() {
                 return Value::from(0u32);
             }
             return Value::from(backpack_target(
                 args,
-                &ruffle_core::mypro_observer::morph_rule_snapshot(),
+                &ruffle_core::wx_observer::morph_rule_snapshot(),
             ));
         }
-        if name == "aolaMyProVisualSkinId" {
-            if !crate::mypro_host::enabled() { return Value::from(0u32); }
+        if name == "aolaWxVisualSkinId" {
+            if !crate::wx_host::enabled() { return Value::from(0u32); }
             return Value::from(visual_skin_id(
                 args,
-                &ruffle_core::mypro_observer::morph_rule_snapshot(),
+                &ruffle_core::wx_observer::morph_rule_snapshot(),
             ));
         }
-        if name == "aolaMyProBattleTarget" {
-            if !crate::mypro_host::enabled() { return Value::from(0u32); }
+        if name == "aolaWxBattleTarget" {
+            if !crate::wx_host::enabled() { return Value::from(0u32); }
             return Value::from(battle_target(
                 args,
-                &ruffle_core::mypro_observer::morph_rule_snapshot(),
+                &ruffle_core::wx_observer::morph_rule_snapshot(),
             ));
         }
         if name == "aolaBlockSkill" {
@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn aola_backpack_target_reads_only_enabled_backpack_rules() {
-        let mut rules = ruffle_core::mypro_observer::MorphRuleSnapshot {
+        let mut rules = ruffle_core::wx_observer::MorphRuleSnapshot {
             backpack_map: [(5336, 6044)].into(),
             battle_map: [(1234, 5994)].into(),
             ..Default::default()
@@ -857,7 +857,7 @@ mod tests {
 
     #[test]
     fn aola_battle_target_uses_frozen_rules_after_morph_is_disabled() {
-        let rules = ruffle_core::mypro_observer::MorphRuleSnapshot {
+        let rules = ruffle_core::wx_observer::MorphRuleSnapshot {
             enabled: false,
             battle_map: [(5336, 6044)].into(),
             ..Default::default()
@@ -867,7 +867,7 @@ mod tests {
 
     #[test]
     fn aola_battle_target_respects_enemy_rules_and_requires_a_different_model() {
-        let mut rules = ruffle_core::mypro_observer::MorphRuleSnapshot {
+        let mut rules = ruffle_core::wx_observer::MorphRuleSnapshot {
             enabled: true,
             backpack_map: [(6044, 5994)].into(),
             battle_map: [(5336, 6044), (5994, 5994)].into(),
@@ -887,7 +887,7 @@ mod tests {
 
     #[test]
     fn aola_visual_skin_prefers_poster_then_confirmed_backpack_target() {
-        let mut rules = ruffle_core::mypro_observer::MorphRuleSnapshot {
+        let mut rules = ruffle_core::wx_observer::MorphRuleSnapshot {
             enabled: true,
             backpack_map: [(5336, 6044), (5337, 5999)].into(),
             poster_map: [(5336, 1029), (1030, 1100)].into(),

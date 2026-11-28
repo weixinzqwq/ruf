@@ -246,8 +246,8 @@ impl UiBackend for DesktopUiBackend {
 
     fn set_fullscreen(&mut self, is_full: bool) -> Result<(), FullscreenError> {
         #[cfg(windows)]
-        if crate::mypro_host::is_embedded_game(&self.window) {
-            let _ = self.event_loop.send_event(RuffleEvent::MyProFullscreen(is_full));
+        if crate::wx_host::is_embedded_game(&self.window) {
+            let _ = self.event_loop.send_event(RuffleEvent::WxFullscreen(is_full));
             return Ok(());
         }
         self.window.set_fullscreen(if is_full {

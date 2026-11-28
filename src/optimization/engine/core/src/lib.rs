@@ -15,6 +15,8 @@ extern crate num_derive;
 #[macro_use]
 mod avm1;
 mod avm2;
+pub mod avm2_hot_cache;
+pub use avm2::hot_method::{HotMethodStats, hot_method_stats};
 mod avm_rng;
 mod binary_data;
 pub mod bitmap;
@@ -100,4 +102,4 @@ pub mod pet_detail_profile;
 pub mod pet_switch_frame;
 pub mod goto_profile;
 pub mod aola_panel_diagnostics;
-pub mod mypro_observer;
+pub mod wx_observer;

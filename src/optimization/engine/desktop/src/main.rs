@@ -10,11 +10,11 @@ mod app;
 #[cfg(windows)]
 mod aola_host;
 #[cfg(windows)]
-mod mypro_host;
+mod wx_host;
 #[cfg(windows)]
-mod mypro_services;
+mod wx_services;
 #[cfg(windows)]
-mod mypro_features;
+mod wx_features;
 #[cfg(windows)]
 mod aola_diagnostics;
 #[cfg(windows)]
@@ -165,7 +165,46 @@ fn panic_hook(info: &PanicHookInfo) {
     }
 }
 
+fn apply_aola_standalone_defaults() {
+    let is_standalone = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .is_some_and(|n| n.eq_ignore_ascii_case("AolaRuffle.exe"));
+    if !is_standalone {
+        return;
+    }
+    let set_default = |k: &str, v: &str| {
+        if std::env::var_os(k).is_none() {
+            unsafe { std::env::set_var(k, v); }
+        }
+    };
+    set_default("AOQI_STAGE3_MODE", "sleep");
+    set_default("AOLA_SWF_LIFECYCLE_MODE", "official");
+    set_default("AOLA_SUBTREE_SCRIPT_SLEEP", "0");
+    set_default("AOLA_GOTO_LEAF_FAST_PATH", "1");
+    set_default("AOLA_DETAIL_PROFILE", "summary");
+    set_default("AOLA_GOTO_PROFILE", "0");
+    set_default("AOLA_ORPHAN_CENSUS", "0");
+    set_default("AOLA_SWF_OPERATIONS", "1");
+    set_default("AOLA_DISK_CACHE_BUDGET_MB", "4096");
+    set_default("AOLA_WEBVIEW_INCOGNITO", "0");
+    set_default("AOLA_BACKGROUND_ZWS", "1");
+    set_default("AOLA_BACKGROUND_CWS", "1");
+    set_default("AOLA_DIRECT_BITMAP_GROUPS", "1");
+    set_default("AOLA_HIDE_TRANSFORM_PORTRAIT", "1");
+    set_default("AOLA_SKIP_BATTLE_BACKDROP", "0");
+    set_default("AOLA_OPTIMIZE_BACKPACK", "1");
+    set_default("AOLA_LONG_RUN_MAINTENANCE", "1");
+    set_default("AOLA_BATTLE_CLEANUP", "1");
+    set_default("AOLA_CLOSE_PHASES", "1");
+    set_default("AOLA_GOTO_ORPHAN_IDLE", "1");
+    set_default("AOLA_BATTLE_TEXTURE_POOL", "1");
+    set_default("AOLA_PET_SWITCH_TIMING", "1");
+    set_default("AOLA_BATTLE_GLOW_REUSE", "1");
+    set_default("AOLA_WX_TOOLS", "1");
+}
 fn main() -> Result<(), Error> {
+    apply_aola_standalone_defaults();
     if std::env::current_exe().ok().and_then(|p| p.file_name().map(|v| v.to_string_lossy().into_owned()))
         .is_some_and(|name| name.eq_ignore_ascii_case("aoqi-allocation-pool-test.exe") || name.eq_ignore_ascii_case("aoqi-pool-reuse-test.exe") || name.eq_ignore_ascii_case("aoqi-gpu-cache-test.exe") || name.eq_ignore_ascii_case("aoqi-command-submit-test.exe") || name.eq_ignore_ascii_case("aoqi-command-maintenance-test.exe") || name.eq_ignore_ascii_case("aoqi-command-encode-test.exe")
                 || name.eq_ignore_ascii_case("aoqi-command-batch-test.exe")) {
@@ -189,7 +228,7 @@ fn main() -> Result<(), Error> {
     let mut opt = Opt::parse();
     #[cfg(windows)]
     if std::env::current_exe().ok().and_then(|p|p.file_name().map(|n|n.to_string_lossy().into_owned()))
-        .is_some_and(|name|name.eq_ignore_ascii_case("aola-native-test.exe")) {
+        .is_some_and(|name|(name.eq_ignore_ascii_case("aola-native-test.exe") || name.eq_ignore_ascii_case("AolaRuffle.exe"))) {
         opt.aola_host = true;
     }
     #[cfg(windows)]
@@ -199,15 +238,18 @@ fn main() -> Result<(), Error> {
         let root=opt.aola_data_dir.clone().unwrap_or_else(|| std::env::current_exe().unwrap().parent().unwrap().join("aola-data"));
         std::fs::create_dir_all(&root)?;
         let root=std::fs::canonicalize(root)?;
+        ruffle_core::avm2_hot_cache::initialize(&root);
         opt.aola_data_dir=Some(root.clone());
         opt.config=root.join("config");
         opt.cache_directory=root.join("cache");
         opt.save_directory=root.join("shared-objects");
-        opt.storage=Some(crate::preferences::storage::StorageBackend::Memory);
+        opt.storage=Some(crate::preferences::storage::StorageBackend::Disk);
         opt.graphics=Some(ruffle_render_wgpu::clap::GraphicsBackend::Dx12);
         opt.quality=Some(ruffle_render::quality::StageQuality::High);
-        opt.frame_rate.get_or_insert(60.0);
-        let local_tools_movie = mypro_host::enabled()
+        opt.frame_rate.get_or_insert_with(|| {
+            if wx_host::enabled() { wx_host::saved_frame_rate(&root) } else { 60.0 }
+        });
+        let local_tools_movie = wx_host::enabled()
             && opt.movie_url.as_ref().is_some_and(|url| url.scheme() == "file");
         if !local_tools_movie {
             opt.tcp_connections=Some(ruffle_core::backend::navigator::SocketMode::Allow);
@@ -269,7 +311,13 @@ fn main() -> Result<(), Error> {
         aola_host::record("host","starting");
         return App::new(preferences).and_then(|(mut app,event_loop)| {
             let result = event_loop.run_app(&mut app).context("Event loop failure");
-            mypro_features::network::finish();
+            wx_features::network::finish();
+            {
+                let _phase = aola_close_phases::phase("avm2-hot-profile");
+                if let Err(error) = ruffle_core::avm2_hot_cache::flush() {
+                    tracing::debug!("Could not store AVM2 hot-method profile: {error}");
+                }
+            }
             aola_close_phases::record("event-loop-tail", "end", None);
             {
                 let _phase = aola_close_phases::phase("app-drop");
@@ -317,7 +365,7 @@ fn main() -> Result<(), Error> {
         event_loop.run_app(&mut app).context("Event loop failure")
     });
     #[cfg(windows)]
-    mypro_features::network::finish();
+    wx_features::network::finish();
 
     #[cfg(windows)]
     if let Err(error) = &result {

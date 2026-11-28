@@ -1,6 +1,6 @@
 param(
     [ValidateSet('optimization')][string]$Component='optimization',
-    [ValidateSet('metadata','check','test','build','swf-build','swf-test','swf-loopback','pet-switch-build','flux-build')][string]$Action='metadata',
+    [ValidateSet('metadata','check','test','build','swf-build','swf-test','swf-loopback','pet-switch-build','wx-build')][string]$Action='metadata',
     [string]$OutputDirectory='',
     [string]$RoundtripDirectory='',
     [switch]$ClosePhases,
@@ -9,7 +9,7 @@ param(
     [switch]$BattleTexturePool,
     [switch]$PetSwitchTiming,
     [switch]$BattleGlowReuse,
-    [switch]$MyProTools
+    [switch]$WxTools
 )
 $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -19,19 +19,19 @@ $taskRust=Join-Path $taskRoot 'toolchain\rust-1.99.1\bin'
 $taskJava=Join-Path $taskRoot 'toolchain\jdk-21.0.12.1+1\bin'
 $taskVendor=(Join-Path $taskRoot 'deps\vendor').Replace('\','/')
 $taskSwfAction=$Action -in @('swf-build','swf-test','swf-loopback')
-if ($ClosePhases -and $Action -ne 'flux-build') { throw '-ClosePhases requires -Action flux-build.' }
-if ($OrphanGoto -and $Action -ne 'flux-build') { throw '-OrphanGoto requires -Action flux-build.' }
-if ($BattleRender -and $Action -ne 'flux-build') { throw '-BattleRender requires -Action flux-build.' }
-if ($BattleTexturePool -and $Action -ne 'flux-build') { throw '-BattleTexturePool requires -Action flux-build.' }
-if ($PetSwitchTiming -and $Action -ne 'flux-build') { throw '-PetSwitchTiming requires -Action flux-build.' }
-if ($BattleGlowReuse -and $Action -ne 'flux-build') { throw '-BattleGlowReuse requires -Action flux-build.' }
-if ($MyProTools -and $Action -ne 'flux-build') { throw '-MyProTools requires -Action flux-build.' }
+if ($ClosePhases -and $Action -ne 'wx-build') { throw '-ClosePhases requires -Action wx-build.' }
+if ($OrphanGoto -and $Action -ne 'wx-build') { throw '-OrphanGoto requires -Action wx-build.' }
+if ($BattleRender -and $Action -ne 'wx-build') { throw '-BattleRender requires -Action wx-build.' }
+if ($BattleTexturePool -and $Action -ne 'wx-build') { throw '-BattleTexturePool requires -Action wx-build.' }
+if ($PetSwitchTiming -and $Action -ne 'wx-build') { throw '-PetSwitchTiming requires -Action wx-build.' }
+if ($BattleGlowReuse -and $Action -ne 'wx-build') { throw '-BattleGlowReuse requires -Action wx-build.' }
+if ($WxTools -and $Action -ne 'wx-build') { throw '-WxTools requires -Action wx-build.' }
 if ($RoundtripDirectory -and !$taskSwfAction) { throw '-RoundtripDirectory requires an SWF action.' }
 if ($Action -in @('swf-test','swf-loopback') -and $OutputDirectory) { throw '-OutputDirectory selects a new distribution for swf-build.' }
-if ($Action -in @('swf-build','pet-switch-build','flux-build')) {
+if ($Action -in @('swf-build','pet-switch-build','wx-build')) {
     $taskPrefix=switch ($Action) {
         'pet-switch-build' { 'aola-pet-switch-' }
-        'flux-build' { if ($MyProTools) { 'aola-mypro-tools-' } elseif ($BattleGlowReuse) { 'aola-battle-glow-reuse-' } elseif ($PetSwitchTiming) { 'aola-pet-switch-timing-' } elseif ($BattleTexturePool) { 'aola-battle-texture-pool-' } elseif ($BattleRender) { 'aola-battle-render-' } elseif ($OrphanGoto) { 'aola-orphan-goto-' } elseif ($ClosePhases) { 'aola-close-phases-' } else { 'aola-flux-' } }
+        'wx-build' { if ($WxTools) { 'aola-wx-tools-' } elseif ($BattleGlowReuse) { 'aola-battle-glow-reuse-' } elseif ($PetSwitchTiming) { 'aola-pet-switch-timing-' } elseif ($BattleTexturePool) { 'aola-battle-texture-pool-' } elseif ($BattleRender) { 'aola-battle-render-' } elseif ($OrphanGoto) { 'aola-orphan-goto-' } elseif ($ClosePhases) { 'aola-close-phases-' } else { 'aola-wx-' } }
         default { 'aola-swf-lifecycle-' }
     }
     if (!$OutputDirectory) { $OutputDirectory=Join-Path $taskRoot ("dist\$taskPrefix"+(Get-Date -Format 'yyyyMMdd-HHmmss')) }
@@ -43,7 +43,7 @@ foreach($taskKey in @('PATH','RUSTC','CARGO_HOME','CARGO_TARGET_DIR','CARGO_BUIL
     $taskSaved[$taskKey]=[Environment]::GetEnvironmentVariable($taskKey,'Process')
 }
 if (!$OutputDirectory) { $OutputDirectory=Join-Path $taskRoot ('dist\rebuilt-'+$Component+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss')) }
-if ($Action -in @('build','swf-build','pet-switch-build','flux-build') -and (Test-Path -LiteralPath $OutputDirectory)) { throw "Choose a new output directory: $OutputDirectory" }
+if ($Action -in @('build','swf-build','pet-switch-build','wx-build') -and (Test-Path -LiteralPath $OutputDirectory)) { throw "Choose a new output directory: $OutputDirectory" }
 if ($taskSwfAction) {
     $taskSwfTools=Join-Path $PSScriptRoot 'swf-patches'
     $taskSwfWork=Join-Path $taskRoot ('build\swf-patches\'+$Action+'-'+[Guid]::NewGuid().ToString('N'))
@@ -95,11 +95,11 @@ try {
                 & "$taskRust\cargo.exe" test @taskCommon --release -p ruffle_frontend_utils --features navigator --lib test_socket_tap_full_queue_preserves_io_and_offsets -- --test-threads=1
                 if($LASTEXITCODE -ne 0){throw 'Socket tap loopback regression failed'}
             }
-            { $_ -in @('swf-build','pet-switch-build','flux-build') } {
+            { $_ -in @('swf-build','pet-switch-build','wx-build') } {
                 & "$taskRust\cargo.exe" build @taskCommon @taskDesktop
                 if ($LASTEXITCODE -ne 0) { throw 'Optimization desktop build failed.' }
                 $taskBinary=Join-Path $env:CARGO_TARGET_DIR 'release\ruffle_desktop.exe'
-                if ($Action -eq 'flux-build') {
+                if ($Action -eq 'wx-build') {
                     $taskPackageArgs = @('--executable', $taskBinary, '--output', $OutputDirectory)
                     if ($ClosePhases) { $taskPackageArgs += '--close-phases' }
                     if ($OrphanGoto) { $taskPackageArgs += '--orphan-goto' }
@@ -107,8 +107,8 @@ try {
                     if ($BattleTexturePool) { $taskPackageArgs += '--battle-texture-pool' }
                     if ($PetSwitchTiming) { $taskPackageArgs += '--pet-switch-timing' }
                     if ($BattleGlowReuse) { $taskPackageArgs += '--battle-glow-reuse' }
-                    if ($MyProTools) { $taskPackageArgs += '--mypro-tools' }
-                    & $taskPython (Join-Path $PSScriptRoot 'swf-patches\flux_package.py') @taskPackageArgs
+                    if ($WxTools) { $taskPackageArgs += '--wx-tools' }
+                    & $taskPython (Join-Path $PSScriptRoot 'swf-patches\wx_package.py') @taskPackageArgs
                 } elseif ($Action -eq 'pet-switch-build') {
                     & $taskPython (Join-Path $PSScriptRoot 'swf-patches\pet_switch_package.py') --executable $taskBinary --output $OutputDirectory
                 } else {

@@ -246,7 +246,7 @@ impl ActivePlayer {
         let skip_battle_backdrop = preferences.cli.aola_host
             && std::env::var_os("AOLA_SKIP_BATTLE_BACKDROP").as_deref() == Some(std::ffi::OsStr::new("1"));
         // Tool settings are consulted at the SWF call site, including after startup.
-        let live_display = preferences.cli.aola_host && std::env::var("AOLA_MYPRO_TOOLS").as_deref() == Ok("1");
+        let live_display = preferences.cli.aola_host && std::env::var("AOLA_WX_TOOLS").as_deref() == Ok("1");
         let patch_battle = live_display || hide_transform_portrait || skip_battle_backdrop;
         let mut navigator = navigator;
         if patch_battle {

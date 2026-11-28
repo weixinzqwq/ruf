@@ -55,7 +55,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 pub(crate) fn effective_frame_rate(base: f64, waiting: bool, native_auto: bool) -> f64 {
-    if waiting && base > 25.0 && !native_auto && crate::mypro_observer::battle_input_normal_fps() {
+    if waiting && base > 25.0 && !native_auto && crate::wx_observer::battle_input_normal_fps() {
         25.0
     } else {
         base

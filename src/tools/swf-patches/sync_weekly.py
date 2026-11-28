@@ -41,10 +41,15 @@ VERSION = re.compile(r"[0-9]{1,32}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,123}\.swf")
 VERSION_SYMBOL = b"mmo.versiondata.VersionData_versionClass"
-BATTLE_PRESENTATION_MARKERS = (
-    b"aolaSkipPetSwitchAnimations", b"aolaMyProBattleTarget", b"loadCompleteBurst",
-    b"mmo.loader.scheduler.ResDomain",
-)
+PATCH_MARKERS = {
+    "battle": (
+        b"aolaSkipPetSwitchAnimations", b"aolaWxBattleTarget", b"loadCompleteBurst",
+        b"mmo.loader.scheduler.ResDomain",
+    ),
+    "backpack": (b"aolaWxBackpackTarget",),
+    "start": (b"aola.tools.WxGameUi\0",),
+    "control": (b"aola.tools.WxGameUiDomain\0",),
+}
 
 
 def version(value):
@@ -319,14 +324,14 @@ def run_script(step, script, args, log):
 
 def build_candidate(resource, official, work):
     if resource == "battle":
-        script, output = "patch_mypro_battle.py", "swf-battle/mypro-model.swf"
+        script, output = "patch_wx_battle.py", "swf-battle/wx-model.swf"
     elif resource == "backpack":
-        script, output = "patch_mypro_backpack.py", "swf-backpack/weekly-mypro.swf"
+        script, output = "patch_wx_backpack.py", "swf-backpack/weekly-wx.swf"
     elif resource == "notice":
         script, output = "patch_notice.py", "swf-notice/messagesendservice-notice.swf"
     else:
         out = work / "patch"
-        run_script("patch", "mypro_game_ui.py",
+        run_script("patch", "wx_game_ui.py",
                    ["--weekly-resource", resource, "--source", official, "--output-dir", out], work / "patch.log")
         return out / f"{resource}.fws.swf"
     out = work / "patch"
@@ -335,9 +340,9 @@ def build_candidate(resource, official, work):
 
 
 REGRESSIONS = {
-    "battle": ("test_mypro_battle_effects.py", "test_mypro_battle_burst.py",
-               "test_mypro_battle_background.py", "test_mypro_battle_auto.py"),
-    "backpack": ("test_mypro_backpack.py", "test_mypro_lineup.py"),
+    "battle": ("test_wx_battle_effects.py", "test_wx_battle_burst.py",
+               "test_wx_battle_background.py", "test_wx_battle_auto.py"),
+    "backpack": ("test_wx_backpack.py", "test_wx_lineup.py"),
     "notice": ("test_notice_patch.py",),
 }
 
@@ -345,8 +350,8 @@ REGRESSIONS = {
 def qualify(resource, candidate, runner, work):
     data = bounded_read(candidate, MOVIE_LIMIT)
     swf_tags(data, MOVIE_LIMIT, fws=True)
-    if resource == "battle" and not all(marker in data for marker in BATTLE_PRESENTATION_MARKERS):
-        raise ValueError("Battle candidate is missing the switch-animation or burst-model hook")
+    if not all(marker in data for marker in PATCH_MARKERS.get(resource, ())):
+        raise ValueError(f"{resource} candidate is missing a current runtime hook")
     # FFDec must independently parse the emitted file. Builders also verify
     # their specific patched methods, or exact intact tags for startup helpers.
     run_command("readback", [JAVA, "-Djava.awt.headless=true", "-jar", FFDEC,
@@ -357,7 +362,7 @@ def qualify(resource, candidate, runner, work):
         run_script("regression", script, ["--candidate", candidate, "--runner", runner, "--work", target],
                    work / (target.name + ".log"))
     if resource in ("control", "start"):
-        from mypro_game_ui import qualify_weekly_ui
+        from wx_game_ui import qualify_weekly_ui
 
         qualify_weekly_ui(resource, candidate, runner, work / "regression")
     return data
@@ -393,7 +398,7 @@ def same_candidate(patches, entry):
             return False
         data = bounded_read(file, MOVIE_LIMIT)
         swf_tags(data, MOVIE_LIMIT, fws=True)
-        if entry["resource"] == "battle" and not all(marker in data for marker in BATTLE_PRESENTATION_MARKERS):
+        if not all(marker in data for marker in PATCH_MARKERS.get(entry["resource"], ())):
             return False
         return fingerprint(data) == entry["candidateSha256"]
     except (OSError, ValueError, struct.error):
@@ -468,7 +473,7 @@ def perform(args, source, report):
         for name, data in artifacts.items():
             atomic_write(patches / name, data, immutable=True)
         if args.update_embedded:
-            from patch_mypro_battle import PROFILE
+            from patch_wx_battle import PROFILE
 
             old_profile = PROFILE.read_bytes()
             atomic_write(PROFILE, staged_profile.read_bytes())

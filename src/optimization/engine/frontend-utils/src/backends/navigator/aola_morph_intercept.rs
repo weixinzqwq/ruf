@@ -6,7 +6,7 @@ use super::spawn_tokio;
 use crate::backends::aoqi_cache::{AdaptedKey, AoqiCache, numeric_version};
 use quick_xml::{Reader, events::Event};
 use ruffle_core::backend::navigator::{NavigationMethod, Request, SuccessResponse};
-use ruffle_core::mypro_observer;
+use ruffle_core::wx_observer;
 use ruffle_core::swf::{self, Tag};
 use std::collections::HashMap;
 use std::io;
@@ -73,7 +73,7 @@ pub(super) fn try_match(request: &Request, url: &Url) -> Option<Selection> {
     if !AoqiCache::accepts_request(request, url) {
         return None;
     }
-    let rules = mypro_observer::morph_rule_snapshot();
+    let rules = wx_observer::morph_rule_snapshot();
     let target = match kind {
         MorphKind::Backpack { .. } if rules.enabled => rules.backpack_map.get(&source),
         MorphKind::Battle { face, .. } if face == 2 || rules.enemy_enabled => {

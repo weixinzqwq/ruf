@@ -1154,7 +1154,7 @@ mod tests {
     #[tokio::test]
     async fn morph_fetch_adapts_official_target_then_streams_disk_and_restores_source() {
         use aola_morph_transform::tests::fixture;
-        use ruffle_core::mypro_observer::{MorphRuleSnapshot, publish_morph_rules};
+        use ruffle_core::wx_observer::{MorphRuleSnapshot, publish_morph_rules};
         use ruffle_core::swf::{self, Compression, DefineBinaryData, Header, SwfStr, SymbolClassLink, Tag, TagCode};
 
         struct ResetRules;

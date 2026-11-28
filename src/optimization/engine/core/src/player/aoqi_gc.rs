@@ -13,7 +13,7 @@ const STALLED_MARK_ESCALATION: Duration = Duration::from_secs(15);
 const STALLED_CATCHUP_MAX: Duration = Duration::from_millis(12);
 const BUSY_FRAME_CATCHUP_INTERVAL: Duration = Duration::from_millis(125);
 const BATTLE_DRAIN_MAX: Duration = Duration::from_millis(16);
-// MyPro counts two SWF/library registries. This engine indexes each movie once.
+// The reference player counts two SWF/library registries. This engine indexes each movie once.
 const FULL_FOLLOWUP_MOVIES: usize = 305;
 
 pub(super) fn estimated_tick_work(work: Duration, tick_interval: FloatDuration, target: FloatDuration) -> Duration {

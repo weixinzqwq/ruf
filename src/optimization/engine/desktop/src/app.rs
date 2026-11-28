@@ -494,7 +494,7 @@ pub struct App {
     aola_performance: Option<crate::aola_diagnostics::PerformanceLog>,
     main_window: Option<MainWindow>,
     #[cfg(windows)]
-    mypro_host: Option<crate::mypro_host::ToolsHost>,
+    wx_host: Option<crate::wx_host::ToolsHost>,
     runtime: Option<tokio::runtime::Runtime>,
     gilrs: Option<Gilrs>,
     event_loop_proxy: EventLoopProxy<RuffleEvent>,
@@ -540,7 +540,7 @@ impl App {
                 aola_performance,
                 main_window: None,
                 #[cfg(windows)]
-                mypro_host: None,
+                wx_host: None,
                 runtime: Some(runtime),
                 gilrs,
                 event_loop_proxy,
@@ -613,14 +613,14 @@ impl ApplicationHandler<RuffleEvent> for App {
             let event_loop_proxy = self.event_loop_proxy.clone();
             let preferences = self.preferences.clone();
             #[cfg(windows)]
-            if crate::mypro_host::enabled() && !preferences.cli.aoqi_host {
+            if crate::wx_host::enabled() && !preferences.cli.aoqi_host {
                 let root = preferences.cli.aola_data_dir.clone().unwrap_or_else(|| preferences.cli.config.clone());
-                match crate::mypro_host::ToolsHost::new(event_loop, event_loop_proxy.clone(), root, window_attributes.clone()) {
+                match crate::wx_host::ToolsHost::new(event_loop, event_loop_proxy.clone(), root, window_attributes.clone()) {
                     Ok(host) => {
                         window_attributes = host.child_attributes(window_attributes).expect("Native game child handle");
-                        self.mypro_host = Some(host);
+                        self.wx_host = Some(host);
                     }
-                    Err(err) => tracing::error!("MyPro tools unavailable, opening normal player: {err}"),
+                    Err(err) => tracing::error!("Wx tools unavailable, opening normal player: {err}"),
                 }
             }
             let window = event_loop
@@ -631,7 +631,7 @@ impl ApplicationHandler<RuffleEvent> for App {
             let window = Arc::new(window);
             #[cfg(windows)]
             let window_move = crate::window_move::WindowMoveLoop::new(
-                self.mypro_host.as_ref().map_or(&window, |h| &h.parent).clone(), event_loop_proxy.clone(),
+                self.wx_host.as_ref().map_or(&window, |h| &h.parent).clone(), event_loop_proxy.clone(),
             ).expect("Window move timer initialization failed");
             #[cfg(windows)]
             let aoqi_host = if preferences.cli.aoqi_host {
@@ -694,7 +694,7 @@ impl ApplicationHandler<RuffleEvent> for App {
                 max_window_size,
                 no_gui,
                 #[cfg(windows)]
-                is_tools_child: self.mypro_host.is_some(),
+                is_tools_child: self.wx_host.is_some(),
                 #[cfg(not(windows))]
                 is_tools_child: false,
                 preferred_width,
@@ -711,7 +711,7 @@ impl ApplicationHandler<RuffleEvent> for App {
                 event_loop_proxy,
             });
             #[cfg(windows)]
-            if let Some(host) = &mut self.mypro_host {
+            if let Some(host) = &mut self.wx_host {
                 host.attach_game(window.clone(), self.event_loop_proxy.clone()).expect("Native game focus handler");
                 host.layout(&window);
                 host.parent.set_visible(true);
@@ -733,9 +733,9 @@ impl ApplicationHandler<RuffleEvent> for App {
         if let RuffleEvent::WindowMoveTick(window_id) = event {
             let main_pending = self.main_window.as_ref().is_some_and(|main|
                 main.window_move.tick_pending()
-                && (main.gui.window().id() == window_id || self.mypro_host.as_ref().is_some_and(|h| h.parent.id() == window_id))
+                && (main.gui.window().id() == window_id || self.wx_host.as_ref().is_some_and(|h| h.parent.id() == window_id))
             );
-            let panel_pending = self.mypro_host.as_ref().is_some_and(|host|
+            let panel_pending = self.wx_host.as_ref().is_some_and(|host|
                 host.panel.id() == window_id && host.panel_move.tick_pending()
             );
             if main_pending || panel_pending {
@@ -747,7 +747,7 @@ impl ApplicationHandler<RuffleEvent> for App {
                 if main_pending && let Some(main) = &self.main_window {
                     main.window_move.finish_tick();
                 }
-                if panel_pending && let Some(host) = &self.mypro_host { host.panel_move.finish_tick(); }
+                if panel_pending && let Some(host) = &self.wx_host { host.panel_move.finish_tick(); }
             }
             return;
         }
@@ -755,34 +755,34 @@ impl ApplicationHandler<RuffleEvent> for App {
 
         #[cfg(windows)]
         let event=match event {
-            RuffleEvent::MyProPageReady(generation) => {
-                if let Some(host) = &mut self.mypro_host { host.page_ready(generation); }
+            RuffleEvent::WxPageReady(generation) => {
+                if let Some(host) = &mut self.wx_host { host.page_ready(generation); }
                 return;
             }
-            RuffleEvent::MyProOpenPanel => {
-                if let Some(host) = &mut self.mypro_host { host.open(); }
+            RuffleEvent::WxOpenPanel => {
+                if let Some(host) = &mut self.wx_host { host.open(); }
                 return;
             }
-            RuffleEvent::MyProTogglePanel => {
-                if let (Some(host), Some(main)) = (&mut self.mypro_host, &self.main_window) {
+            RuffleEvent::WxTogglePanel => {
+                if let (Some(host), Some(main)) = (&mut self.wx_host, &self.main_window) {
                     host.toggle(main.gui.window());
                 }
                 return;
             }
-            RuffleEvent::MyProFullscreen(full) => {
-                if let Some(host) = &self.mypro_host {
+            RuffleEvent::WxFullscreen(full) => {
+                if let Some(host) = &self.wx_host {
                     host.parent.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
                 }
                 return;
             }
-            RuffleEvent::MyProRequest(generation, body) => {
-                if let (Some(host), Some(main)) = (&mut self.mypro_host, &self.main_window) {
+            RuffleEvent::WxRequest(generation, body) => {
+                if let (Some(host), Some(main)) = (&mut self.wx_host, &self.main_window) {
                     host.request(generation, &body, &main.player, main.gui.window());
                 }
                 return;
             }
-            RuffleEvent::MyProGameFocus(focused) => {
-                if let (Some(host), Some(main)) = (&mut self.mypro_host, &mut self.main_window) {
+            RuffleEvent::WxGameFocus(focused) => {
+                if let (Some(host), Some(main)) = (&mut self.wx_host, &mut self.main_window) {
                     if !focused { main.modifiers = Modifiers::default(); }
                     host.focus_changed(&main.player, focused, main.gui.window_to_movie_position(main.mouse_pos));
                 }
@@ -932,7 +932,7 @@ impl ApplicationHandler<RuffleEvent> for App {
     ) {
         enter_runtime!(self);
         #[cfg(windows)]
-        if let (Some(tools), Some(main)) = (&mut self.mypro_host, &mut self.main_window) {
+        if let (Some(tools), Some(main)) = (&mut self.wx_host, &mut self.main_window) {
             if let WindowEvent::KeyboardInput { event: key, .. } = &event
                 && key.logical_key == Key::Named(NamedKey::F8)
                 && (window_id == tools.parent.id() || window_id == tools.panel.id() || window_id == main.gui.window().id())
@@ -981,7 +981,7 @@ impl ApplicationHandler<RuffleEvent> for App {
 
         if let Some(main_window) = &mut self.main_window {
             #[cfg(windows)]
-            if let Some(host) = &mut self.mypro_host { host.sync_session(&main_window.player); }
+            if let Some(host) = &mut self.wx_host { host.sync_session(&main_window.player); }
             main_window.about_to_wait(self.gilrs.as_mut());
             #[cfg(windows)]
             if let Some(host) = &mut main_window.aoqi_host {
@@ -1014,7 +1014,7 @@ impl ApplicationHandler<RuffleEvent> for App {
                 let _phase = crate::aola_close_phases::phase("webview-drop");
                 drop(browser);
             }
-            if let Some(host) = &mut self.mypro_host { host.stop(); }
+            if let Some(host) = &mut self.wx_host { host.stop(); }
         }
         // `MainWindow` needs a tokio context to properly drop.
         {
@@ -1036,7 +1036,7 @@ impl ApplicationHandler<RuffleEvent> for App {
                         player.flush_shared_objects();
                     }
                     let _phase = crate::aola_close_phases::phase("fast-window-release");
-                    if let Some(host) = &self.mypro_host {
+                    if let Some(host) = &self.wx_host {
                         host.panel.set_visible(false);
                         host.parent.set_visible(false);
                     }
@@ -1060,8 +1060,8 @@ impl ApplicationHandler<RuffleEvent> for App {
                 drop(window);
             }
             #[cfg(windows)]
-            if let Some(host) = self.mypro_host.take() {
-                let _phase = crate::aola_close_phases::phase("mypro-tools-drop");
+            if let Some(host) = self.wx_host.take() {
+                let _phase = crate::aola_close_phases::phase("wx-tools-drop");
                 drop(host);
             }
         }
