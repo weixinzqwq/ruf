@@ -18,7 +18,7 @@ use ruffle_wstr::{WStr, WString};
 use crate::backend::ui::{FontDefinition, UiBackend};
 use crate::font::DefaultFont;
 use fnv::{FnvHashMap, FnvHashSet};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 mod aola_lifetime_tests {
@@ -48,7 +48,7 @@ mod aola_lifetime_tests {
         let mut arena = Arena::<Rootable![Roots<'_>]>::new(roots);
         arena.finish_cycle();
         arena.mutate_root(|mc, root| {
-            root.library.after_collection(mc);
+            root.library.after_collection(mc, 1, None);
             assert_eq!(root.library.movie_inventory().movies, 1);
             assert!(root.library.library_for_movie(root.movie.unwrap()).is_some());
             root.movie = None;
@@ -56,7 +56,7 @@ mod aola_lifetime_tests {
         arena.finish_cycle();
         arena.mutate_root(|mc, root| {
             assert!(root.weak.upgrade(mc).is_none());
-            root.library.after_collection(mc);
+            root.library.after_collection(mc, 2, None);
             let stats = root.library.movie_inventory();
             assert_eq!((stats.movies, stats.created, stats.removed), (0, 1, 1));
         });
@@ -82,7 +82,7 @@ mod aola_lifetime_tests {
         arena.finish_cycle();
         arena.mutate_root(|mc, root| {
             assert!(root.weak.upgrade(mc).is_none());
-            root.library.after_collection(mc);
+            root.library.after_collection(mc, 2, None);
             assert_eq!(root.library.movie_inventory().removed, 1);
         });
     }
@@ -100,7 +100,7 @@ mod aola_lifetime_tests {
         });
         arena.finish_cycle();
         arena.mutate_root(|mc, root| {
-            root.library.after_collection(mc);
+            root.library.after_collection(mc, 1, None);
             assert_eq!(root.library.movie_inventory().movies, 1);
             let (movie, id) = root.library.avm2_class_registry().class_symbol(root.class.unwrap()).unwrap();
             assert!(SwfMovie::ptr_eq(&movie, &root.movie.unwrap()));
@@ -116,7 +116,7 @@ mod aola_lifetime_tests {
             arena.finish_cycle();
             arena.mutate_root(|mc, root| {
                 assert!(root.weak.upgrade(mc).is_none());
-                root.library.after_collection(mc);
+                root.library.after_collection(mc, expected, None);
                 assert_eq!(root.library.movie_inventory().removed, expected);
                 assert!(root.library.movie_libraries.order.is_empty());
                 let movie = SwfMovie::new(mc, SwfMovieData::empty(10, None));
@@ -126,6 +126,65 @@ mod aola_lifetime_tests {
                 root.weak = movie.downgrade();
             });
         }
+    }
+
+    #[test]
+    fn aola_known_movies_breakdown_counts_duplicates_and_domain_roots() {
+        #[derive(Collect)]
+        #[collect(no_drop)]
+        struct MovieRoots<'gc> {
+            library: Library<'gc>,
+            movies: Vec<SwfMovie<'gc>>,
+        }
+
+        impl<'gc> MovieRoots<'gc> {
+            fn add_movie(&mut self, mc: &Mutation<'gc>, url: &str) {
+                let mut data = SwfMovieData::empty(10, None);
+                data.set_url(url.to_owned());
+                let movie = SwfMovie::new(mc, data);
+                self.library.library_for_movie_mut(movie, mc);
+                self.movies.push(movie);
+            }
+        }
+
+        let mut arena = Arena::<Rootable![MovieRoots<'_>]>::new(|mc| {
+            let mut root = MovieRoots {
+                library: Library::empty(),
+                movies: Vec::new(),
+            };
+            root.add_movie(mc, "https://aola.100bt.com/play/pet100_1_0~v1.swf?session=private");
+            root
+        });
+        arena.finish_cycle();
+        arena.mutate_root(|mc, root| {
+            root.library.after_collection(mc, 1, None);
+            assert!(root.library.known_movies_breakdown().is_none());
+            root.add_movie(mc, "https://aola.100bt.com/play/pet100_1_0~v2.swf");
+            root.add_movie(mc, "https://aola.100bt.com/play/ui.swf");
+        });
+        arena.finish_cycle();
+        arena.mutate_root(|mc, root| {
+            let rooted = HashSet::from([root.movies[0].as_ptr() as usize]);
+            root.library.after_collection(mc, 2, Some(&rooted));
+            let breakdown = root.library.known_movies_breakdown().unwrap();
+            assert_eq!(breakdown.completed_cycle, 2);
+            assert_eq!(breakdown.total_movies, 3);
+            assert_eq!(breakdown.unique_url_keys, 2);
+            assert_eq!(breakdown.duplicate_url_instances, 1);
+            assert_eq!(breakdown.stage_domain_rooted_movies, 1);
+            assert_eq!(breakdown.non_domain_rooted_movies, 2);
+            let pet = &breakdown.top_by_instances[0];
+            assert_eq!(pet.url_key, "https://aola.100bt.com/play/pet100_1_0.swf");
+            assert_eq!((pet.instances, pet.stage_domain_rooted, pet.max_age_cycles), (2, 1, 2));
+            assert_eq!(breakdown.top_by_bytes[0].url_key, pet.url_key);
+            root.movies.remove(0);
+        });
+        arena.finish_cycle();
+        arena.mutate_root(|mc, root| {
+            root.library.after_collection(mc, 3, None);
+            assert_eq!(root.library.movie_inventory().movies, 2);
+            assert_eq!(root.library.known_movies_breakdown().unwrap().completed_cycle, 2);
+        });
     }
 }
 
@@ -453,6 +512,7 @@ struct MovieLibraryEntry<'gc> {
     // This handle is anchored in movie.library_roots(), not in the player root.
     #[collect(require_static)]
     library: DynamicRoot<Rootable![RefLock<MovieLibrary<'_>>]>,
+    created_cycle: u64,
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -467,6 +527,48 @@ pub struct MovieLibraryInventory {
     pub maintenance_ns: u64,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct MovieRetentionGroup {
+    pub url_key: String,
+    pub instances: usize,
+    pub stage_domain_rooted: usize,
+    pub total_bytes: usize,
+    pub total_characters: usize,
+    pub uploaded_bitmaps: usize,
+    pub mesh_entries: usize,
+    pub max_age_cycles: u64,
+}
+
+/// A post-collection inventory grouped by resource URL. Contains no GC handles.
+#[derive(Clone, Debug, Default)]
+pub struct KnownMoviesBreakdown {
+    pub completed_cycle: u64,
+    pub total_movies: usize,
+    pub unique_url_keys: usize,
+    pub duplicate_url_instances: usize,
+    pub stage_domain_rooted_movies: usize,
+    pub stage_domain_rooted_bytes: usize,
+    pub non_domain_rooted_movies: usize,
+    pub non_domain_rooted_bytes: usize,
+    pub top_by_instances: Vec<MovieRetentionGroup>,
+    pub top_by_bytes: Vec<MovieRetentionGroup>,
+}
+
+fn movie_url_key(url: &str) -> String {
+    // Queries and fragments are not part of the resource identity in this inventory.
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    if url.is_empty() {
+        return "<empty>".into();
+    }
+    if let Some((base, version)) = url.strip_suffix(".swf").and_then(|path| path.rsplit_once('~')) {
+        let digits = version.strip_prefix('v').unwrap_or(version);
+        if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return format!("{base}.swf");
+        }
+    }
+    url.into()
+}
+
 #[derive(Collect)]
 #[collect(no_drop)]
 struct MovieLibraries<'gc> {
@@ -474,11 +576,20 @@ struct MovieLibraries<'gc> {
     order: Vec<usize>,
     #[collect(require_static)]
     inventory: MovieLibraryInventory,
+    current_cycle: u64,
+    #[collect(require_static)]
+    last_breakdown: Option<KnownMoviesBreakdown>,
 }
 
 impl<'gc> MovieLibraries<'gc> {
     fn new() -> Self {
-        Self { entries: HashMap::new(), order: Vec::new(), inventory: MovieLibraryInventory::default() }
+        Self {
+            entries: HashMap::new(),
+            order: Vec::new(),
+            inventory: MovieLibraryInventory::default(),
+            current_cycle: 0,
+            last_breakdown: None,
+        }
     }
 
     fn get(&self, movie: SwfMovie<'gc>) -> Option<Ref<'gc, MovieLibrary<'gc>>> {
@@ -492,7 +603,11 @@ impl<'gc> MovieLibraries<'gc> {
             self.order.push(key);
             self.inventory.created += 1;
             let library = Gc::new(mc, RefLock::new(MovieLibrary::new(movie)));
-            MovieLibraryEntry { movie: movie.downgrade(), library: movie.library_roots().stash(mc, library) }
+            MovieLibraryEntry {
+                movie: movie.downgrade(),
+                library: movie.library_roots().stash(mc, library),
+                created_cycle: self.current_cycle,
+            }
         });
         movie.library_roots().fetch(&entry.library).borrow_mut(mc)
     }
@@ -503,7 +618,13 @@ impl<'gc> MovieLibraries<'gc> {
         self.entries.values().filter_map(move |entry| entry.movie.upgrade(mc))
     }
 
-    fn after_collection(&mut self, mc: &'gc Mutation<'gc>) {
+    fn after_collection(
+        &mut self,
+        mc: &'gc Mutation<'gc>,
+        completed_cycle: u64,
+        stage_domain_movies: Option<&HashSet<usize>>,
+    ) {
+        self.current_cycle = completed_cycle;
         let started = web_time::Instant::now();
         let before = self.entries.len();
         self.entries.retain(|_, entry| !entry.movie.is_dropped());
@@ -514,18 +635,61 @@ impl<'gc> MovieLibraries<'gc> {
             maintenance_ns: self.inventory.maintenance_ns,
             ..Default::default()
         };
-        for movie in self.known_movies(mc) {
-            let library = self.get(movie).expect("indexed movie library");
-            inventory.movies += 1;
-            inventory.bytes += movie.data().len();
-            inventory.characters += library.characters.len();
+        let mut attribution = stage_domain_movies.map(|rooted| {
+            let groups = HashMap::<String, MovieRetentionGroup>::new();
+            let breakdown = KnownMoviesBreakdown { completed_cycle, ..Default::default() };
+            (rooted, groups, breakdown)
+        });
+        for (key, entry) in &self.entries {
+            let Some(movie) = entry.movie.upgrade(mc) else { continue };
+            let library = movie.library_roots().fetch(&entry.library).borrow();
+            let bytes = movie.data().len();
+            let characters = library.characters.len();
+            let mut uploaded_bitmaps = 0;
+            let mut mesh_entries = 0;
             for character in library.characters.values() {
                 match character {
-                    Character::Bitmap(bitmap) => inventory.uploaded_bitmaps += usize::from(bitmap.has_gpu_handle()),
-                    Character::Graphic(graphic) => inventory.mesh_entries += graphic.cached_mesh_count(),
-                    _ => {},
+                    Character::Bitmap(bitmap) => uploaded_bitmaps += usize::from(bitmap.has_gpu_handle()),
+                    Character::Graphic(graphic) => mesh_entries += graphic.cached_mesh_count(),
+                    _ => {}
                 }
             }
+            inventory.movies += 1;
+            inventory.bytes += bytes;
+            inventory.characters += characters;
+            inventory.uploaded_bitmaps += uploaded_bitmaps;
+            inventory.mesh_entries += mesh_entries;
+            if let Some((rooted, groups, breakdown)) = &mut attribution {
+                let group = groups.entry(movie_url_key(movie.url())).or_default();
+                group.instances += 1;
+                group.total_bytes += bytes;
+                group.total_characters += characters;
+                group.uploaded_bitmaps += uploaded_bitmaps;
+                group.mesh_entries += mesh_entries;
+                group.max_age_cycles = group.max_age_cycles.max(completed_cycle.saturating_sub(entry.created_cycle));
+                if rooted.contains(key) {
+                    group.stage_domain_rooted += 1;
+                    breakdown.stage_domain_rooted_movies += 1;
+                    breakdown.stage_domain_rooted_bytes += bytes;
+                }
+            }
+        }
+        if let Some((_, groups, mut breakdown)) = attribution {
+            const TOP_LIMIT: usize = 20;
+            breakdown.total_movies = inventory.movies;
+            breakdown.unique_url_keys = groups.len();
+            breakdown.duplicate_url_instances = inventory.movies.saturating_sub(groups.len());
+            breakdown.non_domain_rooted_movies = inventory.movies - breakdown.stage_domain_rooted_movies;
+            breakdown.non_domain_rooted_bytes = inventory.bytes - breakdown.stage_domain_rooted_bytes;
+            let mut groups: Vec<_> = groups.into_iter().map(|(url_key, mut group)| {
+                group.url_key = url_key;
+                group
+            }).collect();
+            groups.sort_unstable_by(|a, b| b.instances.cmp(&a.instances).then_with(|| a.url_key.cmp(&b.url_key)));
+            breakdown.top_by_instances = groups.iter().take(TOP_LIMIT).cloned().collect();
+            groups.sort_unstable_by(|a, b| b.total_bytes.cmp(&a.total_bytes).then_with(|| a.url_key.cmp(&b.url_key)));
+            breakdown.top_by_bytes = groups.iter().take(TOP_LIMIT).cloned().collect();
+            self.last_breakdown = Some(breakdown);
         }
         inventory.maintenance_ns += started.elapsed().as_nanos() as u64;
         self.inventory = inventory;
@@ -635,14 +799,23 @@ impl<'gc> Library<'gc> {
 
     pub fn movie_inventory(&self) -> MovieLibraryInventory { self.movie_libraries.inventory }
 
+    pub fn known_movies_breakdown(&self) -> Option<KnownMoviesBreakdown> {
+        self.movie_libraries.last_breakdown.clone()
+    }
+
     /// Count current registrations without upgrading the weak movie handles.
     pub(crate) fn registered_movie_count(&self) -> usize { self.movie_libraries.entries.len() }
 
     /// Called immediately after a completed collection, before starting another
     /// mark pass. Inventory/cleanup must not resurrect weakly indexed movies.
-    pub fn after_collection(&mut self, mc: &'gc Mutation<'gc>) {
+    pub fn after_collection(
+        &mut self,
+        mc: &'gc Mutation<'gc>,
+        completed_cycle: u64,
+        stage_domain_movies: Option<&HashSet<usize>>,
+    ) {
         let next = self.movie_libraries.order.get(self.gpu_cache_sweep.movie).copied();
-        self.movie_libraries.after_collection(mc);
+        self.movie_libraries.after_collection(mc, completed_cycle, stage_domain_movies);
         if let Some(index) = next.and_then(|key| self.movie_libraries.order.iter().position(|candidate| *candidate == key)) {
             self.gpu_cache_sweep.movie = index;
         } else {

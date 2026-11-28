@@ -68,7 +68,7 @@ fn aola_mixer_movie_reload_slope() {
             assert_eq!(mixer.sound_definition_stats().registered, 1 + if maintenance { SOUNDS } else { round * SOUNDS });
             arena.mutate_root(|_, (_, root)| *root = None);
             arena.finish_cycle();
-            arena.mutate_root(|mc, (library, _)| library.after_collection(mc));
+            arena.mutate_root(|mc, (library, _)| library.after_collection(mc, 1, None));
             mixer.maintain_sound_definitions();
             let stats = mixer.sound_definition_stats();
             let expected = 1 + if maintenance { 0 } else { round * SOUNDS };

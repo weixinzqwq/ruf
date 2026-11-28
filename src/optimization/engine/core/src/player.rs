@@ -329,7 +329,7 @@ enum RunState {
 
 /// Read-only collector and post-collection movie inventory. GC counts/debt are
 /// object-based; neither field measures CPU pixel buffers or GPU allocation bytes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct GcMemoryStats {
     pub phase: &'static str,
     pub allocation_debt: f64,
@@ -356,6 +356,7 @@ pub struct GcMemoryStats {
     pub battle_gc_freed: u64,
     pub known_movies: usize,
     pub known_movie_bytes: usize,
+    pub known_movies_breakdown: Option<crate::library::KnownMoviesBreakdown>,
     pub library_characters: usize,
     pub library_uploaded_bitmaps: usize,
     pub library_graphic_mesh_entries: usize,
@@ -530,8 +531,12 @@ impl Player {
     pub fn gc_memory_stats(&self) -> GcMemoryStats {
         // Use the post-collection inventory. Upgrading all weak movies here
         // during marking would turn diagnostics into a new retention root.
-        let (inventory, weak_keys) = self.enter_arena(|_, root, _| {
-            (root.library.movie_inventory(), root.avm2.weak_dictionary_stats.get())
+        let (inventory, weak_keys, known_movies_breakdown) = self.enter_arena(|_, root, _| {
+            (
+                root.library.movie_inventory(),
+                root.avm2.weak_dictionary_stats.get(),
+                root.library.known_movies_breakdown(),
+            )
         });
         let arena = self.gc_arena.borrow();
         let phase = match arena.collection_phase() {
@@ -567,6 +572,7 @@ impl Player {
             battle_gc_freed: self.battle_maintenance.combat_freed,
             known_movies: inventory.movies,
             known_movie_bytes: inventory.bytes,
+            known_movies_breakdown,
             library_characters: inventory.characters,
             library_uploaded_bitmaps: inventory.uploaded_bitmaps,
             library_graphic_mesh_entries: inventory.mesh_entries,
@@ -639,8 +645,25 @@ impl Player {
                 let root = root.data.borrow();
                 (root.library.registered_movie_count(), root.avm2.weak_dictionary_stats.get().pruned)
             })).map(|report| (report, Instant::now()));
-        if self.gc_scheduler.completed_cycles != cycles {
-            self.enter_arena_mut(|mc, root, _| root.library.after_collection(mc));
+        let completed_cycle = self.gc_scheduler.completed_cycles;
+        if completed_cycle != cycles {
+            let collect_breakdown = completed_cycle % 10 == 0 || battle_report.is_some();
+            self.enter_arena_mut(|mc, root, _| {
+                let stage_domain_movies = collect_breakdown.then(|| {
+                    let mut movies = std::collections::HashSet::new();
+                    let domain = root.avm2.stage_domain();
+                    for (_, _, script) in domain.defs().iter() {
+                        movies.insert(script.translation_unit().movie().as_ptr() as usize);
+                    }
+                    for (_, _, class) in domain.classes().iter() {
+                        if let Some((movie, _)) = class.library_symbol() {
+                            movies.insert(movie.as_ptr() as usize);
+                        }
+                    }
+                    movies
+                });
+                root.library.after_collection(mc, completed_cycle, stage_domain_movies.as_ref());
+            });
             self.audio.maintain_sound_definitions();
         }
         if let Some((report, start)) = battle_report {

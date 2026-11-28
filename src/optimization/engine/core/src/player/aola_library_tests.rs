@@ -32,7 +32,7 @@ fn aola_library_flash_traces_survive_collections() {
                 // Deliberately collect between every frame, including loading:
                 // classes, pending loaders and live timelines must keep their libraries.
                 player.gc_arena.borrow_mut().finish_cycle();
-                player.enter_arena_mut(|mc, root, _| root.library.after_collection(mc));
+                player.enter_arena_mut(|mc, root, _| root.library.after_collection(mc, 1, None));
                 player.render();
             }
             for _ in 0..5 { executor.run(); std::thread::sleep(Duration::from_millis(2)); }

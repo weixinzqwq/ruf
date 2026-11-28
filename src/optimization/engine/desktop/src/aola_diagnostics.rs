@@ -20,6 +20,7 @@ pub struct PerformanceLog {
     file: File,
     previous: Option<(Instant, PerformanceSnapshot)>,
     movie_generation: u64,
+    last_breakdown_cycle: Option<u64>,
 }
 
 impl PerformanceLog {
@@ -29,7 +30,7 @@ impl PerformanceLog {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let file = OpenOptions::new().write(true).create_new(true)
             .open(directory.join(format!("performance-{stamp}-{}.jsonl", std::process::id())))?;
-        Ok(Self { file, previous: None, movie_generation: 0 })
+        Ok(Self { file, previous: None, movie_generation: 0, last_breakdown_cycle: None })
     }
 
     pub fn begin_movie(&mut self) {
@@ -37,6 +38,7 @@ impl PerformanceLog {
         // across players, even if the new player's frame count is already larger.
         self.previous = None;
         self.movie_generation += 1;
+        self.last_breakdown_cycle = None;
     }
 
     pub fn due(&self) -> bool {
@@ -158,10 +160,34 @@ impl PerformanceLog {
         row["gcMarkBacklog"] = json!({
             "toTrace":to_trace, "toRetrace":to_retrace, "readyWeakKeyGroups":ready_groups, "rootPending":root_pending,
         });
+        let logged_breakdown_cycle = gc.known_movies_breakdown.as_ref()
+            .filter(|snapshot| final_sample || self.last_breakdown_cycle != Some(snapshot.completed_cycle))
+            .map(|snapshot| {
+                let [by_instances, by_bytes] = [&snapshot.top_by_instances, &snapshot.top_by_bytes].map(|groups| {
+                    groups.iter().map(|group| json!({
+                        "urlKey":group.url_key, "instances":group.instances,
+                        "stageDomainRooted":group.stage_domain_rooted, "totalBytes":group.total_bytes,
+                        "totalCharacters":group.total_characters, "uploadedBitmaps":group.uploaded_bitmaps,
+                        "meshEntries":group.mesh_entries, "maxAgeCycles":group.max_age_cycles,
+                    })).collect::<Vec<_>>()
+                });
+                row["knownMoviesBreakdown"] = json!({
+                    "completedCycle":snapshot.completed_cycle, "totalMovies":snapshot.total_movies,
+                    "uniqueUrlKeys":snapshot.unique_url_keys, "duplicateUrlInstances":snapshot.duplicate_url_instances,
+                    "stageDomainRootedMovies":snapshot.stage_domain_rooted_movies,
+                    "stageDomainRootedBytes":snapshot.stage_domain_rooted_bytes,
+                    "nonDomainRootedMovies":snapshot.non_domain_rooted_movies,
+                    "nonDomainRootedBytes":snapshot.non_domain_rooted_bytes,
+                    "topByInstances":by_instances, "topByBytes":by_bytes,
+                });
+                snapshot.completed_cycle
+            });
         let _write_phase = final_sample.then(|| crate::aola_close_phases::phase("final-log-write"));
         serde_json::to_writer(&mut self.file, &row)?;
         self.file.write_all(b"\n")?;
-        self.file.flush()
+        self.file.flush()?;
+        self.last_breakdown_cycle = logged_breakdown_cycle.or(self.last_breakdown_cycle);
+        Ok(())
     }
 }
 
