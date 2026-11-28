@@ -20,6 +20,8 @@ use crate::font::DefaultFont;
 use fnv::{FnvHashMap, FnvHashSet};
 use std::collections::{HashMap, HashSet};
 
+const DYNAMIC_MOVIE_MARKER: &str = "[[DYNAMIC]]";
+
 #[cfg(test)]
 mod aola_lifetime_tests {
     use super::*;
@@ -186,6 +188,27 @@ mod aola_lifetime_tests {
             assert_eq!(root.library.known_movies_breakdown().unwrap().completed_cycle, 2);
         });
     }
+
+    #[test]
+    fn aola_dynamic_movie_labels_prefer_the_first_symbol_class() {
+        let arena = Arena::<Rootable![()]>::new(|_| ());
+        arena.mutate(|mc, _| {
+            let url = "https://aola.100bt.com/play/start.swf/[[DYNAMIC]]/1";
+            let mut data = SwfMovieData::empty(10, None);
+            data.set_url(url.to_owned());
+            let mut library = MovieLibrary::new(SwfMovie::new(mc, data));
+            assert_eq!(library.retention_url_key(), format!("{url}::<no-export>"));
+
+            library.export_characters.insert(AvmString::new_utf8(mc, "FirstExport"), 1, false);
+            library.export_characters.insert(AvmString::new_utf8(mc, "LastExport"), 2, false);
+            assert_eq!(library.retention_url_key(), format!("{url}::FirstExport"));
+
+            library.record_first_symbol_class(WStr::from_units(b""));
+            library.record_first_symbol_class(WStr::from_units(b"Pet6106Config_1"));
+            library.record_first_symbol_class(WStr::from_units(b"LaterSymbol"));
+            assert_eq!(library.retention_url_key(), format!("{url}::Pet6106Config_1"));
+        });
+    }
 }
 
 /// Symbol bindings live on their class, rather than rooting every loaded class.
@@ -228,6 +251,8 @@ pub struct MovieLibrary<'gc> {
     jpeg_tables: Option<Vec<u8>>,
     fonts: FontMap<'gc>,
     avm2_domain: Option<Avm2Domain<'gc>>,
+    #[collect(require_static)]
+    first_symbol_class: Option<Box<str>>,
 }
 
 impl<'gc> MovieLibrary<'gc> {
@@ -241,6 +266,7 @@ impl<'gc> MovieLibrary<'gc> {
             jpeg_tables: None,
             fonts: Default::default(),
             avm2_domain: None,
+            first_symbol_class: None,
         }
     }
 
@@ -300,6 +326,31 @@ impl<'gc> MovieLibrary<'gc> {
 
     pub fn export_characters(&self) -> &PropertyMap<'gc, CharacterId> {
         &self.export_characters
+    }
+
+    pub(crate) fn record_first_symbol_class(&mut self, name: &WStr) {
+        if self.first_symbol_class.is_none()
+            && self.swf.url().contains(DYNAMIC_MOVIE_MARKER)
+            && !name.is_empty()
+        {
+            self.first_symbol_class = Some(name.to_utf8_lossy().into_owned().into_boxed_str());
+        }
+    }
+
+    fn retention_url_key(&self) -> String {
+        let mut key = movie_url_key(self.swf.url());
+        if key.contains(DYNAMIC_MOVIE_MARKER) {
+            key.push_str("::");
+            if let Some(name) = self.first_symbol_class.as_deref() {
+                key.push_str(name);
+            } else if let Some((name, _)) = self.export_characters.iter().filter(|(name, _)| !name.is_empty()).last() {
+                // The AVM1 iteration order is newest first.
+                key.push_str(&name.to_utf8_lossy());
+            } else {
+                key.push_str("<no-export>");
+            }
+        }
+        key
     }
 
     pub fn contains_character(&self, id: CharacterId) -> bool {
@@ -660,7 +711,7 @@ impl<'gc> MovieLibraries<'gc> {
             inventory.uploaded_bitmaps += uploaded_bitmaps;
             inventory.mesh_entries += mesh_entries;
             if let Some((rooted, groups, breakdown)) = &mut attribution {
-                let group = groups.entry(movie_url_key(movie.url())).or_default();
+                let group = groups.entry(library.retention_url_key()).or_default();
                 group.instances += 1;
                 group.total_bytes += bytes;
                 group.total_characters += characters;

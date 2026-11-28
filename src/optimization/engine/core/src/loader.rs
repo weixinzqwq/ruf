@@ -612,6 +612,126 @@ async fn prepare_movie_body(body: Vec<u8>) -> Result<(Vec<u8>, Option<crate::tag
 
 #[cfg(all(test, not(target_family = "wasm")))]
 #[test]
+fn aola_loaded_image_does_not_create_movie_library_and_preserves_domain() {
+    use crate::avm2::globals::{
+        flash::display::{loader, loader_info::get_application_domain},
+        slots::flash_display_loader,
+    };
+    use crate::avm2::{FunctionArgs, QName, object::DomainObject};
+    use crate::backend::navigator::{NullExecutor, NullNavigatorBackend};
+    use crate::player::PlayerBuilder;
+    use gc_arena::{Gc, Rootable};
+    use std::path::Path;
+
+    // A complete 1×1 RGBA PNG, kept in source for the offline regression.
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+        0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99,
+        0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    let mut executor = NullExecutor::new();
+    let player = PlayerBuilder::new()
+        .with_navigator(NullNavigatorBackend::with_base_path(Path::new("."), &executor).unwrap())
+        .build();
+    let (roots, registered_before) = player
+        .lock()
+        .unwrap()
+        .mutate_with_update_context(|context| {
+            let stage_domain = context.avm2.stage_domain();
+            let domain = Avm2Domain::movie_domain(context, stage_domain);
+            let mut activation = Avm2Activation::from_domain(context, stage_domain);
+            let loader = activation
+                .avm2()
+                .classes()
+                .loader
+                .construct(&mut activation, &[])
+                .unwrap();
+            let info = loader
+                .as_object()
+                .unwrap()
+                .get_slot(flash_display_loader::_CONTENT_LOADER_INFO)
+                .as_object()
+                .unwrap()
+                .as_loader_info_object()
+                .unwrap();
+
+            let domain_object = DomainObject::from_domain(&mut activation, domain);
+            let context_name = AvmString::new_utf8(activation.gc(), "flash.system.LoaderContext");
+            let context_name = QName::from_qualified_name(context_name, activation.context);
+            let loader_context = stage_domain
+                .get_defined_value(&mut activation, context_name)
+                .unwrap()
+                .construct(
+                    &mut activation,
+                    FunctionArgs::from_slice(&[false.into(), domain_object.into()]),
+                )
+                .unwrap();
+            let storage = ByteArrayStorage::from_vec(activation.context, PNG.to_vec());
+            let data = ByteArrayObject::from_storage(activation.context, storage);
+            let registered_before = activation.context.library.registered_movie_count();
+            assert!(matches!(
+                get_application_domain(&mut activation, info.into(), FunctionArgs::empty())
+                    .unwrap(),
+                Avm2Value::Null
+            ));
+            assert_eq!(
+                activation.context.library.registered_movie_count(),
+                registered_before
+            );
+
+            loader::load_bytes(
+                &mut activation,
+                loader,
+                FunctionArgs::from_slice(&[data.into(), loader_context]),
+            )
+            .unwrap();
+            let roots = activation.context.dynamic_root.stash::<
+                Rootable![(LoaderInfoObject<'_>, Avm2Domain<'_>)]
+            >(activation.gc(), Gc::new(activation.gc(), (info, domain)));
+            (roots, registered_before)
+        });
+
+    // loadBytes publishes image content through end-of-frame callbacks.
+    for _ in 0..30 {
+        executor.run();
+        let loaded = {
+            let mut player = player.lock().unwrap();
+            player.run_frame();
+            player.mutate_with_update_context(|context| {
+                context.dynamic_root.fetch(&roots).0.init_event_fired()
+            })
+        };
+        if loaded {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    player.lock().unwrap().mutate_with_update_context(|context| {
+        let (info, domain) = *context.dynamic_root.fetch(&roots);
+        assert!(matches!(
+            info.loader_stream(),
+            LoaderStream::Swf(_, content) if content.as_bitmap().is_some()
+        ));
+        assert!(info.avm2_domain() == Some(domain));
+        let mut activation = Avm2Activation::from_nothing(context);
+        let from_getter = get_application_domain(&mut activation, info.into(), FunctionArgs::empty())
+            .unwrap()
+            .as_object()
+            .and_then(|object| object.as_application_domain());
+        assert!(from_getter == Some(domain));
+        assert_eq!(
+            activation.context.library.registered_movie_count(),
+            registered_before
+        );
+    });
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
 #[ignore = "set AOLA_TEST_CWS_FILE to a local CWS of at least 16 KiB and run in isolation"]
 fn real_large_cws_movie_body() {
     use crate::aoqi_work::{self, BACKGROUND_LARGE_CWS_JOBS};
@@ -1946,10 +2066,9 @@ impl<'gc> MovieLoader<'gc> {
             ContentType::Gif | ContentType::Jpeg | ContentType::JpegXr | ContentType::Png => {
                 let mut activation = Avm2Activation::from_nothing(uc);
 
-                let mut library = activation.context.library.library_for_movie_mut(movie, activation.context.gc_context);
-
-                library.set_avm2_domain(domain);
-                drop(library);
+                if let MovieLoaderVMData::Avm2 { loader_info, .. } = vm_data {
+                    loader_info.set_avm2_domain(Some(domain), activation.gc());
+                }
 
                 // This will construct AVM2-side objects even under AVM1, but it doesn't matter,
                 // since Bitmap and BitmapData never have AVM1-side objects.

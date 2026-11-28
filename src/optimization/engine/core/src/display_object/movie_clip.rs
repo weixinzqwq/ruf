@@ -4533,7 +4533,13 @@ impl<'gc, 'a> MovieClip<'gc> {
 
             let movie = self.movie();
 
-            let domain = activation.context.library.library_for_movie_mut(movie, activation.context.gc_context).avm2_domain();
+            let domain = {
+                let mut library = activation.context.library.library_for_movie_mut(movie, activation.context.gc_context);
+                if let Some((name, _)) = eager_tags.symbolclass_names.iter().find(|(name, _)| !name.is_empty()) {
+                    library.record_first_symbol_class(name);
+                }
+                library.avm2_domain()
+            };
 
             for (class_name, id) in eager_tags.symbolclass_names {
                 let name = AvmString::new(activation.gc(), class_name);

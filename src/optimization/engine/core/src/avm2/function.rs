@@ -54,6 +54,10 @@ impl<'gc> BoundMethod<'gc> {
         }
     }
 
+    pub(crate) fn bound_receiver(&self) -> Option<Value<'gc>> {
+        self.bound_receiver
+    }
+
     pub fn exec(
         &self,
         unbound_receiver: Value<'gc>,

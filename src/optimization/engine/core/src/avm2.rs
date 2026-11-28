@@ -104,11 +104,18 @@ pub use crate::avm2::qname::QName;
 pub use crate::avm2::value::Value;
 
 use self::api_version::ApiVersion;
-use self::object::WeakObject;
+use self::object::{ObjectPtr, WeakObject};
 use self::scope::Scope;
 
 const BROADCAST_WHITELIST: [&[u8]; 4] =
     [b"enterFrame", b"exitFrame", b"frameConstructed", b"render"];
+
+#[derive(Collect, Default)]
+#[collect(no_drop)]
+struct BroadcastListeners<'gc> {
+    listeners: Vec<Option<WeakObject<'gc>>>,
+    dispatch_depth: usize,
+}
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct WeakDictionaryStats {
@@ -176,7 +183,7 @@ pub struct Avm2<'gc> {
     /// Certain types of events are "broadcast events" that are emitted on all
     /// constructed objects in order of their creation, whether or not they are
     /// currently present on the display list. This list keeps track of that.
-    broadcast_list: FnvHashMap<AvmString<'gc>, Vec<WeakObject<'gc>>>,
+    broadcast_list: FnvHashMap<AvmString<'gc>, BroadcastListeners<'gc>>,
 
     #[collect(require_static)]
     pub(crate) weak_dictionary_stats: std::rc::Rc<std::cell::Cell<WeakDictionaryStats>>,
@@ -398,7 +405,7 @@ impl<'gc> Avm2<'gc> {
 
         let bucket = context.avm2.broadcast_list.entry(event_name).or_default();
 
-        for entry in bucket.iter() {
+        for entry in bucket.listeners.iter().flatten() {
             // Note: comparing pointers is correct because GcWeak keeps its allocation alive,
             // so the pointers can't overlap by accident.
             if std::ptr::eq(entry.as_ptr(), object.as_ptr()) {
@@ -406,7 +413,24 @@ impl<'gc> Avm2<'gc> {
             }
         }
 
-        bucket.push(object.downgrade());
+        bucket.listeners.push(Some(object.downgrade()));
+    }
+
+    pub(crate) fn remove_display_broadcast_listeners(
+        &mut self,
+        objects: &fnv::FnvHashSet<*const ObjectPtr>,
+    ) {
+        for bucket in self.broadcast_list.values_mut() {
+            // A handler can unload content while this bucket is being dispatched.
+            // Keep the indices of the surviving listeners stable until dispatch returns.
+            let dispatching = bucket.dispatch_depth != 0;
+            bucket.listeners.retain_mut(|entry| {
+                if entry.is_some_and(|object| objects.contains(&object.as_ptr())) {
+                    *entry = None;
+                }
+                dispatching || entry.is_some()
+            });
+        }
     }
 
     /// Dispatch an event on all objects in the current execution list.
@@ -431,12 +455,9 @@ impl<'gc> Avm2<'gc> {
             return;
         }
 
-        let el_length = context
-            .avm2
-            .broadcast_list
-            .entry(event_name)
-            .or_default()
-            .len();
+        let bucket = context.avm2.broadcast_list.entry(event_name).or_default();
+        bucket.dispatch_depth += 1;
+        let el_length = bucket.listeners.len();
 
         let profiling = context.frame_profile.is_active();
         context.tick_profile.goto.count(crate::goto_profile::Counter::BroadcastCandidates, el_length as u64);
@@ -447,8 +468,10 @@ impl<'gc> Avm2<'gc> {
                 .broadcast_list
                 .get(&event_name)
                 .unwrap()
+                .listeners
                 .get(i)
-                .copied();
+                .copied()
+                .flatten();
 
             if let Some(object) = object.and_then(|obj| obj.upgrade(context.gc()))
                 && object.is_of_type(on_type.inner_class_definition())
@@ -460,13 +483,14 @@ impl<'gc> Avm2<'gc> {
                 events::broadcast_event(&mut activation, object, event);
             }
         }
-        // Once we're done iterating, remove dead weak references from the list.
-        context
-            .avm2
-            .broadcast_list
-            .entry(event_name)
-            .or_default()
-            .retain(|x| x.upgrade(context.gc_context).is_some());
+        // A nested broadcast must not compact the list still used by its caller.
+        let bucket = context.avm2.broadcast_list.get_mut(&event_name).unwrap();
+        bucket.dispatch_depth -= 1;
+        if bucket.dispatch_depth == 0 {
+            bucket.listeners.retain(|entry| {
+                entry.is_some_and(|object| object.upgrade(context.gc_context).is_some())
+            });
+        }
     }
 
     pub fn lookup_class_for_character(

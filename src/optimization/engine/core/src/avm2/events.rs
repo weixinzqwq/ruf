@@ -4,10 +4,10 @@ use crate::avm2::Avm2;
 use crate::avm2::activation::Activation;
 use crate::avm2::function::FunctionArgs;
 use crate::avm2::globals::slots::flash_events_event_dispatcher as slots;
-use crate::avm2::object::{EventObject, FunctionObject, Object, TObject as _};
+use crate::avm2::object::{EventObject, FunctionObject, Object, ObjectPtr, TObject as _};
 use crate::display_object::TDisplayObject;
 use crate::string::AvmString;
-use fnv::FnvHashMap;
+use fnv::{FnvHashMap, FnvHashSet};
 use gc_arena::Collect;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -252,6 +252,25 @@ impl<'gc> DispatchList<'gc> {
                 set.remove(pos);
             }
         }
+    }
+
+    pub(crate) fn remove_broadcast_listeners(&mut self) {
+        self.0.retain(|event, _| {
+            !super::BROADCAST_WHITELIST.iter().any(|name| *name == event)
+        });
+    }
+
+    pub(crate) fn remove_bound_listeners(&mut self, objects: &FnvHashSet<*const ObjectPtr>) {
+        self.0.retain(|_, priorities| {
+            priorities.retain(|_, handlers| {
+                handlers.retain(|handler| {
+                    !handler.handler.executable().bound_receiver().and_then(|receiver| receiver.as_object())
+                        .is_some_and(|receiver| objects.contains(&receiver.as_ptr()))
+                });
+                !handlers.is_empty()
+            });
+            !priorities.is_empty()
+        });
     }
 
     /// Determine if there are any event listeners in this dispatch list.

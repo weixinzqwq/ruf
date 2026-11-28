@@ -1,14 +1,16 @@
 //! Loader-info object
 
 use crate::avm2::activation::Activation;
+use crate::avm2::globals::slots::flash_events_event_dispatcher as dispatcher_slots;
 use crate::avm2::object::script_object::ScriptObjectData;
 use crate::avm2::object::{EventObject, Object, StageObject, TObject};
-use crate::avm2::{Avm2, Error};
+use crate::avm2::{Avm2, Domain, Error};
 use crate::context::UpdateContext;
 use crate::display_object::{DisplayObject, TDisplayObject, TDisplayObjectContainer};
 use crate::loader::ContentType;
 use crate::tag_utils::{SwfMovie, SwfMovieData};
 use core::fmt;
+use fnv::FnvHashSet;
 use gc_arena::barrier::unlock;
 use gc_arena::{Collect, Gc, GcWeak, Mutation, lock::Lock};
 use ruffle_common::utils::HasPrefixField;
@@ -77,7 +79,12 @@ pub struct LoaderInfoObjectData<'gc> {
     /// The loaded stream that this gets its info from.
     loaded_stream: Lock<LoaderStream<'gc>>,
 
+    /// Image loads expose their domain without creating a symbol library.
+    avm2_domain: Lock<Option<Domain<'gc>>>,
+
     loader: Option<StageObject<'gc>>,
+
+    unloading: Cell<bool>,
 
     /// Whether or not we've fired our 'init' event
     init_event_fired: Cell<bool>,
@@ -119,7 +126,9 @@ impl<'gc> LoaderInfoObject<'gc> {
             LoaderInfoObjectData {
                 base,
                 loaded_stream: Lock::new(LoaderStream::NotYetLoaded(movie, root_clip, is_stage)),
+                avm2_domain: Lock::new(None),
                 loader,
+                unloading: Cell::new(false),
                 init_event_fired: Cell::new(false),
                 complete_event_fired: Cell::new(false),
                 shared_events: activation
@@ -243,6 +252,14 @@ impl<'gc> LoaderInfoObject<'gc> {
         self.0.loaded_stream.get()
     }
 
+    pub fn avm2_domain(self) -> Option<Domain<'gc>> {
+        self.0.avm2_domain.get()
+    }
+
+    pub fn set_avm2_domain(self, domain: Option<Domain<'gc>>, mc: &Mutation<'gc>) {
+        unlock!(Gc::write(mc, self.0), LoaderInfoObjectData, avm2_domain).set(domain);
+    }
+
     pub fn expose_content(self) -> bool {
         self.0.expose_content.get()
     }
@@ -263,6 +280,33 @@ impl<'gc> LoaderInfoObject<'gc> {
     }
 
     pub fn unload(self, context: &mut UpdateContext<'gc>) {
+        self.unload_impl(context, false);
+    }
+
+    pub fn unload_and_stop(self, context: &mut UpdateContext<'gc>) {
+        self.unload_impl(context, true);
+    }
+
+    pub(crate) fn prepare_for_load(self, context: &mut UpdateContext<'gc>) {
+        self.unload(context);
+        // An unload listener may have started a different load.
+        self.reset_load_properties(context.gc());
+    }
+
+    fn reset_load_properties(self, mc: &Mutation<'gc>) {
+        if self.avm2_domain().is_some() {
+            self.set_avm2_domain(None, mc);
+        }
+        self.set_errored(false);
+        self.reset_init_and_complete_events();
+    }
+
+    fn unload_impl(self, context: &mut UpdateContext<'gc>, stop: bool) {
+        // An unload listener can call back into the same Loader, including via loadBytes.
+        if self.0.unloading.replace(true) {
+            return;
+        }
+
         let mut loader = self
             .0
             .loader
@@ -272,27 +316,66 @@ impl<'gc> LoaderInfoObject<'gc> {
             .unwrap();
 
         let content = loader.child_by_index(0);
+        let old_movie = self.loader_stream().movie();
 
-        if content.is_some() {
+        if let Some(child) = content {
+            if stop {
+                stop_subtree(context, child);
+            }
             let unload_evt = EventObject::bare_default_event(context, "unload");
             Avm2::dispatch_event(context, unload_evt, self.into());
         }
 
-        // Reset properties
-        let movie = &context.root_swf;
-        let empty_swf = SwfMovie::new(
-            context.gc(),
-            SwfMovieData::empty(movie.version(), Some(movie.url().into())),
-        );
-        let loader_stream = LoaderStream::NotYetLoaded(empty_swf, None, false);
-        self.set_loader_stream(loader_stream, context.gc());
-        self.set_errored(false);
-        self.reset_init_and_complete_events();
+        // Preserve any replacement load started by the unload listener.
+        if SwfMovie::ptr_eq(&old_movie, &self.loader_stream().movie()) {
+            let movie = &context.root_swf;
+            let empty_swf = SwfMovie::new(
+                context.gc(),
+                SwfMovieData::empty(movie.version(), Some(movie.url().into())),
+            );
+            self.set_loader_stream(LoaderStream::NotYetLoaded(empty_swf, None, false), context.gc());
+            self.reset_load_properties(context.gc());
+        }
 
-        // Remove the Loader's content element if it exists.
-        if let Some(child) = content {
+        if let Some(child) = content
+            && child.parent().is_some_and(|parent| DisplayObject::ptr_eq(parent, loader.into()))
+        {
             loader.remove_child(context, child);
         }
+        self.0.unloading.set(false);
+    }
+}
+
+fn stop_subtree<'gc>(context: &mut UpdateContext<'gc>, content: DisplayObject<'gc>) {
+    let mut pending = vec![content];
+    let mut objects = FnvHashSet::default();
+    while let Some(node) = pending.pop() {
+        if let Some(clip) = node.as_movie_clip() {
+            clip.stop(context);
+        }
+        context.stop_sounds_with_display_object(node);
+
+        if let Some(object) = node.object2() {
+            objects.insert(object.as_ptr());
+            if let Some(dispatch) = object.get_slot(dispatcher_slots::DISPATCH_LIST).as_object()
+                && let Some(mut list) = dispatch.as_dispatch_mut(context.gc())
+            {
+                list.remove_broadcast_listeners();
+            }
+        }
+        if let Some(container) = node.as_container() {
+            pending.extend(container.iter_render_list());
+        }
+    }
+    context.avm2.remove_display_broadcast_listeners(&objects);
+
+    // A shared Stage must keep listeners from all other display trees. Bound
+    // methods can be attributed to this subtree by their exact receiver.
+    if let Some(stage) = context.stage.object2()
+        && let Some(dispatch) = stage.get_slot(dispatcher_slots::DISPATCH_LIST).as_object()
+        && let Some(mut list) = dispatch.as_dispatch_mut(context.gc())
+    {
+        list.remove_bound_listeners(&objects);
     }
 }
 

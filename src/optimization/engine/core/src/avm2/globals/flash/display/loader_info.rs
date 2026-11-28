@@ -46,29 +46,31 @@ pub fn get_application_domain<'gc>(
 ) -> Result<Value<'gc>, Error<'gc>> {
     let this = this.as_object().unwrap();
 
-    if let Some(loader_stream) = this.as_loader_info_object().map(|o| o.loader_stream()) {
-        match loader_stream {
+    if let Some(loader_info) = this.as_loader_info_object() {
+        if let Some(domain) = loader_info.avm2_domain() {
+            return Ok(DomainObject::from_domain(activation, domain).into());
+        }
+
+        match loader_info.loader_stream() {
             LoaderStream::NotYetLoaded(movie, _, _) => {
                 let domain = activation
                     .context
                     .library
-                    .library_for_movie_mut(movie, activation.context.gc_context)
-                    .try_avm2_domain();
+                    .library_for_movie(movie)
+                    .and_then(|library| library.try_avm2_domain());
 
-                if let Some(domain) = domain {
-                    return Ok(DomainObject::from_domain(activation, domain).into());
-                } else {
-                    return Ok(Value::Null);
-                }
+                return Ok(domain.map_or(Value::Null, |domain| {
+                    DomainObject::from_domain(activation, domain).into()
+                }));
             }
 
-            // A loaded SWF will always have an AVM2 domain present.
             LoaderStream::Swf(movie, _) => {
                 let domain = activation
                     .context
                     .library
-                    .library_for_movie_mut(movie, activation.context.gc_context)
-                    .avm2_domain();
+                    .library_for_movie(movie)
+                    .and_then(|library| library.try_avm2_domain())
+                    .unwrap_or_else(|| activation.avm2().stage_domain());
                 return Ok(DomainObject::from_domain(activation, domain).into());
             }
         }

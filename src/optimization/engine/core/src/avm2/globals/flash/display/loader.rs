@@ -91,7 +91,7 @@ pub fn load<'gc>(
     }
 
     // Unload the loader, in case something was already loaded.
-    loader_info.unload(activation.context);
+    loader_info.prepare_for_load(activation.context);
 
     // This is a dummy MovieClip, which will get overwritten in `Loader`
     let movie = &activation.context.root_swf;
@@ -272,7 +272,7 @@ pub fn load_bytes<'gc>(
     }
 
     // Unload the loader, in case something was already loaded.
-    loader_info.unload(activation.context);
+    loader_info.prepare_for_load(activation.context);
 
     // This is a dummy MovieClip, which will get overwritten in `Loader`
     let movie = &activation.context.root_swf;
@@ -330,5 +330,22 @@ pub fn unload<'gc>(
 
     loader_info.unload(activation.context);
 
+    Ok(Value::Undefined)
+}
+
+pub fn unload_and_stop<'gc>(
+    activation: &mut Activation<'_, 'gc>,
+    this: Value<'gc>,
+    _args: FunctionArgs<'_, 'gc>,
+) -> Result<Value<'gc>, Error<'gc>> {
+    let loader_info = this
+        .as_object()
+        .unwrap()
+        .get_slot(loader_slots::_CONTENT_LOADER_INFO)
+        .as_object()
+        .unwrap()
+        .as_loader_info_object()
+        .unwrap();
+    loader_info.unload_and_stop(activation.context);
     Ok(Value::Undefined)
 }
