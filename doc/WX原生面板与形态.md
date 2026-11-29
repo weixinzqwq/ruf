@@ -180,6 +180,15 @@ WX 的规则文件为 `aola-data/wx/morph.json`，修订和旧版字段保持原
 
 普通语音使用皮肤表的 `talkRes` 和游戏版本查询，背包持有这一播放通道，便于切换或关闭时停止。特殊解锁语音保留真实皮肤对应的原生活动入口，映射目标的特殊活动按钮不显示。
 
+#### 6045 与 6046 海报样本
+
+两款皮肤分别使用背景素材 ID `1041` 和 `1042`。Flash 原件已校验 SWF 结构和 `mmo.petskin.view.Background1041`、`Background1042` 导出类。H5 下载的是 1600 × 934 的完整背景。
+
+| 皮肤 | 本地 Flash SWF | 本地 H5 PNG |
+| --- | --- | --- |
+| 6045 栖于星澜深处（昼） | `6045/flash/poster/petskinbackground1041~1210.swf` · [官方 SWF](https://aola.100bt.com/play/pet/petskin/background/petskinbackground1041~1210.swf) | `6045/h5/poster/img_petskinbackground_1041.png` · [官方 PNG](https://aola.100bt.com/h5/pet/petskin/background/bg/img_petskinbackground_1041.png) |
+| 6046 栖于星澜深处（夜） | `6046/flash/poster/petskinbackground1042~1210.swf` · [官方 SWF](https://aola.100bt.com/play/pet/petskin/background/petskinbackground1042~1210.swf) | `6046/h5/poster/img_petskinbackground_1042.png` · [官方 PNG](https://aola.100bt.com/h5/pet/petskin/background/bg/img_petskinbackground_1042.png) |
+
 ### 背包高清比例补偿
 
 两版 `newpetpackage` 在 `PetBigIconDetail.afterOtherOperate` 给原生 `PetIconHandler.setIcon` 增加完成回调。游戏完成模型缩放和位置对齐后，回调通过 `aolaWxBackpackTarget(sourceId)` 读取启用的背包规则。它用原生 `PetIconConfig.getPetMovieHDScale` 计算目标比例除以源比例，并把结果乘到模型包装对象的两个轴上。外层详情容器和模型的平移保持游戏原值，同一挂载只执行一次。未配置映射时，查询返回 `0`。[宿主查询](../src/optimization/engine/desktop/src/aola_host.rs) · [背包补丁](../src/tools/swf-patches/WxBackpackPatch.java)
