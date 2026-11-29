@@ -9,7 +9,10 @@ param(
     [switch]$BattleTexturePool,
     [switch]$PetSwitchTiming,
     [switch]$BattleGlowReuse,
-    [switch]$WxTools
+    [switch]$WxTools,
+    [switch]$Fast,
+    [int]$Jobs=0,
+    [string]$UpdateDist=''
 )
 $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -26,6 +29,8 @@ if ($BattleTexturePool -and $Action -ne 'wx-build') { throw '-BattleTexturePool 
 if ($PetSwitchTiming -and $Action -ne 'wx-build') { throw '-PetSwitchTiming requires -Action wx-build.' }
 if ($BattleGlowReuse -and $Action -ne 'wx-build') { throw '-BattleGlowReuse requires -Action wx-build.' }
 if ($WxTools -and $Action -ne 'wx-build') { throw '-WxTools requires -Action wx-build.' }
+if ($UpdateDist -and $Action -ne 'build') { throw '-UpdateDist requires -Action build.' }
+if ($UpdateDist -and $OutputDirectory) { throw 'Cannot combine -UpdateDist and -OutputDirectory.' }
 if ($RoundtripDirectory -and !$taskSwfAction) { throw '-RoundtripDirectory requires an SWF action.' }
 if ($Action -in @('swf-test','swf-loopback') -and $OutputDirectory) { throw '-OutputDirectory selects a new distribution for swf-build.' }
 if ($Action -in @('swf-build','pet-switch-build','wx-build')) {
@@ -42,8 +47,16 @@ $taskSaved=@{}
 foreach($taskKey in @('PATH','RUSTC','CARGO_HOME','CARGO_TARGET_DIR','CARGO_BUILD_JOBS','RUST_MIN_STACK','CARGO_PROFILE_DEV_DEBUG','CARGO_PROFILE_TEST_DEBUG','AOQI_STAGE3_MODE','AOLA_SUBTREE_SCRIPT_SLEEP','AOLA_TEST_SWF_FILES')) {
     $taskSaved[$taskKey]=[Environment]::GetEnvironmentVariable($taskKey,'Process')
 }
-if (!$OutputDirectory) { $OutputDirectory=Join-Path $taskRoot ('dist\rebuilt-'+$Component+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss')) }
-if ($Action -in @('build','swf-build','pet-switch-build','wx-build') -and (Test-Path -LiteralPath $OutputDirectory)) { throw "Choose a new output directory: $OutputDirectory" }
+if ($UpdateDist) {
+    $targetDir=(Resolve-Path -LiteralPath $UpdateDist).ProviderPath
+    if (!(Test-Path -LiteralPath $targetDir -PathType Container)) { throw "Expected a runtime directory: $targetDir" }
+    $existingExe=Get-ChildItem -LiteralPath $targetDir -Filter '*.exe' -File |
+        Where-Object { $_.Name -in @('aola-native-test.exe','ruffle_desktop.exe') } | Select-Object -First 1
+    if (!$existingExe) { throw "No existing player executable found in $targetDir" }
+} else {
+    if (!$OutputDirectory) { $OutputDirectory=Join-Path $taskRoot ('dist\rebuilt-'+$Component+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss')) }
+    if ($Action -in @('build','swf-build','pet-switch-build','wx-build') -and (Test-Path -LiteralPath $OutputDirectory)) { throw "Choose a new output directory: $OutputDirectory" }
+}
 if ($taskSwfAction) {
     $taskSwfTools=Join-Path $PSScriptRoot 'swf-patches'
     $taskSwfWork=Join-Path $taskRoot ('build\swf-patches\'+$Action+'-'+[Guid]::NewGuid().ToString('N'))
@@ -68,11 +81,14 @@ try {
     $env:RUSTC=Join-Path $taskRust 'rustc.exe'
     $env:CARGO_HOME=Join-Path $taskRoot 'build\cargo-home'
     $env:CARGO_TARGET_DIR=Join-Path $taskRoot "build\$Component-target"
-    $env:CARGO_BUILD_JOBS='1'; $env:RUST_MIN_STACK='8388608'
+    $resolvedJobs = if ($Jobs -gt 0) { $Jobs } elseif ($taskSaved['CARGO_BUILD_JOBS']) { [int]$taskSaved['CARGO_BUILD_JOBS'] } else { [Math]::Min([Environment]::ProcessorCount, 4) }
+    $env:CARGO_BUILD_JOBS="$resolvedJobs"; $env:RUST_MIN_STACK='8388608'
     $env:CARGO_PROFILE_DEV_DEBUG='0'; $env:CARGO_PROFILE_TEST_DEBUG='0'
     $env:AOQI_STAGE3_MODE='sleep'
     $taskCommon=@('--manifest-path', (Join-Path $taskEngine 'Cargo.toml'), '--config', (Join-Path $taskEngine '.cargo\vendor.toml'), '--config', "source.vendored-sources.directory='$taskVendor'", '--locked', '--offline')
-    $taskDesktop=@('--release','-p','ruffle_desktop','--no-default-features','--features','software_video,lzma')
+    $taskProfileDir = if ($Fast) { 'ci' } else { 'release' }
+    $taskProfileArgs = if ($Fast) { @('--profile','ci') } else { @('--release') }
+    $taskDesktop = @($taskProfileArgs) + @('-p','ruffle_desktop','--no-default-features','--features','software_video,lzma')
     Push-Location $taskComponent
     try {
         switch($Action) {
@@ -98,7 +114,7 @@ try {
             { $_ -in @('swf-build','pet-switch-build','wx-build') } {
                 & "$taskRust\cargo.exe" build @taskCommon @taskDesktop
                 if ($LASTEXITCODE -ne 0) { throw 'Optimization desktop build failed.' }
-                $taskBinary=Join-Path $env:CARGO_TARGET_DIR 'release\ruffle_desktop.exe'
+                $taskBinary=Join-Path $env:CARGO_TARGET_DIR "$taskProfileDir\ruffle_desktop.exe"
                 if ($Action -eq 'wx-build') {
                     $taskPackageArgs = @('--executable', $taskBinary, '--output', $OutputDirectory)
                     if ($ClosePhases) { $taskPackageArgs += '--close-phases' }
@@ -149,15 +165,21 @@ try {
         }
     } finally { Pop-Location }
     if($Action -eq 'build') {
-        New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
-        $taskTemplate='aola-subtree-scripts-test-20261109'
-        $taskExe='aola-native-test.exe'
-        Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release\ruffle_desktop.exe') -Destination (Join-Path $OutputDirectory $taskExe)
-        Get-ChildItem -LiteralPath (Join-Path $taskRoot "dist\$taskTemplate") -Filter '*.cmd' | Copy-Item -Destination $OutputDirectory
-        Copy-Item -LiteralPath (Join-Path $taskEngine 'LICENSE.md') -Destination (Join-Path $OutputDirectory 'RUFFLE-LICENSE.md')
-        $taskLicenses=Join-Path $taskRoot "dist\$taskTemplate\licenses"
-        if(Test-Path -LiteralPath $taskLicenses){Copy-Item -LiteralPath $taskLicenses -Destination $OutputDirectory -Recurse}
-        Write-Output $OutputDirectory
+        $taskBinary=Join-Path $env:CARGO_TARGET_DIR "$taskProfileDir\ruffle_desktop.exe"
+        if ($UpdateDist) {
+            Copy-Item -LiteralPath $taskBinary -Destination $existingExe.FullName -Force
+            Write-Output $existingExe.FullName
+        } else {
+            New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
+            $taskTemplate='aola-subtree-scripts-test-20261109'
+            $taskExe='aola-native-test.exe'
+            Copy-Item -LiteralPath $taskBinary -Destination (Join-Path $OutputDirectory $taskExe)
+            Get-ChildItem -LiteralPath (Join-Path $taskRoot "dist\$taskTemplate") -Filter '*.cmd' | Copy-Item -Destination $OutputDirectory
+            Copy-Item -LiteralPath (Join-Path $taskEngine 'LICENSE.md') -Destination (Join-Path $OutputDirectory 'RUFFLE-LICENSE.md')
+            $taskLicenses=Join-Path $taskRoot "dist\$taskTemplate\licenses"
+            if(Test-Path -LiteralPath $taskLicenses){Copy-Item -LiteralPath $taskLicenses -Destination $OutputDirectory -Recurse}
+            Write-Output $OutputDirectory
+        }
     }
 } finally {
     foreach($taskKey in $taskSaved.Keys){[Environment]::SetEnvironmentVariable($taskKey,$taskSaved[$taskKey],'Process')}
