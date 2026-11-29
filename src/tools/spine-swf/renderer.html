@@ -1,0 +1,195 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline Spine frame renderer</title>
+<canvas width="1" height="1" hidden></canvas>
+<script src="spine-webgl.js"></script>
+<script>
+"use strict";
+
+async function request(path, options) {
+    let response;
+    try {
+        response = await fetch(path, options);
+    } catch (error) {
+        throw new Error(path + ": " + error.message);
+    }
+    if (!response.ok) {
+        throw new Error(path + ": HTTP " + response.status + " " + await response.text());
+    }
+    return response;
+}
+
+async function loadImage(path) {
+    const image = new Image();
+    image.src = path;
+    await image.decode();
+    return image;
+}
+
+function frameGeometry(skeleton, scale) {
+    const origin = new spine.Vector2();
+    const size = new spine.Vector2();
+    skeleton.getBounds(origin, size);
+    if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y)) {
+        return {left: 0, top: 0, width: 1, height: 1};
+    }
+    // Spine uses +Y up. The SWF anchor uses the top-left corner and +Y down.
+    const padding = 4;
+    const left = Math.floor(origin.x * scale) - padding;
+    const top = Math.floor(-(origin.y + size.y) * scale) - padding;
+    const right = Math.ceil((origin.x + size.x) * scale) + padding;
+    const bottom = Math.ceil(-origin.y * scale) + padding;
+    return {left, top, width: right - left, height: bottom - top};
+}
+
+function capture(job, geometry, canvas, gl, limit, paint) {
+    const {left, top, width, height} = geometry;
+    const sw = width * job.ssaa;
+    const sh = height * job.ssaa;
+    if (sw * sh > job.maxPixels) {
+        throw new Error("Supersampled frame exceeds pixel budget: " + sw + "x" + sh);
+    }
+    const tileWidth = Math.min(sw, limit);
+    const tileHeight = Math.min(sh, limit);
+    if (canvas.width !== tileWidth || canvas.height !== tileHeight) {
+        canvas.width = tileWidth;
+        canvas.height = tileHeight;
+    }
+    if (gl.drawingBufferWidth !== tileWidth || gl.drawingBufferHeight !== tileHeight) {
+        throw new Error("WebGL could not allocate the requested framebuffer");
+    }
+
+    // Tile on the same supersampled pixel grid when a pose exceeds the GPU's
+    // renderbuffer size. Pixels are assembled in WebGL's bottom-up row order.
+    const pixels = new Uint8Array(sw * sh * 4);
+    const tiled = tileWidth !== sw || tileHeight !== sh;
+    const tile = tiled ? new Uint8Array(tileWidth * tileHeight * 4) : pixels;
+    const worldPixel = 1 / (job.ssaa * job.scale);
+    for (let y = 0; y < sh; y += tileHeight) {
+        const th = Math.min(tileHeight, sh - y);
+        for (let x = 0; x < sw; x += tileWidth) {
+            const tw = Math.min(tileWidth, sw - x);
+            gl.viewport(0, 0, tw, th);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            paint(left / job.scale + x * worldPixel, -(top + height) / job.scale + y * worldPixel,
+                tw * worldPixel, th * worldPixel);
+            gl.readPixels(0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, tile);
+            if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) {
+                throw new Error("WebGL frame capture failed");
+            }
+            if (tiled) {
+                const stride = tw * 4;
+                for (let row = 0; row < th; row++) {
+                    pixels.set(tile.subarray(row * stride, (row + 1) * stride), ((row + y) * sw + x) * 4);
+                }
+            }
+        }
+    }
+    return pixels;
+}
+
+async function bake() {
+    const job = await (await request("job")).json();
+    if (!window.spine || !spine.webgl) {
+        throw new Error("Spine 3.7 WebGL runtime did not load");
+    }
+    const canvas = document.querySelector("canvas");
+    const context = new spine.webgl.ManagedWebGLRenderingContext(canvas, {
+        alpha: true,
+        antialias: true,
+        premultipliedAlpha: true,
+        preserveDrawingBuffer: true,
+    });
+    const gl = context.gl;
+    if (!gl) throw new Error("WebGL context creation failed");
+    const limit = Math.min(4096, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+        ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
+    const images = await Promise.all(job.pages.map((page, index) => loadImage("page/" + index)));
+    const textures = new Map();
+    for (let index = 0; index < job.pages.length; index++) {
+        const page = job.pages[index];
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !page.premultiplied);
+        textures.set(page.name, new spine.webgl.GLTexture(context, images[index]));
+    }
+    const atlasText = await (await request("atlas")).text();
+    const atlas = new spine.TextureAtlas(atlasText, name => textures.get(name));
+    const parser = new spine.SkeletonJson(new spine.AtlasAttachmentLoader(atlas));
+    const data = parser.readSkeletonData(await (await request("skeleton")).json());
+    const skeleton = new spine.Skeleton(data);
+    const shader = spine.webgl.Shader.newTwoColoredTextured(context);
+    const batch = new spine.webgl.PolygonBatcher(context);
+    const renderer = new spine.webgl.SkeletonRenderer(context);
+    const projection = new spine.webgl.Matrix4();
+    renderer.premultipliedAlpha = true;
+    const paint = (x, y, width, height) => {
+        projection.ortho2d(x, y, width, height);
+        shader.bind();
+        shader.setUniformi(spine.webgl.Shader.SAMPLER, 0);
+        shader.setUniform4x4f(spine.webgl.Shader.MVP_MATRIX, projection.values);
+        batch.begin(shader);
+        renderer.draw(batch, skeleton);
+        batch.end();
+        shader.unbind();
+    };
+
+    for (const [action, name] of Object.entries(job.animations)) {
+        const animation = data.findAnimation(name);
+        if (!animation || !Number.isFinite(animation.duration)) {
+            throw new Error("Invalid animation: " + name);
+        }
+        const count = job.group === "backpack" ? 50 : Math.max(1, Math.round(animation.duration * job.fps));
+        if (count > 10000) throw new Error("Too many frames in animation: " + name);
+        const events = new Map();
+        for (const event of job.events[name]) {
+            const frame = Math.max(0, Math.round(event.time * job.fps) - 1);
+            if (frame >= count || events.has(frame)) {
+                throw new Error("Cannot represent event timing for " + name + " frame " + frame);
+            }
+            events.set(frame, event.name);
+        }
+        const end = job.frameLimit === null ? count : Math.min(count, job.frameLimit);
+        for (let frame = 0; frame < end; frame++) {
+            const time = job.group === "backpack" ? frame * animation.duration / count : frame / job.fps;
+            skeleton.setToSetupPose();
+            animation.apply(skeleton, -1, time, false, null, 1, spine.MixBlend.setup, spine.MixDirection.in);
+            skeleton.updateWorldTransform();
+            const geometry = frameGeometry(skeleton, job.scale);
+            const {left, top, width, height} = geometry;
+            // Read premultiplied pixels directly. Canvas PNG export can discard
+            // additive color outside the coverage alpha.
+            const pixels = capture(job, geometry, canvas, gl, limit, paint);
+            // Feed chunks from memory. Chromium may move large Blob bodies
+            // to disk, which is unavailable to some isolated browser profiles.
+            let cursor = 0;
+            const stream = new ReadableStream({
+                pull(controller) {
+                    if (cursor === pixels.length) {
+                        controller.close();
+                        return;
+                    }
+                    const end = Math.min(cursor + 256 * 1024, pixels.length);
+                    controller.enqueue(pixels.subarray(cursor, end));
+                    cursor = end;
+                },
+            });
+            const compressed = stream.pipeThrough(new CompressionStream("deflate"));
+            const body = await new Response(compressed).arrayBuffer();
+            await request("frame", {
+                method: "POST",
+                headers: {"X-Spine-Frame": JSON.stringify([action, frame, left, top, width, height, events.get(frame) ?? null])},
+                body,
+            });
+        }
+    }
+    atlas.dispose();
+    batch.dispose();
+    shader.dispose();
+    await request("done", {method: "POST"});
+}
+
+bake().catch(async error => {
+    console.error(error);
+    await fetch("error", {method: "POST", body: String(error.stack || error)});
+});
+</script>

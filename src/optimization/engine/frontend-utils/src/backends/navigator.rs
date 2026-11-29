@@ -103,6 +103,7 @@ pub struct ExternalNavigatorBackend<F: FutureSpawner<Error>, I: NavigatorInterfa
     interface: I,
 
     aoqi_cache: Option<AoqiCache>,
+    aola_custom_models: Option<aola_morph_intercept::CustomModels>,
     morph_catalog: Option<aola_morph_intercept::Catalog>,
     morph_client: Option<reqwest::Client>,
     aola_pet_patch: Option<aola_pet_patch::PetPatch>,
@@ -173,6 +174,7 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
             content,
             interface,
             aoqi_cache: None,
+            aola_custom_models: None,
             morph_catalog: None,
             morph_client: None,
             aola_pet_patch: None,
@@ -196,6 +198,7 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
     }
 
     pub fn with_aola_cache(mut self, root: PathBuf) -> io::Result<Self> {
+        self.aola_custom_models = aola_morph_intercept::CustomModels::for_aola(&root);
         self.aoqi_cache = Some(AoqiCache::for_aola(root)?);
         self.morph_catalog = Some(Default::default());
         let mut builder = reqwest::Client::builder().user_agent(USER_AGENT).cookie_store(false);
@@ -390,6 +393,7 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
             aola_morph_intercept::try_match(&request, &processed_url)
                 .map(|selection| (selection, catalog.clone()))
         });
+        let custom_models = self.aola_custom_models.as_ref().filter(|_| cache.is_some()).cloned();
         let catalog_request = self.morph_catalog.as_ref().filter(|_| {
             aola_morph_intercept::is_catalog_request(&request, &processed_url)
         }).map(|catalog| (catalog.clone(), processed_url.clone()));
@@ -448,6 +452,11 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 })
             }
             _ => Box::pin(async move {
+                if let Some(models) = custom_models
+                    && let Some(response) = models.replace(&processed_url, morph.as_ref().map(|(selection, _)| *selection)).await
+                {
+                    return Ok(response);
+                }
                 if let (Some((selection, catalog)), Some(cache)) = (morph, &cache)
                     && let Some(response) = selection.replace(&processed_url, cache, &catalog, morph_client.as_ref()).await {
                     return Ok(response);
@@ -1151,6 +1160,121 @@ mod tests {
         assert!(backend.fetch(Request::get(url.to_string())).await.is_err(), "requests carrying implicit cookies must bypass cache");
     }
 
+    fn write_custom_backpack(directory: &Path, pet: u32, frame_offset: u8) -> Vec<Vec<u8>> {
+        use aola_morph_transform::tests::fixture;
+        use ruffle_core::swf::{Compression, TagCode};
+
+        std::fs::create_dir_all(directory).unwrap();
+        (0..4).map(|part| {
+            let frame = format!("mmo.peticon.movie.type0.PetMovie{pet}_{}", frame_offset + part);
+            let config = format!("mmo.peticon.movie.type0.PetMovie{pet}Config");
+            let bytes = fixture(Compression::Zlib, TagCode::DoAbc2, &[&frame, &config]);
+            std::fs::write(directory.join(format!("petmovie{pet}_{part}.swf")), &bytes).unwrap();
+            bytes
+        }).collect()
+    }
+
+    fn cache_model_fixture(cache: &AoqiCache, url: &Url, bytes: &[u8]) {
+        let policy = AoqiCache::response_policy(url, url, 200, &header::HeaderMap::new()).unwrap();
+        assert!(cache.store(url, &policy, bytes).unwrap());
+    }
+
+    async fn fetched_model(backend: &ExternalNavigatorBackend<TestFutureSpawner, ()>, url: &Url) -> Vec<u8> {
+        let response = backend.fetch(Request::get(url.to_string())).await.ok().unwrap();
+        assert_eq!(response.url(), url.as_str());
+        assert_eq!(response.status(), 200);
+        response.body().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn custom_model_groups_use_versionless_names_and_fall_back_as_a_group() {
+        use aola_morph_transform::tests::fixture;
+        use ruffle_core::swf::{Compression, TagCode};
+
+        let temp = tempfile::tempdir().unwrap();
+        let models = temp.path().join("custom-models");
+        let backpack = write_custom_backpack(&models, 6044, 0);
+        let battle = fixture(Compression::Zlib, TagCode::DoAbc2,
+            &["mmo.petfight.bitmap.pet6044_1_1_0", "mmo.petfight.bitmap.Pet6044Config_1"]);
+        std::fs::write(models.join("pet6044_1_0.swf"), &battle).unwrap();
+        std::fs::write(models.join("pet6044_1_1.swf"), &battle).unwrap();
+        let new_backend = || {
+            let mut backend = new_test_backend(false).with_aola_cache(temp.path().join("cache")).unwrap();
+            backend.aola_custom_models = aola_morph_intercept::CustomModels::new(models.clone());
+            backend.client = None;
+            backend.morph_client = None;
+            backend
+        };
+        let backend = new_backend();
+        let cache = backend.aoqi_cache.as_ref().unwrap();
+        let url = |path| Url::parse(&format!("https://aola.100bt.com/play/{path}")).unwrap();
+        let backpack0 = url("peticon/movie/type0/petmovie6044/petmovie6044_0~1210.swf");
+        let backpack1 = url("peticon/movie/type0/petmovie6044/petmovie6044_1~20261126.swf");
+        let battle1 = url("fightassets/bitmap/pet6044/pet6044_1_0~1210.swf");
+        let battle2 = url("fightassets/bitmap/pet6044/pet6044_2_0~1210.swf");
+        let absent = url("peticon/movie/type0/petmovie6047/petmovie6047_0~1210.swf");
+        let official = fixture(Compression::None, TagCode::DoAbc2, &["official"]);
+        for source in [&backpack0, &battle1, &battle2, &absent] {
+            cache_model_fixture(cache, source, &official);
+        }
+        assert_eq!(fetched_model(&backend, &backpack0).await, backpack[0]);
+        assert_eq!(fetched_model(&backend, &backpack1).await, backpack[1]);
+        assert_eq!(cache.lookup(&backpack0).unwrap().unwrap().bytes, official);
+        assert!(cache.lookup(&backpack1).unwrap().is_none());
+        assert_eq!(cache.stats().unwrap()["morphAdaptedEntries"], 0);
+        for source in [&battle1, &battle2, &absent] {
+            assert_eq!(fetched_model(&backend, source).await, official);
+        }
+        std::fs::write(models.join("pet6044_1_2.swf"), &battle).unwrap();
+        assert_eq!(fetched_model(&backend, &battle1).await, official);
+        let restarted = new_backend();
+        assert_eq!(fetched_model(&restarted, &battle1).await, battle);
+        assert_eq!(fetched_model(&restarted, &battle2).await, official);
+
+        let sibling = models.join("petmovie6044_3.swf");
+        std::fs::remove_file(&sibling).unwrap();
+        assert_eq!(fetched_model(&new_backend(), &backpack0).await, official);
+        std::fs::write(&sibling, b"invalid movie").unwrap();
+        assert_eq!(fetched_model(&new_backend(), &backpack0).await, official);
+        std::fs::write(&sibling, b"CWS\x13\x17\0\0\0truncated-stream").unwrap();
+        assert_eq!(fetched_model(&new_backend(), &backpack0).await, official);
+        assert_eq!(fetched_model(&backend, &backpack0).await, official);
+    }
+
+    #[tokio::test]
+    async fn custom_model_generation_is_pinned_for_each_navigator() {
+        let temp = tempfile::tempdir().unwrap();
+        let models = temp.path().join("custom-models");
+        let generation_a = ".6044-backpack-00000000000000000000000000000001";
+        let generation_b = ".6044-backpack-00000000000000000000000000000002";
+        let parts_a = write_custom_backpack(&models.join(generation_a), 6044, 0);
+        let parts_b = write_custom_backpack(&models.join(generation_b), 6044, 10);
+        let descriptor = models.join(".6044-backpack.current");
+        let new_backend = || {
+            let mut backend = new_test_backend(false).with_aola_cache(temp.path().join("cache")).unwrap();
+            backend.aola_custom_models = aola_morph_intercept::CustomModels::new(models.clone());
+            backend.client = None;
+            backend.morph_client = None;
+            backend
+        };
+        std::fs::write(&descriptor, format!("{generation_a}\n")).unwrap();
+        let backend = new_backend();
+        let part_url = |part| Url::parse(&format!(
+            "https://aola.100bt.com/play/peticon/movie/type0/petmovie6044/petmovie6044_{part}~1210.swf"
+        )).unwrap();
+        assert_eq!(fetched_model(&backend, &part_url(0)).await, parts_a[0]);
+        std::fs::write(&descriptor, format!("{generation_b}\n")).unwrap();
+        assert_eq!(fetched_model(&backend, &part_url(1)).await, parts_a[1]);
+        assert_eq!(fetched_model(&new_backend(), &part_url(1)).await, parts_b[1]);
+
+        write_custom_backpack(&models, 6044, 20);
+        std::fs::write(&descriptor, "../invalid-generation\n").unwrap();
+        let url = part_url(0);
+        let backend = new_backend();
+        cache_model_fixture(backend.aoqi_cache.as_ref().unwrap(), &url, &parts_a[0]);
+        assert_eq!(fetched_model(&backend, &url).await, parts_a[0]);
+    }
+
     #[tokio::test]
     async fn morph_fetch_adapts_official_target_then_streams_disk_and_restores_source() {
         use aola_morph_transform::tests::fixture;
@@ -1261,6 +1385,21 @@ mod tests {
             assert_eq!(get(&backend, url).await.body().await.unwrap(), bytes);
         }
         std::fs::rename(&offline, &official).unwrap();
+
+        let custom = temp.path().join("custom-models");
+        write_custom_backpack(&custom, 12345, 12);
+        backend.aola_custom_models = aola_morph_intercept::CustomModels::new(custom.clone());
+        let captured_catalog = backend.morph_catalog.replace(Default::default());
+        let local = get(&backend, &source).await.body().await.unwrap();
+        let movie = swf::decompress_swf(local.as_slice()).unwrap();
+        let parsed = swf::parse_swf(&movie).unwrap();
+        assert!(parsed.tags.iter().any(|tag| matches!(tag, Tag::SymbolClass(links)
+            if links.iter().any(|link| link.class_name.as_bytes() == b"mmo.peticon.movie.type0.PetMovie431_12"))));
+        assert_eq!(cache.stats().unwrap()["morphAdaptedEntries"], 3);
+        assert_eq!(cache.lookup(&target).unwrap().unwrap().bytes, replacement);
+        backend.morph_catalog = captured_catalog;
+        std::fs::remove_file(custom.join("petmovie12345_3.swf")).unwrap();
+        assert_eq!(get(&backend, &source).await.body().await.unwrap(), adapted);
 
         publish_morph_rules(MorphRuleSnapshot { revision: 2, ..Default::default() });
         assert_eq!(get(&backend, &source).await.body().await.unwrap(), original);

@@ -189,6 +189,29 @@ WX 的规则文件为 `aola-data/wx/morph.json`，修订和旧版字段保持原
 | 6045 栖于星澜深处（昼） | `6045/flash/poster/petskinbackground1041~1210.swf` · [官方 SWF](https://aola.100bt.com/play/pet/petskin/background/petskinbackground1041~1210.swf) | `6045/h5/poster/img_petskinbackground_1041.png` · [官方 PNG](https://aola.100bt.com/h5/pet/petskin/background/bg/img_petskinbackground_1041.png) |
 | 6046 栖于星澜深处（夜） | `6046/flash/poster/petskinbackground1042~1210.swf` · [官方 SWF](https://aola.100bt.com/play/pet/petskin/background/petskinbackground1042~1210.swf) | `6046/h5/poster/img_petskinbackground_1042.png` · [官方 PNG](https://aola.100bt.com/h5/pet/petskin/background/bg/img_petskinbackground_1042.png) |
 
+### H5 Spine 转高清 SWF 与本地挂载
+
+转换工具使用 Spine 3.7 WebGL 离屏采样，按预乘 Alpha 做 Lanczos 缩图，再将帧裁剪到可见范围并保留 1 px 透明边。默认生成 32 位预乘 ARGB8888 的 `DefineBitsLossless2`。`--ssaa 4` 在画布超过单个 WebGL 绘制缓冲区限制时分块渲染，仍按同一像素网格下采样。背包可以用 `--backpack-jpeg3-444` 换取更小的 SWF，战斗沿用无损格式。[离屏渲染器](../src/tools/spine-swf/render_spine.py) · [SWF 打包器](../src/tools/spine-swf/pack_swf.py)
+
+准备 Python、Pillow、NumPy、Edge 或 Chrome，以及本地 Spine 3.7 WebGL bundle。通过 `--runtime` 或 `SPINE_WEBGL_37` 指定 `spine-webgl.js`，转换全程在本机运行。本机验证使用 `build/spine-swf/runtime/spine-webgl-3.7.js`，运行时按 Esoteric Software 的许可单独提供。[官方 Spine 3.7 运行时及用法](https://github.com/EsotericSoftware/spine-runtimes/tree/3.7/spine-ts) · [运行时许可](https://github.com/EsotericSoftware/spine-runtimes/blob/3.7/LICENSE)
+
+```powershell
+python .\src\tools\spine-swf\convert_spine_to_swf.py --pet-id 6044 `
+    --backpack-spine .\6044\h5\backpack --battle-spine .\6044\h5\battle `
+    --runtime 'D:\path\to\spine-webgl.js' --ssaa 2 `
+    --output .\dist\aola-wx-spine-hd-20261129\aola-data\custom-models
+```
+
+背包输入使用 `petmovie<ID>.json`、同名 atlas 与 atlas 引用的所有 PNG。战斗输入使用 `pet<ID>.json` 和对应纹理。背包、正面、背面分别预检和发布。参数留空、缺少纹理或缺少对应朝向动作时跳过相应组。6044 的样本共 400 帧，背包 50 帧，两个战斗朝向各 175 帧。10 个无损 SWF 合计约 387 MiB。原生消费者通过 `new Config().MovieConfig` 读取首片配置，战斗事件按 H5 帧时刻映射。
+
+预设以 Flash 首帧和 H5 首帧的可见包围盒配准。6044 三组最大边缘偏差 0.5 px，最大宽高偏差 1 px。其他素材可以通过 `--scale`、`--offset-x`、`--offset-y` 或 `--presets` 提供自己的标定参数。离线对照图左侧为官方原帧，右侧为转换首帧。[标定脚本](../src/tools/spine-swf/calibrate_6044.py) · [测量结果](../build/spine-swf/calibration-6044/report.json)
+
+播放器默认扫描同一数据目录下的 `custom-models`，`AOLA_CUSTOM_MODEL_DIR` 可覆盖位置。转换器把完整分片写入一份独立目录，用 `.current` 文件原子发布整组。播放器首次请求时固定本次使用的版本，重新启动后读到最新发布。已有 SWF 也可按 `petmovie<ID>_<part>.swf` 或 `pet<ID>_<face>_<part>.swf` 平铺，条件是对应组没有 `.current`。更新期间保留前一版分片，直到使用它的播放器退出。
+
+背包四片和战斗每面三片各自校验。命中本地时直接交付给原生加载器，官方缓存仍保存官方响应。幻化先查目标的本地完整组，再沿用官方目标回退。找不到本地组、组内缺片或校验失败时走原有的官方加载，诊断中记录 `custom-model-hit` 或 `custom-model-fallback`。[加载入口](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_morph_intercept.rs)
+
+Windows `ci` 编译通过，Python 7 项测试包含真实 6044 产物对照。前端 Rust 套件 191 项通过，8 项沿用套件忽略标记。播放器探针用断网代理成功加载全部 10 个本地分片，并实例化位图与首片配置。启用 `5336 → 6044` 幻化后，10 个分片仍全部命中本地且能按 5336 的导出类名实例化。两次本地加载的官方与改写缓存均无新增文件。另一个隔离目录缺少战斗正面的中间片，重启后成功加载官方正面三片，诊断记录一次组回退。实服账号中的背包切换、技能表现及长战斗内存仍待复测。[构建日志](../build/spine-swf/desktop-build.log) · [前端测试](../build/spine-swf/frontend-tests.log) · [独立测试包](../dist/aola-wx-spine-hd-20261129/run-game.cmd)
+
 ### 背包高清比例补偿
 
 两版 `newpetpackage` 在 `PetBigIconDetail.afterOtherOperate` 给原生 `PetIconHandler.setIcon` 增加完成回调。游戏完成模型缩放和位置对齐后，回调通过 `aolaWxBackpackTarget(sourceId)` 读取启用的背包规则。它用原生 `PetIconConfig.getPetMovieHDScale` 计算目标比例除以源比例，并把结果乘到模型包装对象的两个轴上。外层详情容器和模型的平移保持游戏原值，同一挂载只执行一次。未配置映射时，查询返回 `0`。[宿主查询](../src/optimization/engine/desktop/src/aola_host.rs) · [背包补丁](../src/tools/swf-patches/WxBackpackPatch.java)

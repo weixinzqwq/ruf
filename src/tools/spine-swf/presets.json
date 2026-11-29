@@ -1,0 +1,17 @@
+{
+  "backpack": {
+    "scale": 1.63012809,
+    "offset_x": -521.5,
+    "offset_y": -644.0
+  },
+  "battle-1": {
+    "scale": 0.59804726,
+    "offset_x": -179.0,
+    "offset_y": -299.6
+  },
+  "battle-2": {
+    "scale": 0.59803485,
+    "offset_x": -620.1,
+    "offset_y": -439.5
+  }
+}

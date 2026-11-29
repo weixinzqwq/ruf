@@ -8,10 +8,12 @@ use quick_xml::{Reader, events::Event};
 use ruffle_core::backend::navigator::{NavigationMethod, Request, SuccessResponse};
 use ruffle_core::wx_observer;
 use ruffle_core::swf::{self, Tag};
-use std::collections::HashMap;
-use std::io;
+use std::collections::{HashMap, hash_map::Entry};
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use url::Url;
 
 const OFFICIAL_HOST: &str = "aola.100bt.com";
@@ -141,6 +143,243 @@ fn asset_name(id: u32, kind: MorphKind) -> String {
         MorphKind::HeadIcon { legacy: true } => format!("{LEGACY_HEAD_ICON}{id}"),
         MorphKind::Poster => format!("{POSTER}petskinbackground{id}"),
     }
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum ModelGroup {
+    Backpack,
+    Battle(u8),
+}
+
+impl ModelGroup {
+    fn from_kind(kind: MorphKind) -> Option<(Self, u8)> {
+        match kind {
+            MorphKind::Backpack { index } => Some((Self::Backpack, index)),
+            MorphKind::Battle { face, part } => Some((Self::Battle(face), part)),
+            _ => None,
+        }
+    }
+
+    fn kind(self, part: u8) -> MorphKind {
+        match self {
+            Self::Backpack => MorphKind::Backpack { index: part },
+            Self::Battle(face) => MorphKind::Battle { face, part },
+        }
+    }
+
+    fn name(self, pet_id: u32) -> String {
+        match self {
+            Self::Backpack => format!(".{pet_id}-backpack"),
+            Self::Battle(face) => format!(".{pet_id}-battle-{face}"),
+        }
+    }
+
+    fn filenames(self, pet_id: u32) -> impl Iterator<Item = String> {
+        let (stem, count) = match self {
+            Self::Backpack => (format!("petmovie{pet_id}"), 4),
+            Self::Battle(face) => (format!("pet{pet_id}_{face}"), 3),
+        };
+        (0..count).map(move |part| format!("{stem}_{part}.swf"))
+    }
+}
+
+type ModelGroups = HashMap<(u32, u32, ModelGroup), Option<Vec<ModelPart>>>;
+
+#[derive(Clone)]
+pub(super) struct CustomModels {
+    root: PathBuf,
+    groups: Arc<tokio::sync::Mutex<ModelGroups>>,
+}
+
+impl CustomModels {
+    pub(super) fn for_aola(cache_root: &Path) -> Option<Self> {
+        let root = std::env::var_os("AOLA_CUSTOM_MODEL_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| cache_root.parent().map(|root| root.join("custom-models")))?;
+        Self::new(root)
+    }
+
+    pub(super) fn new(root: PathBuf) -> Option<Self> {
+        root.is_dir().then(|| Self { root, groups: Default::default() })
+    }
+
+    pub(super) async fn replace(
+        self, url: &Url, morph: Option<Selection>,
+    ) -> Option<Box<dyn SuccessResponse>> {
+        let (source, kind) = parse_versioned_asset(url)?;
+        let selection = morph.unwrap_or(Selection { source, target: source, kind });
+        let (group, part) = ModelGroup::from_kind(kind)?;
+        let result: Result<Option<Vec<u8>>, FetchError> = spawn_tokio(async move {
+            let mut groups = self.groups.lock_owned().await;
+            tokio::task::spawn_blocking(move || {
+                let entry = groups.entry((selection.source, selection.target, group));
+                match entry {
+                    Entry::Vacant(entry) => match check_model_group(&self.root, selection, group, part) {
+                        Ok(Some((files, bytes))) => {
+                            entry.insert(Some(files));
+                            Ok(Some(bytes))
+                        }
+                        result => {
+                            // Pin the official decision too, even if the group is published while loading.
+                            entry.insert(None);
+                            result.map(|_| None)
+                        }
+                    },
+                    Entry::Occupied(mut entry) => {
+                        let Some(files) = entry.get() else { return Ok(None); };
+                        let result = read_checked_model(files, selection, part);
+                        if result.is_err() {
+                            entry.insert(None);
+                        }
+                        result.map(Some)
+                    }
+                }
+            }).await?
+        }).await;
+        match result {
+            Ok(Some(bytes)) => {
+                custom_model_diagnostic(selection, "custom-model-hit", bytes.len() as u64, "");
+                Some(Box::new(Response {
+                    url: url.to_string(), response_body: ResponseBody::File(Ok(bytes)),
+                    text_encoding: None, status: 200, redirected: false,
+                }))
+            }
+            Ok(None) => None,
+            Err(error) => {
+                custom_model_diagnostic(selection, "custom-model-fallback", 0, &error.to_string());
+                None
+            }
+        }
+    }
+}
+
+fn custom_model_diagnostic(selection: Selection, phase: &str, bytes: u64, reason: &str) {
+    tracing::info!(target: "aola_morph_http", source = selection.source, target = selection.target,
+        kind = ?selection.kind, result = phase, reason, bytes);
+}
+
+// A descriptor is the atomic publication point. A malformed descriptor must not
+// fall back to the flat directory, which may contain a different generation.
+fn resolve_custom_model_path(root: &Path, pet_id: u32, group: ModelGroup) -> io::Result<PathBuf> {
+    let name = group.name(pet_id);
+    let descriptor = root.join(format!("{name}.current"));
+    let Some(metadata) = local_metadata(&descriptor)? else { return Ok(root.to_owned()); };
+    if !metadata.is_file() || metadata.len() > 128 {
+        return Err(io::Error::other("Invalid custom model descriptor"));
+    }
+    let mut directory = String::new();
+    File::open(descriptor)?.take(129).read_to_string(&mut directory)?;
+    let directory = directory.strip_suffix("\r\n").or_else(|| directory.strip_suffix('\n')).unwrap_or(&directory);
+    if !directory.strip_prefix(&name).and_then(|tail| tail.strip_prefix('-')).is_some_and(|generation| {
+        generation.len() == 32 && generation.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    }) {
+        return Err(io::Error::other("Invalid custom model generation"));
+    }
+    let directory = root.join(directory);
+    if !local_metadata(&directory)?.is_some_and(|metadata| metadata.is_dir()) {
+        return Err(io::Error::other("Missing custom model generation"));
+    }
+    Ok(directory)
+}
+
+fn local_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(io::Error::other("Custom model entry is a reparse point"));
+        }
+    }
+    if metadata.file_type().is_symlink() {
+        return Err(io::Error::other("Custom model entry is a symlink"));
+    }
+    Ok(Some(metadata))
+}
+
+struct ModelPart {
+    path: PathBuf,
+    length: u64,
+    modified: SystemTime,
+}
+
+impl ModelPart {
+    fn matches(&self, metadata: &Metadata) -> bool {
+        metadata.is_file() && metadata.len() == self.length && metadata.modified().ok() == Some(self.modified)
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if !local_metadata(&self.path)?.is_some_and(|metadata| self.matches(&metadata)) {
+            return Err(io::Error::other("Custom model group changed during playback"));
+        }
+        Ok(())
+    }
+
+    fn read(&self) -> io::Result<Vec<u8>> {
+        let file = File::open(&self.path)?;
+        if !self.matches(&file.metadata()?) {
+            return Err(io::Error::other("Custom model file changed during playback"));
+        }
+        let mut bytes = Vec::with_capacity(self.length as usize);
+        file.take(self.length + 1).read_to_end(&mut bytes)?;
+        self.check()?;
+        if bytes.len() as u64 != self.length || !matches!(&bytes[..3], b"FWS" | b"CWS" | b"ZWS") {
+            return Err(io::Error::other("Invalid custom model SWF header or length"));
+        }
+        Ok(bytes)
+    }
+}
+
+fn check_model_group(
+    root: &Path, selection: Selection, group: ModelGroup, requested: u8,
+) -> Result<Option<(Vec<ModelPart>, Vec<u8>)>, FetchError> {
+    let directory = resolve_custom_model_path(root, selection.target, group)?;
+    let mut missing = false;
+    let mut files = Vec::new();
+    for name in group.filenames(selection.target) {
+        let path = directory.join(name);
+        let Some(metadata) = local_metadata(&path)? else {
+            missing = true;
+            continue;
+        };
+        let length = metadata.len();
+        if !metadata.is_file() || !(9..=MAX_TARGET_BYTES as u64).contains(&length) {
+            return Err(io::Error::other("Invalid custom model file size or type").into());
+        }
+        files.push(ModelPart { path, length, modified: metadata.modified()? });
+    }
+    if files.is_empty() && directory == root { return Ok(None); }
+    if missing { return Err(io::Error::other("Incomplete custom model group").into()); }
+
+    // Validate every sibling before selecting a local group. The complete SWF
+    // container and export classes are checked with the same parser as morphing.
+    let mut selected = Vec::new();
+    for (part, file) in files.iter().enumerate() {
+        let part = part as u8;
+        let bytes = file.read()?;
+        let direct = part == requested && selection.source == selection.target;
+        if direct {
+            selected = bytes.clone();
+        }
+        let adapted = aola_morph_transform::transform_movie(bytes, selection.source, selection.target, group.kind(part))?;
+        if part == requested && !direct {
+            selected = adapted;
+        }
+    }
+    for file in &files { file.check()?; }
+    Ok(Some((files, selected)))
+}
+
+fn read_checked_model(files: &[ModelPart], selection: Selection, part: u8) -> Result<Vec<u8>, FetchError> {
+    for file in files { file.check()?; }
+    let bytes = files[usize::from(part)].read()?;
+    if selection.source == selection.target { return Ok(bytes); }
+    aola_morph_transform::transform_movie(bytes, selection.source, selection.target, selection.kind)
 }
 
 impl Selection {

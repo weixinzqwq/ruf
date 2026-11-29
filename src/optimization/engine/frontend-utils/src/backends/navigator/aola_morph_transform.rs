@@ -166,6 +166,9 @@ impl ClassNames {
                 matches.asset |= !self.head_icon
                     || matches!(suffix, b"" | b"_F" | b"_Half" | b"_S");
             }
+            if old == new {
+                return None;
+            }
             let mut out = Vec::with_capacity(start + new.len() + suffix.len());
             out.extend_from_slice(&name[..start]);
             out.extend_from_slice(new.as_bytes());
@@ -295,7 +298,7 @@ fn collect_edits(movie: &[u8], names: &ClassNames) -> Result<Vec<(Range<usize>, 
     Ok(edits)
 }
 
-fn transform_movie(
+pub(super) fn transform_movie(
     target_bytes: Vec<u8>,
     source_id: u32,
     target_id: u32,
