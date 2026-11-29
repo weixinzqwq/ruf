@@ -318,3 +318,9 @@ PID 95768 入场前最近一次性能采样，第一场有 1,110 个无父槽位
 历史B日志在`doc/evidence/runtime/aola-subtree-scripts-test-20261109/aola-data-subtree-B/diagnostics`，原登录资料未迁移。当前不叠加构建遍历或卡片统计优化，不直接跳过同帧goto。上一轮[定位版](../dist/aola-goto-profile-test-20261107/run-goto-profile.cmd)保留用于回退定位。
 
 11 月 21 日另一轮实机采集显示，最后一次切换中，仅嵌套 goto 对无父对象的构造、脚本遍历就用了 1.451 秒。新的独立对照将上述子树脚本开关固定为关，只测嵌套 goto 中无父 MovieClip 子树的叶节点优化。首轮合成实验 12 对中有 11 对候选较快。[实机热点、候选与对照入口](背包详情与SWF去重.md#新引擎候选与同包验证)
+
+## AVM2 时间轴遮罩拾取
+
+鼠标拾取现在按 `render_list` 正序应用与渲染相同的时间轴遮罩栈。深度为 0 的动态子节点也按其在渲染列表中的位置参与遮罩判断。被任一激活遮罩裁掉的子节点在递归前跳过，无时间轴遮罩时不分配记录向量。[拾取实现](../src/optimization/engine/core/src/display_object/movie_clip.rs)
+
+本地 SWF 的七个点击位置覆盖动态子节点、嵌套遮罩及弹栈后的命中。旧版 Windows 播放器复现四次误命中，修复版的七个目标均符合预期。通过该回归后移除了 `player.rs` 中临时的点击诊断，重新编译后复跑七个位置均通过。[旧版结果](../build/mouse-pick-mask/native-ackg8cpb/stdout.log) · [最终桌面结果](../build/mouse-pick-mask/native-8vp1cgk2/stdout.log)

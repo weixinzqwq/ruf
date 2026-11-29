@@ -3330,40 +3330,68 @@ impl<'gc> TInteractiveObject<'gc> for MovieClip<'gc> {
 
             let mut found_propagate = None;
 
-            let mut clip_layers = self
+            // Match the forward mask stack used by container.rs::render_children,
+            // including nested masks and dynamic children with depth == 0.
+            let has_clip_layer = self
                 .iter_render_list()
-                .flat_map(|child| {
-                    if child.clip_depth() > 0 {
-                        // Note - we intentionally use 'child.depth()' here insteado
-                        // of the position in the render list - this matches Flash's
-                        // behavior. The 'depth' value comes from the PlaceObject tag
-                        Some((child, (child.depth() + 1)..=(child.clip_depth())))
-                    } else {
-                        None
+                .any(|child| child.clip_depth() > 0 && child.allow_as_mask());
+
+            let clipped_out: Option<Vec<bool>> = if has_clip_layer {
+                let mut active_clips: Vec<(Depth, bool)> = Vec::new();
+                let mut out = Vec::with_capacity(self.num_children());
+                for child in self.iter_render_list() {
+                    let depth = child.depth();
+                    while let Some(&(top_clip_depth, _)) = active_clips.last() {
+                        if depth > top_clip_depth {
+                            active_clips.pop();
+                        } else {
+                            break;
+                        }
                     }
-                })
-                .rev()
-                .peekable();
+
+                    if child.clip_depth() > 0 && child.allow_as_mask() {
+                        let mask_hit = child.hit_test_shape(context, point, HitTestOptions::empty());
+                        active_clips.push((child.clip_depth(), mask_hit));
+                        out.push(true);
+                    } else {
+                        let missed_any_mask = active_clips.iter().any(|&(_, mask_hit)| !mask_hit);
+                        out.push(missed_any_mask);
+                    }
+                }
+                Some(out)
+            } else {
+                None
+            };
 
             // Interactive children run first, followed by non-interactive children.
             // Depth is considered within each group.
 
             let interactive = self
                 .iter_render_list()
+                .enumerate()
                 .rev()
-                .filter(|child| child.as_interactive().is_some());
+                .filter(|(_, child)| child.as_interactive().is_some());
             let non_interactive = self
                 .iter_render_list()
+                .enumerate()
                 .rev()
-                .filter(|child| child.as_interactive().is_none());
+                .filter(|(_, child)| child.as_interactive().is_none());
 
-            for child in interactive.into_iter().chain(non_interactive) {
+            for (idx, child) in interactive.chain(non_interactive) {
                 // Mask children are not clickable
                 if child.clip_depth() > 0 || child.maskee().is_some() {
                     continue;
                 }
 
-                let mut res = if let Some(child) = child.as_interactive() {
+                // Skip children masked out by any active timeline clip layer.
+                if clipped_out
+                    .as_ref()
+                    .is_some_and(|v| v.get(idx).copied().unwrap_or(false))
+                {
+                    continue;
+                }
+
+                let res = if let Some(child) = child.as_interactive() {
                     if child.as_displayobject().movie().is_action_script_3() {
                         child.mouse_pick_avm2(context, point, require_button_mode)
                     } else {
@@ -3378,7 +3406,7 @@ impl<'gc> TInteractiveObject<'gc> for MovieClip<'gc> {
                 } else if child.hit_test_shape(context, point, options)
                     && child
                         .masker()
-                        .map(|mask| mask.hit_test_shape(context, point, options))
+                        .map(|mask| mask.hit_test_shape(context, point, HitTestOptions::empty()))
                         .unwrap_or(true)
                 {
                     if self.mouse_enabled() {
@@ -3389,26 +3417,6 @@ impl<'gc> TInteractiveObject<'gc> for MovieClip<'gc> {
                 } else {
                     Avm2MousePick::Miss
                 };
-
-                while let Some((clip, clip_range)) = clip_layers.peek() {
-                    // This clip layer no longer applies to the remaining children (which all have lower depth values).
-                    // This is a rare case where we actually use 'child.depth()' in AVM2 - child.depth()
-                    // gets set from a PlaceObject tag, and may be *greater* than position in the render list.
-                    if *clip_range.start() > child.depth() {
-                        clip_layers.next();
-                        continue;
-                    }
-
-                    if clip_range.contains(&child.depth()) {
-                        // If the clip layer applies to the current child, check if the child is masked by the clip.
-                        // If the position isn't within the mask region, then treat this as a miss unconditionally.
-                        // We'll continue the outer loop over the children, as another child may be hit.
-                        if !clip.hit_test_shape(context, point, options) {
-                            res = Avm2MousePick::Miss;
-                        }
-                    }
-                    break;
-                }
 
                 match res {
                     Avm2MousePick::Hit(_) => {
