@@ -170,6 +170,8 @@ WX 的规则文件为 `aola-data/wx/morph.json`，修订和旧版字段保持原
 
 登录 Cookie 与形态静态资源分开处理。`navigator.rs` 按公开路径捕获版本目录和选择形态资源。版本化模型和 `versiondata` 的缓存未命中时，使用沿用播放器代理配置的匿名客户端。目标 SWF 冷下载复用这个客户端，HTTP 请求不携带登录 Cookie。显式认证请求继续走原有会话路径。
 
+6044 官方样本保存在本地 `6044/`。Flash 背包四片，战斗正、背面各三片，均使用 `~1210.swf`。H5 背包和战斗各配一份 Spine 3.7.89 JSON、一个 atlas 和一张 4096 × 4096 PNG。战斗 JSON 内有 `1_*` 和 `2_*` 两个朝向的动作。[文件清单与来源](../6044/资源清单.md)
+
 ### 背包展示皮肤映射
 
 `aolaWxVisualSkinId` 优先返回规则的海报目标。海报留空时，背包用原生 `PetSkinDataService.getPetSkinInfoBySkinId` 查背包目标，宿主复核已确认的 ID 是否仍为当前背包目标。表中没有对应目标、规则未命中或已关闭时使用游戏原皮肤 ID。映射用于展示，原亚比的个体 ID、穿戴状态和原生操作参数沿用真实数据。[宿主查询](../src/optimization/engine/desktop/src/aola_host.rs) · [背包展示补丁](../src/tools/swf-patches/WxBackpackVisualPatch.java)
