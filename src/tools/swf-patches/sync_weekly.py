@@ -370,7 +370,8 @@ def qualify(resource, candidate, runner, work):
 
 def find_runner(path, work):
     if path is None:
-        builds = (BUILD / "optimization-target/release/deps").glob("tests-*.exe")
+        builds = (candidate for profile in ("ci", "release")
+                  for candidate in (BUILD / "optimization-target" / profile / "deps").glob("tests-*.exe"))
         candidates = sorted(builds, key=lambda file: file.stat().st_mtime, reverse=True)
     else:
         candidates = [path.resolve(strict=True)]
@@ -388,7 +389,8 @@ def find_runner(path, work):
             log.write(str(candidate).encode("utf-8") + b"\n" + result.stdout)
             if result.returncode == 0 and b"weekly_sync_runner_probe: test" in result.stdout:
                 return candidate
-    raise ValueError(f"Offline AVM2 runner not found. Pass --runner with the Ruffle tests executable; see {probe / 'runner.log'}")
+    raise ValueError("Offline AVM2 runner not found in the ci or release profile. "
+                     f"Pass --runner with the Ruffle tests executable; see {probe / 'runner.log'}")
 
 
 def same_candidate(patches, entry):
