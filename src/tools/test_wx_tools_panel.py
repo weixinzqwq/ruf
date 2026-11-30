@@ -321,6 +321,7 @@ def battle(page, fixture):
     enemy = page.locator("#enemy-pets")
     fixture.battle = opponent(-101, "离线敌宠甲", 234)
     page.locator("[data-tab=battle]").click()
+    expect(page.locator("#battle")).not_to_contain_text("战斗记录")
     page.locator("#battle-attributes").click()
     for text in ("离线敌宠甲", "HP 234 / 701", "生命 210", "攻击 211", "防御 212",
                  "特攻 213", "特防 214", "速度 215", "离线招式 · PP 13 · CD 2"):
@@ -332,8 +333,12 @@ def battle(page, fixture):
         group = enemy.locator(".row").filter(has=page.get_by_text(category, exact=True))
         expect(group.get_by_text("空", exact=True)).to_have_count(1)
     expect(enemy).not_to_contain_text("#0")
-    for text in ("装备", "魂卡", "魂器", "晶钥", "鹿鸣仙风王者战剑LV3 #10227", "空", "无法解析", "尚未收到"):
+    expect(enemy).not_to_contain_text("#10227")
+    for text in ("装备", "魂卡", "魂器", "晶钥", "空", "无法解析", "尚未收到"):
         expect(enemy).to_contain_text(text)
+    icon = enemy.locator('img[src$="/equipment/10227.png"]')
+    expect(icon).to_have_attribute("title", "鹿鸣仙风王者战剑LV3\n夹具装备详情")
+    expect(icon).to_have_attribute("alt", "鹿鸣仙风王者战剑LV3")
     page.wait_for_function("""() => document.querySelector('#enemy-pets img[src$="/equipment/10227.png"]')?.naturalWidth > 0""")
     expect(enemy).not_to_contain_text("离线招式")
 

@@ -25,6 +25,8 @@
 
 「消息 → 抓包」默认停止，开启后只在表格显示发送方向，可将选中行追加到「发包」文本。保留日志是独立开关，从启用后同时记录发送和接收方向。表格清空不会影响日志或战况。抓包内容仍遵循协议解码和脱敏规则。发包页沿用本地文本演练及既有的自身背包读取入口。[网络观察](../src/optimization/engine/desktop/src/wx_features/network.rs)
 
+「战况」页仅显示敌方阵容卡片。配置页的已知装备、魂卡、魂器和晶钥以图标呈现，悬停显示名称与详情。空槽、尚未收到和无法解析仍分别提示。阵容由 `battle.snapshot` 更新，切换游戏会话时会清空旧阵容。[离线面板测试](../src/tools/test_wx_tools_panel.py)
+
 两版官方 Play 影片均核对到相同的 `loadResAndShow` 原生绑定。Edge 离线回归覆盖路径复制和填入、规则搜索及导入、发送记录插入、旧会话隔离、战况、表现与阵容。Core 204 项、桌面 130 项、前端 181 项测试通过。网络回归实读测试 JSONL，验证双向记录在停止拦截和清空表格后仍可写入。正式服的面板触发与显示待实机核对。[原生绑定记录](../build/mypro-panel-capture/binding.log) · [离线界面日志](../build/mypro-panel-reorg-browser-final.log) · [桌面测试日志](../build/mypro-panel-reorg-desktop.log)
 
 ## T4 工坊、阵容和外观

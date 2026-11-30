@@ -153,10 +153,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
   </article>
 </section>
 <section id="battle" hidden>
-  <article class="card"><h2>战斗记录</h2><span id="battle-state" class="state">等待读取</span>
-    <dl><div><dt>战斗编号</dt><dd id="battle-id">—</dd></div><div><dt>换宠次数</dt><dd id="switches">—</dd></div><div><dt>最近更新</dt><dd id="battle-time">—</dd></div><div><dt>数据来源</dt><dd id="battle-source">—</dd></div></dl>
-  </article>
-  <article class="card spaced">
+  <article class="card">
     <div class="row between"><h2>敌方阵容</h2><div class="row">
       <button class="btn small" id="battle-attributes" aria-pressed="true">属性</button>
       <button class="btn small" id="battle-config" aria-pressed="false">配置</button></div></div>
@@ -284,7 +281,7 @@ let packetPage=null, packetAfter, packetHistory=[], packetQuery=0, packetWriting
 const packetSelected=new Set();
 const commandLabels = {
   "session.pause":"暂停播放","session.resume":"继续播放","panel_capture.list":"面板采集",
-  "packets.page":"消息抓包","battle.snapshot":"战斗记录","settings.patch":"游戏表现",
+  "packets.page":"消息抓包","battle.snapshot":"敌方阵容","settings.patch":"游戏表现",
   "workshop.validate":"发包演练","morph.rules.read":"形态规则","lineups.read":"阵容","assets.list":"本地资源"
 };
 const cap = cmd => snapshot?.capabilities?.[cmd]?.available === true;
@@ -394,7 +391,7 @@ async function updateSession() {
   if(version!==sessionVersion) return false;
   if (snapshot && snapshot.sessionId !== s.sessionId) {
     resetCapture(); resetPackets(); resetBattle(); resetWorkshop(); resetGameTools();
-    $("battle-state").textContent="等待读取"; ++epoch; ++morphRequest; ++settingsQuery;
+    ++epoch; ++morphRequest; ++settingsQuery;
   }
   snapshot=s; showOverview(); showFrameRate(); return true;
 }
@@ -1116,8 +1113,6 @@ const loadoutNames={"equipment":"装备","soul-card":"魂卡","soul-artifact":"�
 const groupStates={empty:"空",notProvided:"尚未收到",invalid:"无法解析"};
 function resetBattle() {
   enemyDetails=null; enemyRevision=""; renderEnemy();
-  for(const id of ["battle-id","switches","battle-time","battle-source"]) $(id).textContent="—";
-  statusState("battle-state","等待战斗",false);
 }
 function battleText(tag,text,style) {
   const node=document.createElement(tag); node.textContent=text;
@@ -1150,11 +1145,14 @@ function petConfiguration(card,pet) {
     if(group?.state!=="known" || !group.items?.length) { line.append(battleText("span",groupStates[group?.state] || "尚未收到","hint")); continue; }
     for(const entry of group.items) {
       if(entry.id===0) { line.append(battleText("span","空","hint")); continue; }
-      const icon=battleImage(category,entry.id); if(icon) line.append(icon);
+      const icon=battleImage(category,entry.id);
+      if(!icon) continue;
       const name=itemNames?.[category+":"+entry.id];
-      const text=battleText("span",(name ? name+" " : "")+"#"+entry.id);
-      if(entry.details) text.title=typeof entry.details==="string" ? entry.details : JSON.stringify(entry.details);
-      line.append(text);
+      const detail=entry.details ? (typeof entry.details==="string" ? entry.details : JSON.stringify(entry.details)) : "";
+      const tip=[name, detail].filter(Boolean).join("\n");
+      if(tip) icon.title=tip;
+      if(name) icon.alt=name;
+      line.append(icon);
     }
   }
 }
@@ -1188,17 +1186,12 @@ function setBattleView(view) {
 $("battle-attributes").onclick=()=>setBattleView("attributes");
 $("battle-config").onclick=()=>setBattleView("config");
 async function readBattle() {
-  if (!cap("battle.snapshot")) { statusState("battle-state","战况数据未就绪",false); return; }
+  if (!cap("battle.snapshot")) { $("enemy-pets").textContent="战况数据未就绪"; return; }
   const view=epoch, version=sessionVersion;
   const battle=await command("battle.snapshot");
   if(view!==epoch || version!==sessionVersion || activeTab!=="battle") return;
   const details=battle.details ?? null, revision=JSON.stringify(details);
   if(revision!==enemyRevision) { enemyDetails=details; enemyRevision=revision; renderEnemy(); }
-  const states={unknown:"等待战斗记录",active:"战斗进行中",ended:"战斗已结束"};
-  const phase=details?.state==="active" || details?.state==="ended" ? details.state : battle.state;
-  statusState("battle-state",states[phase] || "状态未知",phase==="active");
-  $("battle-id").textContent=details?.battleUniqueId ?? battle.battleId ?? "—"; $("switches").textContent=battle.switches ?? "—";
-  $("battle-time").textContent=timeLabel(battle.updatedMs); $("battle-source").textContent=details?.lastCommand ? "接收 "+details.lastCommand : battle.source || "—";
 }
 let busy=false;
 async function refresh() {
