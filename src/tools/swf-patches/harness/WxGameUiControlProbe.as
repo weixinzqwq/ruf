@@ -1,5 +1,6 @@
 package {
     import flash.display.Sprite;
+    import mmo.framework.comm.SocketClient;
     import mmo.interfaces.ServiceContainer;
     import mmo.play.activity.helper.Panel_Helper;
     import mmo.controlv2.controlbarskin.ControlBarSkinHandler;
@@ -10,6 +11,23 @@ package {
         }
         public function set fighting(value:Boolean):void {ServiceContainer.fight=value;}
         public function get lastPanel():String {return Panel_Helper.last;}
+        public function get workshopSocket():Object {return SocketClient.instance;}
+    }
+}
+package mmo.framework.comm {
+    public class SocketClient {
+        public static var instance:SocketClient=new SocketClient();
+        public var isConnected:Boolean;
+        public var fail:Boolean;
+        public var calls:int;
+        public var extension:int;
+        public var command:String;
+        public var parameters:Object;
+        public function sendXtMsg(id:int, cmd:String, param:*):void {
+            if (fail) throw new Error("fixture failure");
+            calls++;
+            extension=id; command=cmd; parameters=param;
+        }
     }
 }
 package mmo.interfaces.pet.fight { public interface IPetFight {} }

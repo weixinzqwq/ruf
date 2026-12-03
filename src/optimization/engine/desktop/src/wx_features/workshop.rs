@@ -1,6 +1,7 @@
-//! Parse a complete workshop script for the local rehearsal page.
-use serde::Deserialize;
+//! Parse workshop scripts and advance one operation at a time.
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -10,9 +11,39 @@ struct Message {
     param: Value,
 }
 
-fn step(text: &str) -> Result<Value, String> {
+enum Action {
+    Message(Message),
+    Delay(f64),
+    Wait,
+}
+
+struct Step {
+    line: usize,
+    action: Action,
+}
+
+impl Step {
+    fn summary(&self) -> Value {
+        let line = self.line;
+        match &self.action {
+            Action::Message(message) => {
+                let param = message.param.as_object();
+                let fields = param.map_or(0, |p| p.keys().filter(|k| k.as_str() != ":ext_seq;").count());
+                let mut row = json!({"line":line,"kind":"message","id":message.id,"cmd":message.cmd,"fields":fields});
+                if message.id == 13 && message.cmd == "1212" && param.is_some_and(|p| p.is_empty()) {
+                    row["action"] = json!("readOwnBag");
+                }
+                row
+            }
+            Action::Delay(seconds) => json!({"line":line,"kind":"delay","seconds":seconds}),
+            Action::Wait => json!({"line":line,"kind":"wait"}),
+        }
+    }
+}
+
+fn action(text: &str) -> Result<Action, String> {
     if text == "#wait" {
-        return Ok(json!({"kind":"wait"}));
+        return Ok(Action::Wait);
     }
     if let Some(value) = text
         .strip_prefix("#time")
@@ -23,7 +54,7 @@ fn step(text: &str) -> Result<Value, String> {
         if digits.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
             if let Ok(seconds) = value.parse::<f64>() {
                 if seconds.is_finite() && seconds >= 0.0 {
-                    return Ok(json!({"kind":"delay","seconds":seconds}));
+                    return Ok(Action::Delay(seconds));
                 }
             }
         }
@@ -42,15 +73,10 @@ fn step(text: &str) -> Result<Value, String> {
     {
         return Err("cmd 需要 1～256 个字符，首尾不能有空白".into());
     }
-    let mut row = json!({"kind":"message","id":message.id,"cmd":message.cmd,
-        "fields":param.map_or(0, |p| p.keys().filter(|k| k.as_str() != ":ext_seq;").count())});
-    if message.id == 13 && message.cmd == "1212" && param.is_some_and(|p| p.is_empty()) {
-        row["action"] = json!("readOwnBag");
-    }
-    Ok(row)
+    Ok(Action::Message(message))
 }
 
-pub(crate) fn validate(payload: &Value) -> Result<Value, String> {
+fn parse(payload: &Value) -> Result<Vec<Step>, String> {
     let script = payload["text"]
         .as_str()
         .ok_or("InvalidArguments: 缺少脚本文本")?;
@@ -65,10 +91,8 @@ pub(crate) fn validate(payload: &Value) -> Result<Value, String> {
         if steps.len() >= 1024 {
             return Err("InvalidArguments: 单次演练最多 1024 步".into());
         }
-        let mut result =
-            step(text.trim()).map_err(|e| format!("InvalidArguments: 第 {line} 行，{e}"))?;
-        result["line"] = json!(line);
-        steps.push(result);
+        let action = action(text.trim()).map_err(|e| format!("InvalidArguments: 第 {line} 行，{e}"))?;
+        steps.push(Step { line, action });
         Ok(())
     };
     for (index, line) in script.trim_start_matches('\u{feff}').lines().enumerate() {
@@ -101,8 +125,163 @@ pub(crate) fn validate(payload: &Value) -> Result<Value, String> {
     if steps.is_empty() {
         return Err("InvalidArguments: 请输入至少一条指令".into());
     }
+    Ok(steps)
+}
+
+pub(crate) fn validate(payload: &Value) -> Result<Value, String> {
+    let steps: Vec<_> = parse(payload)?.iter().map(Step::summary).collect();
     let own_bag = steps.len() == 1 && steps[0]["action"] == "readOwnBag";
     Ok(json!({"steps":steps,"canReadOwnBag":own_bag}))
+}
+
+const SEND_INTERVAL: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum RunState {
+    #[default]
+    Idle,
+    Running,
+    Finished,
+    Stopped,
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Progress {
+    Pending,
+    Sent,
+    Delaying,
+    Waiting,
+    Done,
+    Failed,
+}
+
+#[derive(Default)]
+pub(crate) struct WorkshopRunner {
+    state: RunState,
+    steps: Vec<(Step, Progress)>,
+    index: usize,
+    sent: usize,
+    next_at: Option<Instant>,
+    send_after: Option<Instant>,
+    reason: Option<String>,
+}
+
+fn delay_deadline(now: Instant, seconds: f64) -> Option<Instant> {
+    now.checked_add(Duration::try_from_secs_f64(seconds).ok()?)
+}
+
+impl WorkshopRunner {
+    pub(crate) fn start(&mut self, payload: &Value, now: Instant) -> Result<Value, String> {
+        if self.state == RunState::Running {
+            return Err("Busy: 有脚本正在执行".into());
+        }
+        let steps = parse(payload)?;
+        for step in &steps {
+            if let Action::Delay(seconds) = step.action
+                && delay_deadline(now, seconds).is_none()
+            {
+                return Err(format!("InvalidArguments: 第 {} 行，#time 超出可用范围", step.line));
+            }
+        }
+        self.steps = steps.into_iter().map(|step| (step, Progress::Pending)).collect();
+        self.state = RunState::Running;
+        self.index = 0;
+        self.sent = 0;
+        self.next_at = Some(self.send_after.map_or(now, |deadline| deadline.max(now)));
+        self.reason = None;
+        Ok(self.status())
+    }
+
+    pub(crate) fn stop(&mut self) -> Value {
+        if self.state == RunState::Running {
+            self.state = RunState::Stopped;
+            self.next_at = None;
+        }
+        self.status()
+    }
+
+    pub(crate) fn next_wake(&self) -> Option<Instant> {
+        self.next_at
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.state == RunState::Running
+    }
+
+    pub(crate) fn tick(&mut self, now: Instant, in_battle: bool, send: impl FnOnce(&Value) -> Result<(), String>) {
+        if self.state != RunState::Running || self.next_at.is_some_and(|deadline| now < deadline) {
+            return;
+        }
+        let (step, progress) = &mut self.steps[self.index];
+        self.next_at = Some(now);
+        let result = match &step.action {
+            Action::Message(message) => {
+                let mut param = message.param.as_object().cloned().unwrap_or_default();
+                param.remove(":ext_seq;");
+                self.send_after = Some(now + SEND_INTERVAL);
+                self.next_at = self.send_after;
+                send(&json!({"id":message.id,"cmd":message.cmd,"param":param})).map(|()| {
+                    self.sent += 1;
+                    Progress::Sent
+                })
+            }
+            Action::Delay(seconds) if *progress != Progress::Delaying => {
+                if let Some(deadline) = delay_deadline(now, *seconds) {
+                    *progress = Progress::Delaying;
+                    self.next_at = Some(deadline);
+                    return;
+                }
+                Err("#time 超出可用范围".into())
+            }
+            Action::Wait if in_battle => {
+                *progress = Progress::Waiting;
+                self.next_at = None;
+                return;
+            }
+            Action::Delay(_) | Action::Wait => Ok(Progress::Done),
+        };
+        match result {
+            Ok(result) => {
+                *progress = result;
+                self.index += 1;
+                if self.index == self.steps.len() {
+                    self.state = RunState::Finished;
+                    self.next_at = None;
+                }
+            }
+            Err(reason) => {
+                *progress = Progress::Failed;
+                self.state = RunState::Failed;
+                self.next_at = None;
+                self.reason = Some(reason);
+            }
+        }
+    }
+
+    pub(crate) fn status(&self) -> Value {
+        let results: Vec<_> = self.steps.iter().map(|(step, progress)| {
+            let mut row = step.summary();
+            row["status"] = json!(progress);
+            if *progress == Progress::Failed {
+                row["reason"] = json!(self.reason);
+            }
+            row
+        }).collect();
+        let waiting = if self.state == RunState::Running {
+            match self.steps.get(self.index).map(|(_, progress)| progress) {
+                Some(Progress::Delaying) => Some("delay"),
+                Some(Progress::Waiting) => Some("battle"),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        json!({"state":self.state,"step":self.index+1,"sent":self.sent,"waiting":waiting,
+              "results":results,"reason":self.reason})
+    }
 }
 
 #[cfg(test)]
@@ -156,5 +335,106 @@ mod tests {
         ] {
             assert!(validate(&json!({"text":invalid})).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn runner_applies_cooldown_delay_and_battle_wait() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let mut runner = WorkshopRunner::default();
+        let script = json!({"text": r#"#send={"id":13,"cmd":"first","param":{"x":1,":ext_seq;":7}} |
+            #time=0.5 | #wait | #send={"id":13,"cmd":"second","param":null}"#});
+        let status = runner.start(&script, now).unwrap();
+        assert_eq!(status["state"], "running");
+        assert_eq!(status["step"], 1);
+        assert!(status["results"][0].get("param").is_none());
+        assert!(runner.start(&script, now).is_err());
+
+        runner.tick(now, true, |payload| {
+            assert_eq!(payload, &json!({"id":13,"cmd":"first","param":{"x":1}}));
+            Ok(())
+        });
+        assert_eq!(runner.next_wake(), Some(at(200)));
+        runner.tick(at(199), true, |_| panic!("sent during cooldown"));
+        assert_eq!(runner.status()["step"], 2);
+        runner.tick(at(200), true, |_| panic!("sent during delay setup"));
+        assert_eq!(runner.status()["waiting"], "delay");
+        assert_eq!(runner.next_wake(), Some(at(700)));
+        runner.tick(at(699), true, |_| panic!("sent before delay elapsed"));
+        assert_eq!(runner.status()["step"], 2);
+        runner.tick(at(700), true, |_| panic!("advanced more than one step"));
+        runner.tick(at(700), true, |_| panic!("sent during battle"));
+        assert_eq!(runner.status()["waiting"], "battle");
+        assert_eq!(runner.next_wake(), None);
+        runner.tick(at(900), true, |_| panic!("sent while still in battle"));
+        assert_eq!(runner.status()["step"], 3);
+        runner.tick(at(900), false, |_| panic!("wait should advance alone"));
+        runner.tick(at(900), false, |payload| {
+            assert_eq!(payload, &json!({"id":13,"cmd":"second","param":{}}));
+            Ok(())
+        });
+
+        let status = runner.status();
+        assert_eq!(status["state"], "finished");
+        assert_eq!(status["step"], 5);
+        assert_eq!(status["sent"], 2);
+        assert_eq!(status["results"][0]["status"], "sent");
+        assert_eq!(status["results"][1]["status"], "done");
+        assert_eq!(status["results"][2]["status"], "done");
+        assert_eq!(status["results"][3]["status"], "sent");
+        assert_eq!(runner.next_wake(), None);
+    }
+
+    #[test]
+    fn runner_marks_failure_and_does_not_send_remaining_steps() {
+        let now = Instant::now();
+        let mut runner = WorkshopRunner::default();
+        let script = json!({"text": r#"#wait | #send={"id":13,"cmd":"first","param":{}} |
+            #send={"id":13,"cmd":"second","param":{}}"#});
+        runner.start(&script, now).unwrap();
+        runner.tick(now, false, |_| panic!("wait dispatch"));
+        runner.tick(now, false, |_| Err("连接已断开".into()));
+        let status = runner.status();
+        assert_eq!(status["state"], "failed");
+        assert_eq!(status["sent"], 0);
+        assert_eq!(status["results"][1]["status"], "failed");
+        assert_eq!(status["results"][1]["reason"], "连接已断开");
+        assert_eq!(status["results"][2]["status"], "pending");
+        assert_eq!(runner.next_wake(), None);
+        runner.tick(now + SEND_INTERVAL, false, |_| panic!("continued after failure"));
+    }
+
+    #[test]
+    fn stopping_on_session_change_discards_pending_dispatches() {
+        let now = Instant::now();
+        let mut runner = WorkshopRunner::default();
+        let old = json!({"text": r#"#send={"id":13,"cmd":"old-start","param":{}} |
+            #send={"id":13,"cmd":"old-pending","param":{}}"#});
+        let new = json!({"text": r#"#send={"id":13,"cmd":"new-start","param":{}}"#});
+        runner.start(&old, now).unwrap();
+        runner.tick(now, false, |_| Ok(()));
+        assert_eq!(runner.stop()["state"], "stopped");
+        assert_eq!(runner.next_wake(), None);
+        runner.tick(now, false, |_| panic!("continued after stop"));
+        runner.start(&new, now).unwrap();
+        runner.tick(now, false, |_| panic!("ignored cooldown across restart"));
+        runner.tick(now + SEND_INTERVAL, false, |payload| {
+            assert_eq!(payload["cmd"], "new-start");
+            Ok(())
+        });
+        assert_eq!(runner.status()["state"], "finished");
+    }
+
+    #[test]
+    fn runner_rejects_an_invalid_later_step_before_dispatch() {
+        let now = Instant::now();
+        let mut runner = WorkshopRunner::default();
+        let script = json!({"text": r#"#send={"id":13,"cmd":"first","param":{}} |
+            #time=1000000000000000000000"#});
+        assert!(validate(&script).is_ok());
+        let error = runner.start(&script, now).unwrap_err();
+        assert!(error.contains("第 2 行"), "{error}");
+        assert_eq!(runner.status()["state"], "idle");
+        runner.tick(now, false, |_| panic!("sent despite invalid later step"));
     }
 }

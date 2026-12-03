@@ -12,6 +12,7 @@ ASSETS = PANEL.parents[2] / "assets/battle-assistant"
 SUMMONER = {"id": "summoner", "name": "召唤师",
             "url": "activityres/activity250516/newzhaohuanshi/newzhaohuanshi_code",
             "cls": "mmo.activity250516.newzhaohuanshi.panel.NZHS_MainPl"}
+WORKSHOP_TEXT = '#send={"id":1,"cmd":"fixtureCommand","param":{}} | #time=0.5 | #wait'
 
 
 class Fixture:
@@ -22,6 +23,7 @@ class Fixture:
         self.packet_rows = []
         self.capturing = False
         self.capture_rows = []
+        self.workshop = {"state": "idle", "results": []}
         self.morph = {"revision": 4, "stage": "ready", "enabled": False, "enemy": False,
                       "rules": [{"remark": "初始测试", "originalId": "5336", "backpackId": "6044",
                                  "fightId": "/", "spskiId": "/"}]}
@@ -61,10 +63,12 @@ class Fixture:
                             "morph.rules.replace", "morph.restore"]
             capabilities += ["session.frameRate.set", "settings.read", "settings.patch", "background.read", "background.choose",
                              "background.clear", "battle.auto.read", "battle.auto.set"]
-            capabilities += ["workshop.validate", "workshop.readOwnBag", "game.panels", "game.panel.open", "theme.read", "theme.apply",
+            capabilities += ["workshop.validate", "workshop.start", "workshop.status", "workshop.stop",
+                             "workshop.readOwnBag", "game.panels", "game.panel.open", "theme.read", "theme.apply",
                              "lineups.read", "lineups.refresh", "lineups.save", "lineups.restore"]
             return {"hasMovie": True, "playing": True, "sessionId": self.session, "targetFps": self.frame_rate,
                     "patchVersionMismatches": self.patch_mismatches,
+                    "workshopRunning": self.workshop["state"] == "running",
                     "viewport": {"width": 1200, "height": 700}, "coreBuild": "offline",
                     "capabilities": {key: {"available": True} for key in capabilities}}
         assert message["sessionId"] == self.session
@@ -96,6 +100,17 @@ class Fixture:
                                    "cmd": item["cmd"], "fields": 0}]}
             assert args["text"] == "#time = 0.5 | #wait"
             return {"steps": [{"line": 1, "kind": "delay", "seconds": 0.5}, {"line": 1, "kind": "wait"}]}
+        if command == "workshop.start":
+            assert args["text"] == WORKSHOP_TEXT
+            self.workshop = {"state": "running", "step": 2, "sent": 1, "waiting": "delay", "results": [
+                {"line": 1, "kind": "message", "id": 1, "cmd": "fixtureCommand", "status": "sent"},
+                {"line": 1, "kind": "delay", "seconds": 0.5, "status": "delaying"},
+                {"line": 1, "kind": "wait", "status": "pending"},
+            ]}
+        if command == "workshop.stop":
+            self.workshop.update(state="stopped", waiting=None)
+        if command in ("workshop.start", "workshop.status", "workshop.stop"):
+            return self.workshop
         if command == "game.panels":
             return {"panels": [SUMMONER]}
         if command == "game.panel.open":
@@ -155,10 +170,17 @@ class Fixture:
 
 BRIDGE = """
 window.wxGeneration = 3;
+const startInterval = window.setInterval;
+window.setInterval = (callback, delay, ...args) => {
+  if (delay === 1000) window.fixturePoll = callback;
+  return startInterval(callback, delay, ...args);
+};
+window.fixturePosted = 0;
 Object.defineProperty(navigator, "clipboard", {value: {
   async writeText(text) { window.fixtureClipboard = text; }
 }});
 window.ipc = { postMessage(raw) {
+  window.fixturePosted += 1;
   const msg = JSON.parse(raw);
   window.fixtureRequest(msg).then(result => {
     const deliver = () => window.wxReceive({protocolVersion: 1, bridgeGeneration: 3,
@@ -180,6 +202,7 @@ def switch_session(page, fixture, session):
     fixture.retaining = fixture.intercepting = fixture.capturing = False
     fixture.packet_rows = []
     fixture.capture_rows = []
+    fixture.workshop = {"state": "idle", "results": []}
     page.evaluate("""([seq,id]) => window.wxReceive({protocolVersion:1, kind:'event', bridgeGeneration:3,
        seq, event:'session.changed', sessionId:id, payload:{sessionId:id}})""", [fixture.session_events, session])
     expect(page.locator("#session")).to_have_text(session)
@@ -209,7 +232,7 @@ def packets(page, fixture):
     page.locator("#messages-tab-send").click()
     text = page.locator("#workshop-text")
     page.wait_for_function('document.querySelector("#workshop-text").value.includes("checkNickName")')
-    page.locator("#workshop-run").click()
+    page.locator("#workshop-validate").click()
     expect(page.locator("#workshop-steps")).to_contain_text("checkNickName")
     page.locator("#messages-tab-capture").click()
     page.locator("#packet-retain").click()
@@ -238,6 +261,79 @@ def packets(page, fixture):
     page.evaluate("window.heldReply()")
     expect(rows).not_to_contain_text("checkNickName")
     expect(text).to_have_value("")
+
+
+def workshop(page, fixture):
+    text = page.locator("#workshop-text")
+    result = page.locator("#workshop-status")
+    steps = page.locator("#workshop-steps")
+    run = page.locator("#workshop-run")
+    stop = page.locator("#workshop-stop")
+    page.evaluate("""() => {
+        const rows = document.getElementById('packet-rows');
+        const scan = rows.querySelectorAll.bind(rows);
+        window.fixturePacketScans = 0;
+        rows.querySelectorAll = (...args) => { window.fixturePacketScans++; return scan(...args); };
+    }""")
+    text.fill(WORKSHOP_TEXT)
+    text.press("ArrowLeft")
+    assert page.evaluate("window.fixturePacketScans") == 0
+    page.wait_for_function("() => !busy")
+    assert page.evaluate("""() => {
+      const before = window.fixturePosted;
+      window.fixturePoll();
+      return window.fixturePosted === before;
+    }""")
+
+    before_panels = sum(command == "game.panels" for command, _, _ in fixture.calls)
+    await_refresh = "async () => { await refresh(); await refresh(); }"
+    page.evaluate(await_refresh)
+    assert sum(command == "game.panels" for command, _, _ in fixture.calls) == before_panels
+
+    run.click()
+    expect(result).to_contain_text("等待延时")
+    expect(steps).to_contain_text("fixtureCommand · 已发送")
+    expect(text).to_be_disabled()
+    expect(page.locator("#packet-clear-text")).to_be_disabled()
+    page.evaluate("window.wxVisible(false)")
+    page.wait_for_function("() => !busy && workshopStatusRequest === null")
+    fixture.last_request = 0
+    page.reload()
+    page.locator("[data-tab=messages]").click()
+    page.locator("#messages-tab-send").click()
+    expect(result).to_contain_text("等待延时")
+    expect(text).to_be_disabled()
+    fixture.workshop.update(step=3, waiting="battle")
+    fixture.workshop["results"][1]["status"] = "done"
+    fixture.workshop["results"][2]["status"] = "waiting"
+    expect(result).to_contain_text("等待战斗结束")
+    fixture.workshop.update(state="finished", step=4, waiting=None)
+    fixture.workshop["results"][2]["status"] = "done"
+    expect(result).to_contain_text("执行完成")
+    expect(text).to_be_enabled()
+    before_status = sum(command == "workshop.status" for command, _, _ in fixture.calls)
+    page.evaluate(await_refresh)
+    assert sum(command == "workshop.status" for command, _, _ in fixture.calls) == before_status
+
+    text.fill(WORKSHOP_TEXT)
+    run.click()
+    expect(result).to_contain_text("等待延时")
+    stop.click()
+    expect(result).to_contain_text("已停止")
+    expect(stop).to_be_hidden()
+
+    run.click()
+    expect(result).to_contain_text("等待延时")
+    page.evaluate("window.holdNext = 'workshop.status'; window.heldReply = null")
+    page.wait_for_function("() => typeof window.heldReply === 'function'")
+    switch_session(page, fixture, "fixture-workshop-next")
+    page.evaluate("window.heldReply()")
+    expect(result).to_have_text("")
+    expect(steps).to_have_text("")
+    expect(stop).to_be_hidden()
+    expect(text).to_be_enabled()
+    assert sum(command == "workshop.start" for command, _, _ in fixture.calls) == 3
+    page.evaluate("delete document.getElementById('packet-rows').querySelectorAll")
 
 
 def capture(page, fixture):
@@ -446,15 +542,18 @@ def main():
         page.get_by_role("button", name="召唤师").click()
         expect(page.locator("#game-panel-status")).to_contain_text("已受理")
         page.locator("#workshop-text").fill("#time = 0.5 | #wait")
-        page.locator("#workshop-run").click()
-        expect(page.locator("#workshop-status")).to_have_text("等待模拟退场")
-        page.locator("#workshop-next").click()
-        expect(page.locator("#workshop-status")).to_have_text("演练完成")
+        page.locator("#workshop-validate").click()
+        expect(page.locator("#workshop-status")).to_have_text("校验通过")
+        expect(page.locator("#workshop-steps")).to_contain_text("等待 0.5 秒")
+        expect(page.locator("#workshop-steps")).to_contain_text("等待退场")
         expect(page.locator("#own-bag-action")).to_be_hidden()
         page.locator("#workshop-text").fill('#send={"id":13,"cmd":"1212","param":{}}|')
-        page.locator("#workshop-run").click()
+        page.locator("#workshop-validate").click()
         page.locator("#own-bag-read").click()
         expect(page.locator("#own-bag-status")).to_contain_text("已核对当前背包，共 1 只")
+        assert not any(cmd == "workshop.start" for cmd, _, _ in fixture.calls)
+        assert not any(cmd == "workshop.status" for cmd, _, _ in fixture.calls)
+        workshop(page, fixture)
         page.locator("[data-tab=lineups]").click()
         expect(page.locator("#lineup-pets")).to_contain_text("个体 80")
         page.locator("#lineup-read").click()
@@ -466,7 +565,7 @@ def main():
         expect(page.locator("#lineup-status")).to_have_text("顺序已回读")
         assert not fixture.errors, fixture.errors
         browser.close()
-    print("PASS panel capture, morph rules, message tabs, enemy slots, themes and lineups")
+    print("PASS panel capture, morph rules, message tabs, workshop, enemy slots, themes and lineups")
 
 
 if __name__ == "__main__":

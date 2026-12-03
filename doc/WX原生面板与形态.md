@@ -52,7 +52,15 @@
 
 最终测试包通过 128 项桌面测试。PID 124828 在真实独立功能窗操作本地背包影片，重新读取后魂卡从缓存值 7 更新为 11，随后完成保存及四项分开恢复。PID 86376 重启后重新载入同一角色的方案。工坊只演练时调用次数为 0，手动点击自身背包读取后恰好回读两次，面板显示已核对两只。PID 128264 在普通本地影片上确认了未就绪状态、混合脚本的执行边界、抓包审计收尾与最终性能采样。正式发布包的战斗 SWF 与启动参数已与 T3 包逐字节对照。[阵容与工坊真实窗口记录](../build/t4-lineup-smoke/report-final.json) · [普通影片与关窗记录](../build/t4-validation/native-packaged-report.json)
 
-「工坊」的本地演练读取与抓包日志导出相同的文本格式。整段通过语法检查后开始；`|` 分隔步骤，JSON 字符串中的 `|` 保留原义。独占一行的 `//` 可作注释。`#send` 展示扩展号、命令名与参数个数；`#time = 秒数` 推进模拟时钟；`#wait` 在「模拟战斗结束」处暂停。相邻消息按至少 200 毫秒排列，可停止演练，切换 Player 会话也会结束旧演练。「开始演练」只在本地展示逐行结果。当整段恰好是游戏导出的单条「读取自己的背包」且参数为空时，会另行出现「在游戏中读取自己的背包」按钮。手动点击后复用原生背包读取，连续两次读数一致才显示已核对。宿主重新校验文本和游戏状态，带目标参数、其他命令或混合序列只提供演练。[解析器](../src/optimization/engine/desktop/src/wx_features/workshop.rs)
+「消息 → 发包」读取与抓包日志导出相同的文本格式。`|` 分隔步骤，保留 JSON 字符串内的 `|`，独占一行的 `//` 可作注释。「仅校验」检查整段脚本并预览步骤。连接就绪后，「发送执行」通过已连接的 `SocketClient.instance.sendXtMsg` 发送 `#send` 步骤，序号由游戏连接分配。抓包附带的序号字段会从发送参数移除。「已发送」表示游戏发送接口已正常返回，可在「抓包」中核对收发方向。[解析器与执行器](../src/optimization/engine/desktop/src/wx_features/workshop.rs) · [AS3 桥接](../src/tools/swf-patches/WxGameUi.as)
+
+脚本以至少 200 毫秒间隔发送。`#time` 设置下次推进时间，`#wait` 等待当前战斗结束。「停止」、换会话和关窗都会取消余下步骤，发送失败后显示原因。仅校验识别到单条空参数的自身背包读取时，仍可用专用按钮读取并核对原生背包数据。
+
+功能面板窗口和 WebView2 归独立 Win32 UI 线程管理。项目使用的 Winit 0.30.13 限制同进程只能创建一个 Winit 事件循环，面板线程使用原生消息泵。文本输入只更新相关按钮，形态搜索间隔 120 毫秒后重绘。焦点位于输入框且最近 1.5 秒内有输入时跳过自动刷新。游戏命令仍在游戏线程处理，面板按会话和页面代数丢弃旧应答。[面板线程](../src/optimization/engine/desktop/src/wx_host/panel_ui.rs)
+
+2026-12-03 的回归通过 138 项桌面测试、191 项前端组件测试和两个调度模式下的 55 项核心测试。离线 Edge 覆盖脚本开始、停止、进度读取和输入时的抓包列表操作次数。离线 AVM2 用模拟游戏 Socket 核对发送参数、连接状态和失败返回，同时验证正式启动补丁与控制栏、主题资源共存。[Rust 回归](../build/workshop-panel-20261203/frontend-tests.log) · [AVM2 回归](../build/workshop-panel-20261203/bridge-validation/release-bundle-probe.log)
+
+已用正式版更新 [现有运行包](../dist/aola-wx-rebuild-20261129-151618/run-game.cmd) 的播放器和 `swf-game-ui/start-ui.swf`，沿用原数据目录。离线测试对该运行包模拟游戏线程阻塞，游戏窗口的消息探测在约 94 毫秒超时，面板窗口仍然应答。面板可关闭后重开，面板打开时关闭主窗口约耗时 0.22 秒，观察到的 6 个 WebView2 子进程全部退出。实服回包、游戏内操作结果和高特效战斗中的按键手感仍待登录验证。[已安装包的窗口记录](../build/workshop-panel-20261203/installed-panel-smoke.log)
 
 ## T3 战斗表现
 
@@ -127,7 +135,7 @@ python src/tools/swf-patches/patch_wx_battle.py --weekly-source 'D:\新原件\pe
 | 部件 | 所有者与职责 |
 | --- | --- |
 | 原生窗口和 Player | `desktop/src/app.rs` 的 winit 事件循环创建游戏窗口；`desktop/src/player.rs` 继续组装原 Player、输入、音频、存储和渲染后端。使用本地锁定的 Ruffle 0.8.0-nightly.2026.10.17、winit 0.30.13、wgpu 30.0.1、egui 0.36.2 |
-| 播放器与功能面板 | `desktop/src/wx_host.rs` 建播放器主窗，上方的「功能面板」按钮打开第二个 Windows 顶层窗口，下方嵌入原生游戏窗口。独立功能窗使用 Wry 0.53.5 和 WebView2，官方登录 WebView 继续由 `aola_host.rs` 管理 |
+| 播放器与功能面板 | `desktop/src/wx_host.rs` 建播放器主窗，上方的「功能面板」按钮打开第二个 Windows 顶层窗口，下方嵌入原生游戏窗口。功能窗的 Wry 0.53.5 和 WebView2 运行在独立 UI 线程，官方登录 WebView 由 `aola_host.rs` 管理 |
 | 游戏调用和资源 | `AolaInterface::call_method` 处理展示查询，游戏资源由 `frontend-utils/src/backends/navigator.rs` 读取。观察、资源内容替换和游戏原有加载是三个独立步骤 |
 | 游戏与面板寿命 | 工具页的每次加载有自己的代数，Player 有独立会话标识。设置、形态和记录的文件操作在后台执行。关窗时先释放引用游戏子窗的 surface，再释放父窗 |
 

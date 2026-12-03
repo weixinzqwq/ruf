@@ -47,7 +47,7 @@ PATCH_MARKERS = {
         b"mmo.loader.scheduler.ResDomain",
     ),
     "backpack": (b"aolaWxBackpackTarget",),
-    "start": (b"aola.tools.WxGameUi\0",),
+    "start": (b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"),
     "control": (b"aola.tools.WxGameUiDomain\0",),
 }
 

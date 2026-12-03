@@ -60,7 +60,7 @@ impl Resource {
             Self::Battle => &BATTLE_PRESENTATION_MARKERS,
             Self::Backpack => &[b"aolaWxBackpackTarget"],
             Self::Control => &[b"aola.tools.WxGameUiDomain\0"],
-            Self::Start => &[b"aola.tools.WxGameUi\0"],
+            Self::Start => &[b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"],
             Self::Notice => &[],
         }
     }

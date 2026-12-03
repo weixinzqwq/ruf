@@ -34,6 +34,8 @@ pub enum RuffleEvent {
     WxOpenPanel,
     #[cfg(windows)]
     WxTogglePanel,
+    #[cfg(windows)]
+    WxPanelHidden,
     /// A deferred native host command is ready on the window thread.
     AoqiWake,
     /// Recreate the AS runtime while retaining the in-memory login handoff.

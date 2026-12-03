@@ -42,6 +42,7 @@ def run_probes(work, runner, skins, start=None, control=None):
     for i in range(1,11):
         shutil.copyfile(skins/f"skin{i}.swf",fixture/f"skin{i}.swf")
     expected="""empty -1 unavailable
+workshop missing false SocketUnavailable
 child only false 0
 settings requested activityres/activity240927/controlbarskinsetting/controlbarskinsetting_code mmo.activity240927.controlbarskinsetting.panel.CBSS_MainPl
 summoner requested activityres/activity250516/newzhaohuanshi/newzhaohuanshi_code mmo.activity250516.newzhaohuanshi.panel.NZHS_MainPl
@@ -49,6 +50,11 @@ unknown blocked
 battle WaitingBattleEnd blocked
 after Applied 10
 native Applied 0
+workshop disconnected false NotConnected 0
+workshop send true true 13 fixture 7 false
+workshop null true true false
+workshop invalid InvalidPayload InvalidPayload InvalidPayload 2
+workshop failed SendFailed 2
 """
     (fixture/"output.txt").write_text(expected+"".join(f"leaf {i} true true\n" for i in range(1,11)),encoding="ascii")
     (fixture/"test.toml").write_text("num_frames = 100\n",encoding="ascii")

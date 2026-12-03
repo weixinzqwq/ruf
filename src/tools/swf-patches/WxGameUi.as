@@ -13,6 +13,8 @@ package aola.tools {
                 ExternalInterface.addCallback("onAolaOpenPanel", openPanel);
                 ExternalInterface.addCallback("onAolaThemeApply", applyTheme);
                 ExternalInterface.addCallback("onAolaThemeRead", readTheme);
+                ExternalInterface.addCallback("onAolaWorkshopReady", workshopReady);
+                ExternalInterface.addCallback("onAolaWorkshopSend", sendWorkshopMessage);
             } catch (ignored:Error) {}
         }
 
@@ -20,6 +22,44 @@ package aola.tools {
             var domain:ApplicationDomain = ApplicationDomain.currentDomain;
             if (controlDomain && controlDomain.hasDefinition(name)) return controlDomain.getDefinition(name);
             return domain.hasDefinition(name) ? domain.getDefinition(name) : null;
+        }
+
+        private static function workshopSocket():Object {
+            try {
+                var cls:Object = definition("mmo.framework.comm.SocketClient");
+                var socket:Object = cls ? cls.instance : null;
+                if (socket && socket.sendXtMsg is Function) return socket;
+            } catch (ignored:Error) {}
+            return null;
+        }
+
+        private static function workshopReady():Boolean {
+            try {
+                var socket:Object = workshopSocket();
+                return socket != null && socket.isConnected === true;
+            } catch (ignored:Error) { return false; }
+        }
+
+        private static function sendWorkshopMessage(rawJson:String):String {
+            const invalid:String = '{"ok":false,"reason":"InvalidPayload"}';
+            var packet:Object;
+            try { packet = JSON.parse(rawJson); }
+            catch (ignored:Error) { return invalid; }
+            if (!packet || packet is Array || typeof packet != "object" ||
+                typeof packet.id != "number" || packet.id < 0 || packet.id > 65535 || packet.id != uint(packet.id) ||
+                typeof packet.cmd != "string" || !packet.cmd.length || packet.cmd.length > 256 || /^\s|\s$/.test(packet.cmd) ||
+                typeof packet.param != "object" || packet.param is Array) return invalid;
+
+            var socket:Object = workshopSocket();
+            if (!socket) return '{"ok":false,"reason":"SocketUnavailable"}';
+            var param:Object = packet.param === null ? {} : packet.param;
+            delete param[":ext_seq;"];
+            try {
+                if (socket.isConnected !== true) return '{"ok":false,"reason":"NotConnected"}';
+                // The public numeric-extension API assigns the normal connection's sequence.
+                socket.sendXtMsg(int(packet.id), packet.cmd, param);
+                return '{"ok":true}';
+            } catch (error:Error) { return '{"ok":false,"reason":"SendFailed"}'; }
         }
 
         private static function openPanel(id:String):String {

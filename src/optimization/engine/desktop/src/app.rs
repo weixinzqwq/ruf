@@ -735,19 +735,15 @@ impl ApplicationHandler<RuffleEvent> for App {
                 main.window_move.tick_pending()
                 && (main.gui.window().id() == window_id || self.wx_host.as_ref().is_some_and(|h| h.parent.id() == window_id))
             );
-            let panel_pending = self.wx_host.as_ref().is_some_and(|host|
-                host.panel.id() == window_id && host.panel_move.tick_pending()
-            );
-            if main_pending || panel_pending {
+            if main_pending {
                 // AboutToWait is not dispatched by Windows' nested move/size
                 // loop. Use the same clock, player update and redraw path here.
                 // Keep the pending flag set until done to prevent reentrant
                 // message pumping from queueing a second player update.
                 self.about_to_wait(event_loop);
-                if main_pending && let Some(main) = &self.main_window {
+                if let Some(main) = &self.main_window {
                     main.window_move.finish_tick();
                 }
-                if panel_pending && let Some(host) = &self.wx_host { host.panel_move.finish_tick(); }
             }
             return;
         }
@@ -764,8 +760,12 @@ impl ApplicationHandler<RuffleEvent> for App {
                 return;
             }
             RuffleEvent::WxTogglePanel => {
-                if let (Some(host), Some(main)) = (&mut self.wx_host, &self.main_window) {
-                    host.toggle(main.gui.window());
+                if let Some(host) = &self.wx_host { host.toggle(); }
+                return;
+            }
+            RuffleEvent::WxPanelHidden => {
+                if let (Some(host), Some(main)) = (&self.wx_host, &self.main_window) {
+                    host.focus_game(main.gui.window());
                 }
                 return;
             }
@@ -935,17 +935,9 @@ impl ApplicationHandler<RuffleEvent> for App {
         if let (Some(tools), Some(main)) = (&mut self.wx_host, &mut self.main_window) {
             if let WindowEvent::KeyboardInput { event: key, .. } = &event
                 && key.logical_key == Key::Named(NamedKey::F8)
-                && (window_id == tools.parent.id() || window_id == tools.panel.id() || window_id == main.gui.window().id())
+                && (window_id == tools.parent.id() || window_id == main.gui.window().id())
             {
-                if key.state == ElementState::Pressed && !key.repeat { tools.toggle(main.gui.window()); }
-                return;
-            }
-            if window_id == tools.panel.id() {
-                match event {
-                    WindowEvent::CloseRequested => tools.hide(main.gui.window()),
-                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => tools.layout_panel(),
-                    _ => {}
-                }
+                if key.state == ElementState::Pressed && !key.repeat { tools.toggle(); }
                 return;
             }
             if window_id == tools.parent.id() {
@@ -983,6 +975,12 @@ impl ApplicationHandler<RuffleEvent> for App {
             #[cfg(windows)]
             if let Some(host) = &mut self.wx_host { host.sync_session(&main_window.player); }
             main_window.about_to_wait(self.gilrs.as_mut());
+            #[cfg(windows)]
+            if let Some(host) = &mut self.wx_host
+                && let Some(wake) = host.tick_workshop(&main_window.player)
+            {
+                main_window.next_frame_time = Some(main_window.next_frame_time.map_or(wake, |next| next.min(wake)));
+            }
             #[cfg(windows)]
             if let Some(host) = &mut main_window.aoqi_host {
                 host.pump(event_loop, main_window.gui.presentation_stats());
@@ -1037,7 +1035,6 @@ impl ApplicationHandler<RuffleEvent> for App {
                     }
                     let _phase = crate::aola_close_phases::phase("fast-window-release");
                     if let Some(host) = &self.wx_host {
-                        host.panel.set_visible(false);
                         host.parent.set_visible(false);
                     }
                     window.gui.window().set_visible(false);

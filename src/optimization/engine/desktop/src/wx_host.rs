@@ -1,16 +1,17 @@
 //! The player and its modeless tools are separate top-level windows. Only the game owns a surface.
 use crate::custom_event::RuffleEvent;
-use crate::wx_features::Features;
+mod panel_ui;
+
+use crate::wx_features::{Features, workshop::WorkshopRunner};
+use panel_ui::{Command as PanelCommand, PanelUi};
 use crate::wx_services::ToolsService;
 use crate::player::PlayerController;
 use ruffle_core::events::KeyDescriptor;
 use ruffle_core::PlayerEvent;
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::{fs, io};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -19,7 +20,6 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, HFONT};
@@ -132,20 +132,11 @@ impl<'a> Request<'a> {
 
 pub struct ToolsHost {
     input: Option<GameInput>,
-    // WebView and WebContext must die before their native parent window.
-    web: Option<WebView>,
-    context: WebContext,
+    panel_ui: PanelUi,
     toolbar: Toolbar,
-    pub panel_move: crate::window_move::WindowMoveLoop,
-    pub panel: Arc<Window>,
     pub parent: Arc<Window>,
-    proxy: EventLoopProxy<RuffleEvent>,
-    generation: Rc<Cell<u64>>,
-    queued: Rc<Cell<usize>>,
     ready: u64,
     last_request: u64,
-    visible: bool,
-    shown: bool,
     session: Option<Option<i64>>,
     event_sequence: u64,
     background_revision: u32,
@@ -156,6 +147,7 @@ pub struct ToolsHost {
     services: ToolsService,
     lineups: crate::wx_features::lineups::Lineups,
     features: Features,
+    workshop: WorkshopRunner,
 }
 
 // winit combines WM_ACTIVATE and WM_SETFOCUS for top-level focus notifications.
@@ -278,59 +270,18 @@ impl ToolsHost {
             .with_title("奥拉星 · WX 播放器")
             .with_min_inner_size(LogicalSize::new(480.0, 280.0)))?);
         let _ = parent.request_inner_size(PhysicalSize::new(1200, 700 + toolbar_height(parent.scale_factor())));
-        let panel = Arc::new(event_loop.create_window(attributes.with_visible(false)
-            .with_clip_children(true).with_title("功能面板")
-            .with_min_inner_size(LogicalSize::new(440.0, 360.0))
-            .with_inner_size(LogicalSize::new(680.0, 580.0)))?);
-        for (window, role) in [(&parent, 1usize), (&panel, 2usize)] {
-            anyhow::ensure!(unsafe { SetPropW(hwnd(window), w!("AolaRuffleWindowRole"), role as _) } != 0,
-                "Unable to mark player window role");
-        }
+        anyhow::ensure!(unsafe { SetPropW(hwnd(&parent), w!("AolaRuffleWindowRole"), 1usize as _) } != 0,
+            "Unable to mark player window role");
         let toolbar = Toolbar::new(&parent, proxy.clone())?;
-        let panel_move = crate::window_move::WindowMoveLoop::new(panel.clone(), proxy.clone())?;
-        Ok(Self { input: None, web: None, context: WebContext::new(Some(root.join("wx-webview"))),
-            toolbar, panel_move, panel, parent, proxy, generation: Rc::new(Cell::new(0)), queued: Rc::new(Cell::new(0)),
-            ready: 0, last_request: 0, visible: false, shown: false, session: None, event_sequence: 0,
+        let instance = unsafe { GetWindowLongPtrW(hwnd(&parent), GWLP_HINSTANCE) } as usize;
+        let panel_ui = PanelUi::new(root.join("wx-webview"), instance, proxy)?;
+        Ok(Self { input: None, panel_ui, toolbar, parent,
+            ready: 0, last_request: 0, session: None, event_sequence: 0,
             background_revision: 0, visual_morph_revision: 0, services: ToolsService::new(root.clone()),
             next_native_auto_sample: Instant::now(),
             frame_rate_path: root.join(FRAME_RATE_FILE), changed_frame_rate: None,
             lineups: crate::wx_features::lineups::Lineups::new(features_root.clone()),
-            features: Features::new(features_root) })
-    }
-
-    fn ensure_web(&mut self) -> anyhow::Result<()> {
-        if self.web.is_some() { return Ok(()); }
-        let navigating = self.generation.clone();
-        let load_proxy = self.proxy.clone();
-        let requests = self.generation.clone();
-        let pending = self.queued.clone();
-        let proxy = self.proxy.clone();
-        let web = WebViewBuilder::new_with_web_context(&mut self.context)
-            .with_custom_protocol("wx".into(), |_, req| panel_response(req.method(), req.uri().path()))
-            .with_url(PANEL_URL)
-            .with_visible(false)
-            .with_focused(false)
-            .with_devtools(false)
-            .with_navigation_handler(|url| url == PANEL_URL || url == PANEL_ORIGIN_URL)
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_on_page_load_handler(move |phase, _| match phase {
-                PageLoadEvent::Started => navigating.set(navigating.get() + 1),
-                PageLoadEvent::Finished => {
-                    let _ = load_proxy.send_event(RuffleEvent::WxPageReady(navigating.get()));
-                }
-            })
-            .with_ipc_handler(move |request| {
-                if request.uri().to_string() == PANEL_ORIGIN_URL && request.body().len() <= MAX_REQUEST_BYTES
-                    && pending.get() < MAX_QUEUED_REQUESTS {
-                    pending.set(pending.get() + 1);
-                    if proxy.send_event(RuffleEvent::WxRequest(requests.get(), request.into_body())).is_err() {
-                        pending.set(pending.get() - 1);
-                    }
-                }
-            })
-            .build_as_child(&*self.panel)?;
-        self.web = Some(web);
-        Ok(())
+            features: Features::new(features_root), workshop: WorkshopRunner::default() })
     }
 
     pub fn child_attributes(&self, attributes: WindowAttributes) -> anyhow::Result<WindowAttributes> {
@@ -396,60 +347,26 @@ impl ToolsHost {
         unsafe { MoveWindow(hwnd(game), 0, bar as i32, size.width as i32, (size.height - bar) as i32, 1); }
     }
 
-    pub fn layout_panel(&mut self) {
-        let Some(web) = &self.web else { return };
-        let size = self.panel.inner_size();
-        let shown = self.visible && size.width > 0 && size.height > 0 && self.panel.is_minimized() != Some(true);
-        if self.shown != shown {
-            self.shown = shown;
-            let _ = web.set_visible(shown);
-            let _ = web.evaluate_script(if shown {
-                "window.wxVisible?.(true)"
-            } else { "window.wxVisible?.(false)" });
-        }
-        if shown {
-            let _ = web.set_bounds(Rect {
-                position: wry::dpi::PhysicalPosition::new(0, 0).into(),
-                size: wry::dpi::PhysicalSize::new(size.width, size.height).into(),
-            });
-        }
+    pub fn open(&self) {
+        self.panel_ui.send(PanelCommand::Open);
     }
 
-    pub fn open(&mut self) {
-        if let Err(err) = self.ensure_web() {
-            tracing::error!("Unable to open Wx tools: {err}");
-            return;
-        }
-        self.visible = true;
-        if self.panel.is_minimized() == Some(true) { self.panel.set_minimized(false); }
-        self.panel.set_visible(true);
-        self.layout_panel();
-        self.panel.focus_window();
-        if let Some(web) = &self.web { let _ = web.focus(); }
+    pub fn toggle(&self) {
+        self.panel_ui.send(PanelCommand::Toggle);
     }
 
-    pub fn hide(&mut self, game: &Window) {
-        self.visible = false;
-        self.layout_panel();
-        self.panel.set_visible(false);
+    pub fn focus_game(&self, game: &Window) {
         if self.parent.is_minimized() != Some(true) {
             self.parent.focus_window();
             unsafe { SetFocus(hwnd(game)); }
         }
     }
 
-    pub fn toggle(&mut self, game: &Window) {
-        if self.shown { self.hide(game); } else { self.open(); }
-    }
-
     pub fn page_ready(&mut self, generation: u64) {
-        if generation == 0 || generation != self.generation.get() || generation == self.ready { return; }
+        if generation == 0 || generation != self.panel_ui.generation() || generation == self.ready { return; }
         self.ready = generation;
         self.last_request = 0;
-        let Some(web) = &self.web else { return };
-        let _ = web.evaluate_script(&format!(
-            "window.wxGeneration={generation};if(!{})window.wxVisible?.(false);window.dispatchEvent(new Event('wx-ready'));", self.shown
-        ));
+        self.panel_ui.send(PanelCommand::Ready(generation));
     }
 
     fn session_name(session: Option<i64>) -> String {
@@ -480,7 +397,10 @@ impl ToolsHost {
             movie.try_call_internal_interface("onAolaWxVisualRefresh", []);
             self.visual_morph_revision = visual_revision;
         }
-        if self.session != Some(current) { self.lineups.reset(); }
+        if self.session != Some(current) {
+            self.lineups.reset();
+            self.workshop = WorkshopRunner::default();
+        }
         self.lineups.tick(player,crate::wx_services::in_battle);
         if self.session == Some(current) { return; }
         self.session = Some(current);
@@ -494,7 +414,7 @@ impl ToolsHost {
         let id = Self::session_name(current);
         self.services.set_session(&id);
         self.features.set_session(&id);
-        if self.ready > 0 && self.ready == self.generation.get() {
+        if self.ready > 0 && self.ready == self.panel_ui.generation() {
             self.event_sequence += 1;
             self.deliver(&json!({"protocolVersion":1,"kind":"event","event":"session.changed","seq":self.event_sequence,
                 "bridgeGeneration":self.ready,"sessionId":id,"payload":{"sessionId":id}}));
@@ -503,13 +423,15 @@ impl ToolsHost {
 
     pub fn stop(&mut self) {
         self.ready = 0;
+        self.workshop = WorkshopRunner::default();
+        self.panel_ui.shutdown();
         self.lineups.reset();
         self.services.set_session("idle");
         self.features.set_session("idle");
     }
 
     fn deliver(&self, value: &Value) {
-        if let Some(web) = &self.web { let _ = web.evaluate_script(&format!("window.wxReceive?.({value})")); }
+        self.panel_ui.send(PanelCommand::DeliverJson(self.ready, value.to_string()));
     }
 
     fn snapshot(&self, player: &PlayerController, game: &Window, session: &str) -> Value {
@@ -520,6 +442,12 @@ impl ToolsHost {
             "game.panels","game.panel.open","theme.read","theme.apply","workshop.readOwnBag","lineups.read","lineups.refresh","lineups.save","lineups.restore"] {
             let available = matches!(name,"panel.hide"|"panel.reload"|"game.panels") || playing.is_some();
             capabilities[name] = json!({"available":available,"reason":if available {""} else {"游戏尚未载入"}});
+        }
+        let workshop_ready = playing.is_some() && Self::workshop_ready(player);
+        capabilities["workshop.start"] = json!({"available":workshop_ready,
+            "reason":if workshop_ready {""} else {"游戏 Socket 尚未就绪"}});
+        for name in ["workshop.stop", "workshop.status"] {
+            capabilities[name] = json!({"available":true,"reason":""});
         }
         for additional in [self.services.capabilities(), self.features.capabilities()] {
             if let Some(items) = additional.as_object() {
@@ -532,6 +460,7 @@ impl ToolsHost {
             .collect();
         json!({"sessionId":session,"hasMovie":playing.is_some(),"playing":playing.unwrap_or(false),
             "logicalFrames":state.map(|s| s.1),"targetFps":state.map(|s| s.2),
+            "workshopRunning":self.workshop.is_running(),
             "patchVersionMismatches":patch_mismatches,
             "viewport":{"width":size.width,"height":size.height},"capabilities":capabilities,
             "coreBuild":concat!("Ruffle ",env!("CARGO_PKG_VERSION"))})
@@ -565,9 +494,39 @@ impl ToolsHost {
         Ok(json!({"status":"unavailable","enabled":null,"changed":false}))
     }
 
+    fn workshop_ready(player: &PlayerController) -> bool {
+        use ruffle_core::external::Value as Flash;
+        matches!(player.get().and_then(|mut p| p.try_call_internal_interface("onAolaWorkshopReady", [])),
+            Some(Flash::Bool(true)))
+    }
+
+    pub fn tick_workshop(&mut self, player: &PlayerController) -> Option<Instant> {
+        use ruffle_core::external::Value as Flash;
+        if self.session != Some(player.session_id()) {
+            self.workshop = WorkshopRunner::default();
+            return None;
+        }
+        if !self.workshop.is_running() { return None; }
+        self.workshop.tick(Instant::now(), crate::wx_services::in_battle(), |step| {
+            let result = player.get().and_then(|mut movie| movie.try_call_internal_interface(
+                "onAolaWorkshopSend", [Flash::String(step.to_string())],
+            ));
+            let Some(Flash::String(text)) = result else { return Err("游戏发包入口尚未就绪".into()); };
+            let reply: Value = serde_json::from_str(&text).map_err(|_| "无法读取游戏发送结果")?;
+            if reply["ok"] == true { return Ok(()); }
+            Err(match reply["reason"].as_str() {
+                Some("SocketUnavailable") => "游戏发包入口尚未就绪",
+                Some("NotConnected") => "游戏 Socket 已断开",
+                Some("InvalidPayload") => "游戏拒绝了发送参数",
+                _ => "游戏发送失败",
+            }.into())
+        });
+        self.workshop.next_wake()
+    }
+
     pub fn request(&mut self, generation: u64, body: &str, player: &PlayerController, game: &Window) {
-        self.queued.set(self.queued.get().saturating_sub(1));
-        if generation == 0 || generation != self.ready || generation != self.generation.get() { return; }
+        self.panel_ui.request_received();
+        if generation == 0 || generation != self.ready || generation != self.panel_ui.generation() { return; }
         let Ok(input) = serde_json::from_str::<Value>(body) else { return };
         let Some(req) = Request::parse(&input) else { return };
         if req.bridge_generation != generation { return; }
@@ -599,6 +558,10 @@ impl ToolsHost {
             })(),
             "panel.hide" | "panel.reload" => Ok(json!({})),
             "battle.auto.read" | "battle.auto.set" => Self::native_auto(player, req.command, req.payload),
+            "workshop.start" if Self::workshop_ready(player) => self.workshop.start(req.payload, Instant::now()),
+            "workshop.start" => Err("NotReady: 游戏 Socket 尚未就绪".into()),
+            "workshop.stop" => Ok(self.workshop.stop()),
+            "workshop.status" => Ok(self.workshop.status()),
             "workshop.readOwnBag" => crate::wx_features::workshop::validate(req.payload).and_then(|script| {
                 if script["canReadOwnBag"]!=true { return Err("InvalidArguments: 此文本没有单一的自身背包读取操作".into()); }
                 self.lineups.command("lineups.refresh",&json!({}),player,crate::wx_services::in_battle())
@@ -630,8 +593,8 @@ impl ToolsHost {
         self.deliver(&response);
         if success {
             match req.command {
-                "panel.hide" if self.visible => self.hide(game),
-                "panel.reload" => { if let Some(web) = &self.web { let _ = web.reload(); } }
+                "panel.hide" => self.panel_ui.send(PanelCommand::Hide),
+                "panel.reload" => self.panel_ui.send(PanelCommand::Reload),
                 _ => {}
             }
         }

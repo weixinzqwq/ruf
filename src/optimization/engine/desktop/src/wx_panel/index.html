@@ -208,10 +208,10 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
     </article>
   </div>
   <div id="messages-send" class="messages-pane" role="tabpanel" aria-labelledby="messages-tab-send" hidden>
-  <article class="card"><h2>脚本本地演练</h2>
+  <article class="card"><h2>消息发包脚本</h2>
     <label class="field">文本序列<textarea id="workshop-text" rows="6" spellcheck="false" placeholder="#time = 0.5 | #wait"></textarea></label>
-    <p class="hint">用 | 分隔指令。#send 显示命令摘要，#time 推进模拟时钟，#wait 等待模拟退场。</p>
-    <div class="row"><button class="btn primary" id="workshop-run" disabled>开始演练</button><button class="btn" id="workshop-next" hidden>模拟战斗结束</button><button class="btn" id="workshop-stop" hidden>停止</button></div>
+    <p class="hint">用 | 分隔指令。#send 发送消息，#time 等待指定秒数，#wait 等待战斗结束。</p>
+    <div class="row"><button class="btn primary" id="workshop-run" disabled>发送执行</button><button class="btn" id="workshop-validate" disabled>仅校验</button><button class="btn" id="workshop-stop" hidden>停止</button></div>
     <p class="hint" role="status" id="workshop-status"></p><ol id="workshop-steps"></ol>
     <div id="own-bag-action" hidden><button class="btn" id="own-bag-read">在游戏中读取自己的背包</button>
     <p class="hint" id="own-bag-status" role="status"></p></div>
@@ -276,13 +276,17 @@ const $ = id => document.getElementById(id);
 const pending = new Map();
 let requestNo = 0, snapshot = null, activeTab = "overview", visible = true, epoch = 0;
 let sessionVersion=0, refreshAgain=false, activeMessageTab="capture";
+let lastInputAt=0;
+function markInputActive() { lastInputAt=Date.now(); }
+document.addEventListener("input",markInputActive);
+document.addEventListener("keydown",markInputActive);
 let capturePage=null, captureSelected=null, captureQuery=0, captureWriting=false;
 let packetPage=null, packetAfter, packetHistory=[], packetQuery=0, packetWriting=false, pendingRetention=null;
 const packetSelected=new Set();
 const commandLabels = {
   "session.pause":"暂停播放","session.resume":"继续播放","panel_capture.list":"面板采集",
   "packets.page":"消息抓包","battle.snapshot":"敌方阵容","settings.patch":"游戏表现",
-  "workshop.validate":"发包演练","morph.rules.read":"形态规则","lineups.read":"阵容","assets.list":"本地资源"
+  "workshop.validate":"发包校验","workshop.start":"发包执行","morph.rules.read":"形态规则","lineups.read":"阵容","assets.list":"本地资源"
 };
 const cap = cmd => snapshot?.capabilities?.[cmd]?.available === true;
 function notify(message) { $("notice").textContent = message; $("notice").hidden = !message; }
@@ -409,7 +413,8 @@ const presentationOptions = {
   skipPetSwitchAnimations:"跳过替换动画及替换特效",
   battleInputNormalFps:"选技能时恢复原版帧率（防回合倒计时过快）"
 };
-let rehearsal=null, workshopVersion=0;
+let workshopVersion=0, workshopState="idle", workshopBusy=false, workshopStepsSignature="";
+let workshopStatusRequest=null;
 let ownBagText=null, ownBagPending=false, ownBagCapture=null;
 function clearOwnBagAction() {
   ownBagText=null; ownBagPending=false; ownBagCapture=null; $("own-bag-action").hidden=true; $("own-bag-status").textContent="";
@@ -421,7 +426,7 @@ function showOwnBagRead(result) {
     result.stage==="ready" && result.current ? "已核对当前背包，共 "+result.current.pets.length+" 只亚比" :
     result.message || "请在战外打开自己的背包";
 }
-$("workshop-text").oninput=()=>{clearOwnBagAction(); updatePacketControls();};
+$("workshop-text").oninput=()=>{markInputActive(); clearOwnBagAction(); workshopTextButtons();};
 $("own-bag-read").onclick=operation(async()=>{
   const text=ownBagText,version=sessionVersion;
   if(!text || text!==$("workshop-text").value) return;
@@ -436,10 +441,10 @@ const lineupSections={order:"背包顺序",cards:"魂卡",artifacts:"魂器",key
 function resetGameTools() {
   ++lineupQuery; ++themeQuery; lineupWriting=false; lineupState=null; themeEditing=false;
   clearOwnBagAction();
-  $("workshop-steps").replaceChildren();
   $("game-panel-status").textContent=""; $("theme-status").textContent="";
   $("game-panel-url").value=""; $("game-panel-cls").value="";
-  gamePanelEntries=[]; updateGamePanelOpen();
+  gamePanelEntries=[]; gamePanelsLoaded=false; updateGamePanelOpen();
+  $("game-panels").replaceChildren(); delete $("game-panels").dataset.items;
   $("lineup-name").value=""; showLineup(null);
 }
 function selectOptions(id, entries) {
@@ -491,47 +496,93 @@ $("lineup-read").onclick=operation(()=>changeLineup("refresh",{}));
 $("lineup-name").oninput=lineupButtons;
 $("lineup-save").onclick=operation(()=>changeLineup("save",{name:$("lineup-name").value.trim()}));
 $("lineup-restore").onclick=operation(()=>changeLineup("restore",{name:$("lineup-plans").value,section:$("lineup-section").value}));
-function resetWorkshop(message="") {
-  rehearsal=null; ++workshopVersion;
-  $("workshop-status").textContent=message; $("workshop-next").hidden=true; $("workshop-stop").hidden=true;
-  $("workshop-run").disabled=!cap("workshop.validate"); $("workshop-text").disabled=false;
-  updatePacketControls();
+function workshopTextButtons() {
+  const text=$("workshop-text"), editable=!text.disabled && text.value.length>0;
+  setButton("packet-clear-text",editable);
+  setButton("workshop-run",editable && cap("workshop.start"),snapshot?.capabilities?.["workshop.start"]?.reason);
+  setButton("workshop-validate",editable && cap("workshop.validate"));
 }
-function advanceWorkshop() {
-  while(rehearsal && rehearsal.at<rehearsal.steps.length) {
-    const step=rehearsal.steps[rehearsal.at++], row=document.createElement("li");
-    let detail;
-    if(step.kind==="wait") detail="等待模拟退场";
-    else if(step.kind==="delay"){rehearsal.seconds+=step.seconds; detail="经过 "+step.seconds+" 秒";}
-    else {
-      rehearsal.seconds=Math.max(rehearsal.seconds,rehearsal.nextMessage);
-      rehearsal.nextMessage=rehearsal.seconds+0.2;
-      detail=step.id+" / "+step.cmd+" · "+step.fields+" 个参数";
-    }
-    row.textContent="第 "+step.line+" 行 · "+Number(rehearsal.seconds.toFixed(3))+" 秒 · "+detail;
-    $("workshop-steps").append(row);
-    if(step.kind==="wait"){ $("workshop-next").hidden=false; $("workshop-status").textContent=detail; return; }
+function workshopButtons() {
+  const running=workshopState==="running", locked=workshopBusy || running;
+  if($("workshop-text").disabled!==locked) {
+    $("workshop-text").disabled=locked;
+    updatePacketControls();
+  } else workshopTextButtons();
+  $("workshop-stop").hidden=!running;
+  setButton("workshop-stop",running && !workshopBusy && cap("workshop.stop"));
+}
+function renderWorkshopSteps(steps) {
+  const signature=JSON.stringify(steps);
+  if(signature===workshopStepsSignature) return;
+  workshopStepsSignature=signature;
+  const statuses={pending:"待执行",sent:"已发送",delaying:"等待延时",waiting:"等待战斗结束",done:"已完成",failed:"失败"};
+  $("workshop-steps").replaceChildren(...steps.map(step=>{
+    const row=document.createElement("li");
+    const detail=step.kind==="wait" ? "等待退场" : step.kind==="delay" ? "等待 "+step.seconds+" 秒" :
+      step.id+" / "+step.cmd+(step.fields==null ? "" : " · "+step.fields+" 个参数");
+    row.textContent=["第 "+step.line+" 行",detail,statuses[step.status],step.reason].filter(Boolean).join(" · ");
+    return row;
+  }));
+}
+function showWorkshopStatus(status) {
+  workshopState=status.state;
+  const labels={running:"正在执行",finished:"执行完成",stopped:"已停止",failed:"执行失败"};
+  const waiting={delay:"等待延时",battle:"等待战斗结束"};
+  $("workshop-status").textContent=[waiting[status.waiting] || labels[status.state],
+    status.state==="running" && status.step ? "第 "+status.step+" 步" : "",
+    status.sent ? "已发送 "+status.sent+" 条" : "",status.reason].filter(Boolean).join(" · ");
+  renderWorkshopSteps(status.results || []);
+  workshopButtons();
+}
+function resetWorkshop() {
+  ++workshopVersion; workshopBusy=false;
+  showWorkshopStatus({state:"idle",results:[]});
+}
+async function changeWorkshop(action) {
+  if(workshopBusy) return;
+  const version=++workshopVersion, text=$("workshop-text").value;
+  if(action!=="stop") {
+    clearOwnBagAction(); renderWorkshopSteps([]); $("workshop-status").textContent="";
   }
-  resetWorkshop("演练完成");
-}
-$("workshop-run").onclick=operation(async()=>{
-  clearOwnBagAction();
-  const id=++workshopVersion; $("workshop-steps").replaceChildren(); $("workshop-status").textContent="";
-  $("workshop-run").disabled=true; $("workshop-text").disabled=true;
-  updatePacketControls();
+  workshopBusy=true; workshopButtons();
   try {
-    const result=await command("workshop.validate",{text:$("workshop-text").value});
-    if(id!==workshopVersion) return;
-    if(result.canReadOwnBag && cap("workshop.readOwnBag")) {
-      ownBagText=$("workshop-text").value; $("own-bag-action").hidden=false; $("own-bag-read").disabled=false;
-      $("own-bag-status").textContent="在战外打开自己的背包后可执行，游戏将读取两次以核对结果。";
+    const result=await command("workshop."+action,action==="stop" ? {} : {text});
+    if(version!==workshopVersion) return;
+    if(action!=="validate") {
+      showWorkshopStatus(result);
+    } else {
+      $("workshop-status").textContent="校验通过";
+      renderWorkshopSteps(result.steps);
+      if(result.canReadOwnBag && cap("workshop.readOwnBag")) {
+        ownBagText=text; $("own-bag-action").hidden=false; $("own-bag-read").disabled=false;
+        $("own-bag-status").textContent="在战外打开自己的背包后可执行，游戏将读取两次以核对结果。";
+      }
     }
-    rehearsal={steps:result.steps,at:0,seconds:0,nextMessage:0}; $("workshop-stop").hidden=false; advanceWorkshop();
-  } catch(e){if(id===workshopVersion) resetWorkshop(e.message);}
-});
-$("workshop-stop").onclick=()=>resetWorkshop("演练已停止");
-$("workshop-next").onclick=()=>{ if(rehearsal){$("workshop-next").hidden=true; advanceWorkshop();} };
-let gamePanelEntries=[];
+  } catch(e) {
+    if(version===workshopVersion) $("workshop-status").textContent=e.message;
+  } finally {
+    if(version===workshopVersion){workshopBusy=false; workshopButtons();}
+  }
+}
+async function readWorkshopStatus() {
+  const running=workshopState==="running" || snapshot?.workshopRunning===true;
+  const version=workshopVersion;
+  if(!running || workshopBusy || workshopStatusRequest===version || !cap("workshop.status")) return;
+  workshopStatusRequest=version;
+  try {
+    const status=await command("workshop.status");
+    if(version!==workshopVersion) return;
+    showWorkshopStatus(status);
+  } catch(e) {
+    if(version===workshopVersion && visible) notify(e.message);
+  } finally {
+    if(workshopStatusRequest===version) workshopStatusRequest=null;
+  }
+}
+$("workshop-run").onclick=operation(()=>changeWorkshop("start"));
+$("workshop-validate").onclick=operation(()=>changeWorkshop("validate"));
+$("workshop-stop").onclick=operation(()=>changeWorkshop("stop"));
+let gamePanelEntries=[], gamePanelsLoaded=false;
 function enteredGamePanel() {
   return {url:$("game-panel-url").value.trim(),cls:$("game-panel-cls").value.trim()};
 }
@@ -550,20 +601,24 @@ async function openGamePanel(payload) {
 $("game-panel-open").onclick=operation(()=>openGamePanel(enteredGamePanel()));
 for(const id of ["game-panel-url","game-panel-cls"]) $(id).oninput=updateGamePanelOpen;
 async function readGamePanels() {
-  $("workshop-run").disabled=$("workshop-text").disabled || !cap("workshop.validate");
   const version=sessionVersion;
   if(ownBagPending && cap("lineups.read")){
     const text=ownBagText, result=await command("lineups.read");
     if(version===sessionVersion && text===ownBagText) showOwnBagRead(ownBagCapture && result.captureId!==ownBagCapture ?
       {stage:"unavailable",message:"本次背包读取已结束或切换"} : result);
   }
+  if(version!==sessionVersion) return;
   if(!cap("game.panels")){
-    gamePanelEntries=[]; updateGamePanelOpen();
+    gamePanelEntries=[]; gamePanelsLoaded=false; updateGamePanelOpen();
     $("game-panels").replaceChildren(); delete $("game-panels").dataset.items; return;
   }
-  const {panels}=await command("game.panels");
-  if(version!==sessionVersion) return;
-  gamePanelEntries=panels; updateGamePanelOpen();
+  if(!gamePanelsLoaded) {
+    const {panels}=await command("game.panels");
+    if(version!==sessionVersion) return;
+    gamePanelEntries=panels; gamePanelsLoaded=true;
+  }
+  const panels=gamePanelEntries;
+  updateGamePanelOpen();
   const container=$("game-panels");
   const signature=JSON.stringify([cap("game.panel.open"),panels]);
   if(signature===container.dataset.items) return;
@@ -837,7 +892,10 @@ function importMorph(text) {
   draft.rules=imported; morphDirty=true; $("morph-search").value="";
   fillMorphForm(); renderMorphRows(); toggleMorphImport(false);
 }
-$("morph-search").oninput=renderMorphRows;
+let morphSearchTimer;
+$("morph-search").oninput=()=>{
+  clearTimeout(morphSearchTimer); morphSearchTimer=setTimeout(renderMorphRows,120);
+};
 for(const key of morphKeys) $("m-"+key).oninput=()=>{formDirty=true;updateMorphButtons();};
 for(const id of ["morph-enabled","morph-enemy"]) $(id).onchange=()=>{morphDirty=true;updateMorphButtons();};
 $("morph-add").onclick=operation(()=>applyForm());
@@ -967,7 +1025,7 @@ function updatePacketControls() {
   setButton("packet-copy",selected.length>0 && !packetWriting);
   setButton("packet-insert",selected.length>0 && selected.every(row=>row.exportable) &&
     cap("packets.export") && !packetWriting && !$("workshop-text").disabled, "所选消息均须支持插入");
-  setButton("packet-clear-text",$("workshop-text").value.length>0);
+  workshopTextButtons();
   all.disabled=!selectable.length || packetWriting;
   all.checked=selectable.length>0 && selected.length===selectable.length;
   all.indeterminate=selected.length>0 && !all.checked;
@@ -1094,8 +1152,7 @@ $("packet-insert").onclick=operation(async()=>{
   }
 });
 $("packet-clear-text").onclick=()=>{
-  if($("workshop-text").disabled) resetWorkshop();
-  writeWorkshopText("");
+  if(!$("workshop-text").disabled) writeWorkshopText("");
 };
 $("packet-older").onclick=operation(async()=>{
   const next=packetPage?.nextAfter;
@@ -1199,6 +1256,8 @@ async function refresh() {
   busy=true;
   try {
     if(!await updateSession()) return;
+    workshopButtons();
+    void readWorkshopStatus();
     if(activeTab==="capture") await readCapture();
     else if(activeTab==="messages") {
       if(activeMessageTab==="capture") await readPackets();
@@ -1243,13 +1302,16 @@ function activate(id) {
 }
 document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>activate(b.dataset.tab));
 $("hide").onclick=operation(()=>command("panel.hide"));
-$("refresh").onclick=operation(()=>refresh());
+$("refresh").onclick=()=>{notify("");gamePanelsLoaded=false;requestRefresh();};
 $("play").onclick=operation(async()=>{setButton("play",false);try{await command(snapshot.playing ? "session.pause" : "session.resume");await updateSession();}finally{showOverview();}});
 window.wxVisible=value=>{visible=Boolean(value);if(visible)void refresh();};
 document.addEventListener("keydown",e=>{if(e.key==="F8" && !e.repeat && !e.isComposing && snapshot){e.preventDefault();void operation(()=>command("panel.hide"))();}});
 window.addEventListener("wx-ready",()=>void refresh()); document.addEventListener("visibilitychange",()=>{if(!document.hidden)void refresh();});
-const timer=setInterval(()=>void refresh(),1000);
-window.addEventListener("pagehide",()=>{clearInterval(timer);for(const [k,e] of pending){clearTimeout(e.timer);e.reject(new Error("工具页已关闭。"));pending.delete(k);}});
+const timer=setInterval(()=>{
+  if(Date.now()-lastInputAt<1500 && document.activeElement?.matches("input,textarea")) return;
+  void refresh();
+},1000);
+window.addEventListener("pagehide",()=>{clearInterval(timer);clearTimeout(morphSearchTimer);for(const [k,e] of pending){clearTimeout(e.timer);e.reject(new Error("工具页已关闭。"));pending.delete(k);}});
 void refresh();
 </script>
 </body>
