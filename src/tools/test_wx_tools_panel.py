@@ -1,6 +1,7 @@
 """Exercise the embedded Wx tools page in offline Chromium using synthetic IPC."""
 from pathlib import Path
 import json
+import re
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -395,61 +396,102 @@ def morph(page, fixture):
     expect(imported).to_have_count(0)
 
 
-def opponent(owner, name, hp):
-    ability_names = ["生命", "攻击", "防御", "特攻", "特防", "速度"]
-    pet = {
-        "uqi": 88, "slotId": 1, "raceId": 124891, "viewId": 124891, "name": name, "nickname": name,
+def enemy_pet(slot, name, hp, abilities):
+    return {
+        "uqi": 87 + slot, "slotId": slot, "raceId": 124891, "viewId": 124891, "name": name,
         "level": 100, "currentHp": hp, "maximumHp": 701,
-        "abilities": [{"field": f"ea{n}", "name": stat, "total": 210 + n, "segments": [200, 10 + n]}
-                      for n, stat in enumerate(ability_names)],
+        "abilities": [{"name": stat, "total": total} for stat, total in abilities.items()],
         "skills": [{"id": 88, "name": "离线招式", "pp": 13, "cd": 2}],
-        "loadout": {"equipment": {"state": "known", "items": [{"id": 10227, "instanceId": 531,
-                                                               "details": "夹具装备详情"}, {"id": 0}]},
-                    "soul-card": {"state": "empty", "items": [{"id": 0}, {"id": 0}]},
-                    "soul-artifact": {"state": "invalid", "items": []},
-                    "crystal-key": {"state": "notProvided", "items": []}},
     }
+
+
+def opponent(owner, pets):
     return {"state": "active", "battleUniqueId": f"fixture-{owner}", "selfPmmId": 700,
-            "lastCommand": "2401", "enemy": {"pmmId": owner, "pets": [pet]}}
+            "lastCommand": "2401", "enemy": {"pmmId": owner, "pets": pets}}
 
 
 def battle(page, fixture):
     enemy = page.locator("#enemy-pets")
-    fixture.battle = opponent(-101, "离线敌宠甲", 234)
+    cards = enemy.locator(".enemy-pet")
+    summary = page.locator("#enemy-summary")
+    rows = summary.locator(".enemy-summary-row")
+    first = enemy_pet(1, "离线敌宠甲", 234, {"攻击": 300, "特攻": 220, "防御": 100, "特防": 180, "速度": 215})
+    first["loadout"] = {
+        "equipment": {"state": "known", "items": [{"id": 10227, "details": "夹具装备详情"}, {"id": 0}]},
+        "soul-card": {"state": "known", "items": [{"id": 1}, {"id": 0}]},
+        "soul-artifact": {"state": "invalid", "items": []},
+        "crystal-key": {"state": "notProvided", "items": []},
+    }
+    second = enemy_pet(2, "离线敌宠乙", 413, {"攻击": 180, "特攻": 90, "防御": 170, "特防": 240})
+    fixture.battle = opponent(-101, [first, second])
     page.locator("[data-tab=battle]").click()
     expect(page.locator("#battle")).not_to_contain_text("战斗记录")
     page.locator("#battle-attributes").click()
-    for text in ("离线敌宠甲", "HP 234 / 701", "生命 210", "攻击 211", "防御 212",
-                 "特攻 213", "特防 214", "速度 215", "离线招式 · PP 13 · CD 2"):
-        expect(enemy).to_contain_text(text)
-    page.wait_for_function("""() => document.querySelector('#enemy-pets img[src$="/pet/124891.png"]')?.naturalWidth > 0""")
+    expect(cards).to_have_count(2)
+    for text in ("离线敌宠甲", "Lv.100 · 槽1", "HP: 234/701", "离线招式 13/2"):
+        expect(cards.first).to_contain_text(text)
+    for text in ("普攻: 300", "特攻: 220", "普防: 100", "特防: 180", "速度: 215"):
+        expect(rows.first).to_contain_text(text)
+    for group in (enemy, summary):
+        expect(group.locator(".top-atk")).to_have_text([re.compile("离线敌宠甲")])
+        expect(group.locator(".top-def")).to_have_text([re.compile("离线敌宠乙")])
+    page.wait_for_function("""() => document.querySelector('#enemy-pets .enemy-avatar')?.naturalWidth > 0""")
+
+    fixture.battle = opponent(-101, [
+        first, second,
+        enemy_pet(3, "离线敌宠丙", 390, {"普攻": 210, "特攻": 310, "普防": 265, "特防": 145}),
+        enemy_pet(4, "长名字换行检查离线敌宠丁", 398, {"攻击": 490, "特攻": 15, "防御": 340, "特防": 30}),
+        enemy_pet(5, "离线敌宠戊", 320, {"普攻": 0}),
+        enemy_pet(6, "离线敌宠己", None, {}),
+    ])
+    expect(cards).to_have_count(6)
+    expect(rows).to_have_count(6)
+    expect(enemy).to_have_class("enemy-grid")
+    assert enemy.evaluate("""grid => {
+      const rects = [...grid.children].map(card => card.getBoundingClientRect());
+      const root = document.documentElement;
+      return getComputedStyle(grid).gridTemplateColumns.split(" ").length === 6 &&
+        rects.every((rect, index) => rect.top === rects[0].top &&
+          (index === 0 || rect.left >= rects[index - 1].right)) &&
+        grid.scrollWidth <= grid.clientWidth && root.scrollWidth <= root.clientWidth;
+    }""")
+    for group in (enemy, summary):
+        expect(group.locator(".top-atk")).to_have_count(2)
+        expect(group.locator(".top-def")).to_have_count(2)
+        both = group.locator(".top-atk.top-def")
+        expect(both).to_contain_text("离线敌宠丙")
+        expect(both).to_have_css("border-top-color", "rgb(220, 38, 38)")
+        expect(both).to_have_css("box-shadow", re.compile(r"rgb\(37, 99, 235\).*inset"))
+    expect(rows.nth(4)).to_contain_text("普攻: 0")
+    expect(rows.nth(5)).to_contain_text("普攻: —")
 
     page.locator("#battle-config").click()
-    for category in ("装备", "魂卡"):
-        group = enemy.locator(".row").filter(has=page.get_by_text(category, exact=True))
-        expect(group.get_by_text("空", exact=True)).to_have_count(1)
-    expect(enemy).not_to_contain_text("#0")
-    expect(enemy).not_to_contain_text("#10227")
-    for text in ("装备", "魂卡", "魂器", "晶钥", "空", "无法解析", "尚未收到"):
-        expect(enemy).to_contain_text(text)
-    icon = enemy.locator('img[src$="/equipment/10227.png"]')
-    expect(icon).to_have_attribute("title", "鹿鸣仙风王者战剑LV3\n夹具装备详情")
+    expect(summary).to_have_count(0)
+    expect(enemy.locator(".top-atk.top-def")).to_contain_text("离线敌宠丙")
+    for text in ("装备", "魂卡", "魂器", "晶钥", "#0", "#10227", "离线招式"):
+        expect(enemy).not_to_contain_text(text)
+    config = cards.first.locator(".enemy-config-row")
+    expect(config.locator("img")).to_have_count(2)
+    icon = config.locator('img[src$="/equipment/10227.png"]')
+    expect(icon).to_have_attribute("title", "装备 · 鹿鸣仙风王者战剑LV3\n夹具装备详情")
     expect(icon).to_have_attribute("alt", "鹿鸣仙风王者战剑LV3")
-    page.wait_for_function("""() => document.querySelector('#enemy-pets img[src$="/equipment/10227.png"]')?.naturalWidth > 0""")
-    expect(enemy).not_to_contain_text("离线招式")
+    expect(config.locator('img[src$="/soul-card/1.png"]')).to_have_attribute("title", re.compile(r"^魂卡 · .+"))
+    expect(cards.nth(1).locator(".enemy-config-row")).to_have_text("暂无配置")
+    page.wait_for_function("""() => document.querySelector('#enemy-pets .enemy-config-row img')?.naturalWidth > 0""")
 
-    fixture.battle = opponent(701, "离线敌宠乙", 413)
+    fixture.battle = opponent(701, [enemy_pet(1, "换局敌宠", 413, {})])
     switch_session(page, fixture, "fixture-pvp")
     page.locator("#battle-attributes").click()
-    expect(enemy).to_contain_text("离线敌宠乙")
-    expect(enemy).to_contain_text("413")
+    expect(enemy).to_contain_text("换局敌宠")
+    expect(enemy).to_contain_text("HP: 413/701")
     expect(enemy).not_to_contain_text("离线敌宠甲")
+    expect(page.locator("#battle .top-atk, #battle .top-def")).to_have_count(0)
 
     fixture.battle = None
     switch_session(page, fixture, "fixture-spectator")
-    expect(enemy).not_to_contain_text("离线敌宠乙")
-    page.locator("#battle-config").click()
     expect(enemy).to_have_text("等待可识别的敌方阵容")
+    expect(enemy).not_to_have_class(re.compile(r"\benemy-grid\b"))
+    expect(summary).to_have_count(0)
 
 
 def local_file(route):
@@ -459,7 +501,8 @@ def local_file(route):
     if url.netloc == "wx.localhost":
         if url.path == "/battle-assets/names.json":
             return route.fulfill(path=ASSETS / "names.json", content_type="application/json")
-        if url.path in {"/battle-assets/pet/124891.png", "/battle-assets/equipment/10227.png"}:
+        if url.path in {"/battle-assets/pet/124891.png", "/battle-assets/equipment/10227.png",
+                        "/battle-assets/soul-card/1.png"}:
             return route.fulfill(path=ASSETS / url.path.removeprefix("/battle-assets/"), content_type="image/png")
     return route.abort()
 
@@ -509,7 +552,7 @@ def main():
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(channel="msedge", headless=True,
                                           args=["--disable-background-networking", "--no-proxy-server", "--disable-gpu"])
-        context = browser.new_context(offline=True, locale="zh-CN", viewport={"width": 680, "height": 580})
+        context = browser.new_context(offline=True, locale="zh-CN", viewport={"width": 800, "height": 1000})
         context.route("**/*", local_file)
         context.expose_function("fixtureRequest", fixture.request)
         context.add_init_script(BRIDGE)

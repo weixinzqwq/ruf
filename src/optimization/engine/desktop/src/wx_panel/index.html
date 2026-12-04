@@ -19,7 +19,7 @@ button,summary{cursor:pointer}
 button:disabled{cursor:default;opacity:.53}
 :where(button,select,input,textarea,summary):focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 [hidden]{display:none!important}
-.shell{min-height:100vh;display:grid;grid-template-columns:146px minmax(0,1fr)}
+.shell{min-height:100vh;display:grid;grid-template-columns:116px minmax(0,1fr)}
 .rail{position:sticky;top:0;align-self:start;height:100vh;display:flex;flex-direction:column;overflow-y:auto;padding:23px 12px 14px;background:#fff;border-right:1px solid var(--line)}
 .rail h1{margin:0 0 24px 9px;font-size:21px;line-height:1.25;letter-spacing:-.5px;color:#20344f}
 nav{display:grid;gap:4px}
@@ -31,7 +31,7 @@ nav button[aria-current=page]::before{content:"";position:absolute;left:5px;top:
 .rail-footer{margin-top:auto;padding-top:16px}
 .hide-window{width:100%;padding:6px 8px;display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:12px}
 kbd{font:11px/1.4 "IBM Plex Mono",Consolas,monospace;color:var(--sub);border:1px solid var(--line);border-radius:3px;padding:0 4px}
-main{width:100%;max-width:1220px;min-width:0;padding:20px clamp(14px,2.5vw,30px) 28px;margin:0 auto}
+main{width:100%;min-width:0;padding:14px 16px 24px;margin:0 auto}
 section{display:grid;align-items:start;gap:14px}
 .card{min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--paper);padding:16px 18px}
 h2{font-size:18px;line-height:1.4;margin:0 0 12px}
@@ -78,10 +78,24 @@ details>summary{color:var(--blue);font-size:13px;font-weight:600}
 .btn.danger:not(:disabled):hover{background:#952635}
 .btn[aria-pressed=true]:not(.danger){background:var(--wash);border-color:var(--blue);color:var(--blue)}
 .messages-pane{display:grid;gap:14px}
-.enemy-pet{border-top:1px solid var(--line);padding:12px 0}
-.enemy-pet h3,.enemy-pet p{margin:4px 0}
-.enemy-pet img{width:38px;height:38px;object-fit:contain;flex:none}
-.enemy-ability{display:inline-block;margin:3px 12px 3px 0;font-size:13px}
+#enemy-pets.enemy-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;align-items:stretch}
+.enemy-pet{display:flex;flex-direction:column;gap:5px;min-width:0;border:2px solid var(--line);border-radius:7px;padding:6px;background:#f9fbfe;font-size:11px;line-height:1.35}
+.enemy-pet.top-atk{border-color:#dc2626;background:#fff8f8}
+.enemy-pet.top-def{border-color:#2563eb;background:#f5f9ff}
+.enemy-pet.top-atk.top-def{border-color:#dc2626;box-shadow:inset 0 0 0 2px #2563eb}
+.enemy-avatar{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:5px;display:block}
+.enemy-pet h3{margin:0;font-size:11.5px;line-height:1.3;overflow-wrap:anywhere}
+.enemy-meta{font-size:10.5px;color:var(--sub);overflow-wrap:anywhere}
+.enemy-hp{margin:0;font-size:11px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.enemy-skills{display:grid;gap:3px;border-top:1px solid #e7ecf3;padding-top:4px}
+.enemy-skill{margin:0;font-size:10.5px;line-height:1.3;overflow-wrap:anywhere}
+.enemy-config-row{display:flex;flex-wrap:wrap;align-items:center;gap:3px;border-top:1px solid #e7ecf3;padding-top:5px}
+.enemy-config-row img{width:26px;height:26px;object-fit:contain;flex:none}
+.enemy-summary{margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:7px;background:#f5f7fb;display:grid;gap:4px;font-size:11.5px;line-height:1.45;font-variant-numeric:tabular-nums}
+.enemy-summary-row{padding:2px 6px;border-radius:4px;border:1.5px solid transparent;overflow-wrap:anywhere}
+.enemy-summary-row.top-atk{border-color:#dc2626;background:#fff5f5}
+.enemy-summary-row.top-def{border-color:#2563eb;background:#eff6ff}
+.enemy-summary-row.top-atk.top-def{border-color:#dc2626;box-shadow:inset 0 0 0 1.5px #2563eb}
 #battle .btn[aria-pressed=true]{background:var(--wash);border-color:var(--blue);color:var(--blue)}
 .note{position:sticky;top:8px;z-index:1;margin:0 0 10px;padding:8px 10px;background:#fff3df;color:#73431c;border:1px solid #edcca0;border-radius:5px;font-size:12px;overflow-wrap:anywhere}
 #patch-version-note{position:static;grid-column:1/-1;margin:0;white-space:pre-line}
@@ -1167,7 +1181,6 @@ $("packet-latest").onclick=operation(async()=>{
 });
 let battleView="attributes", enemyDetails=null, enemyRevision="", itemNames=null, namesRequest=null;
 const loadoutNames={"equipment":"装备","soul-card":"魂卡","soul-artifact":"魂器","crystal-key":"晶钥"};
-const groupStates={empty:"空",notProvided:"尚未收到",invalid:"无法解析"};
 function resetBattle() {
   enemyDetails=null; enemyRevision=""; renderEnemy();
 }
@@ -1182,53 +1195,95 @@ function battleImage(category,id) {
   img.onerror=()=>img.hidden=true;
   img.src="/battle-assets/"+category+"/"+id+".png"; return img;
 }
+function abilityValue(pet,names) {
+  const ability=(pet.abilities || []).find(entry=>names.includes(entry.name));
+  return Number.isFinite(ability?.total) ? ability.total : null;
+}
+function petSums(pet) {
+  const atk=abilityValue(pet,["攻击","普攻"]), spa=abilityValue(pet,["特攻"]);
+  const def=abilityValue(pet,["防御","普防"]), spd=abilityValue(pet,["特防"]);
+  const spe=abilityValue(pet,["速度"]);
+  return {
+    atk, spa, def, spd, spe,
+    atkSum:(atk!=null || spa!=null) ? (atk ?? 0)+(spa ?? 0) : null,
+    defSum:(def!=null || spd!=null) ? (def ?? 0)+(spd ?? 0) : null,
+  };
+}
 function petAttributes(card,pet) {
-  card.append(battleText("p","HP "+(pet.currentHp ?? "—")+" / "+(pet.maximumHp ?? "—")));
-  const stats=document.createElement("div");
-  for(const ability of pet.abilities || []) {
-    const node=battleText("span",ability.name+" "+(ability.total ?? "—"),"enemy-ability");
-    if(Array.isArray(ability.segments)) node.title=ability.segments.join(" + ");
-    stats.append(node);
-  }
-  card.append(stats);
-  for(const skill of pet.skills || []) {
-    card.append(battleText("p",(skill.name || "技能 "+(skill.id ?? "—"))+" · PP "+(skill.pp ?? "—")+" · CD "+(skill.cd ?? "—")));
+  card.append(battleText("p","HP: "+(pet.currentHp ?? "—")+"/"+(pet.maximumHp ?? "—"),"enemy-hp"));
+  if(pet.skills?.length) {
+    const skills=document.createElement("div"); skills.className="enemy-skills";
+    for(const skill of pet.skills) {
+      const pp=skill.pp ?? "—", cd=skill.cd ?? "—";
+      const line=battleText("p",(skill.name || "技能 "+(skill.id ?? "—"))+" "+pp+"/"+cd,"enemy-skill");
+      line.title=`PP ${pp} · CD ${cd}`;
+      skills.append(line);
+    }
+    card.append(skills);
   }
 }
 function petConfiguration(card,pet) {
+  const row=document.createElement("div"); row.className="enemy-config-row";
   for(const [category,label] of Object.entries(loadoutNames)) {
-    const group=pet.loadout?.[category], line=document.createElement("div"); line.className="row";
-    line.append(battleText("strong",label)); card.append(line);
-    if(group?.state!=="known" || !group.items?.length) { line.append(battleText("span",groupStates[group?.state] || "尚未收到","hint")); continue; }
+    const group=pet.loadout?.[category];
+    if(group?.state!=="known" || !group.items?.length) continue;
     for(const entry of group.items) {
-      if(entry.id===0) { line.append(battleText("span","空","hint")); continue; }
       const icon=battleImage(category,entry.id);
       if(!icon) continue;
       const name=itemNames?.[category+":"+entry.id];
       const detail=entry.details ? (typeof entry.details==="string" ? entry.details : JSON.stringify(entry.details)) : "";
-      const tip=[name, detail].filter(Boolean).join("\n");
-      if(tip) icon.title=tip;
+      icon.title=[name ? `${label} · ${name}` : label,detail].filter(Boolean).join("\n");
       if(name) icon.alt=name;
-      line.append(icon);
+      row.append(icon);
     }
   }
+  if(!row.childElementCount) row.append(battleText("span","暂无配置","hint"));
+  card.append(row);
 }
 function renderEnemy() {
-  const container=$("enemy-pets"), pets=enemyDetails?.enemy?.pets, cards=[];
-  for(const pet of pets || []) {
+  const container=$("enemy-pets"), pets=enemyDetails?.enemy?.pets || [];
+  const statsList=pets.map(petSums);
+  const maxAtk=Math.max(...statsList.map(stats=>stats.atkSum ?? -Infinity));
+  const maxDef=Math.max(...statsList.map(stats=>stats.defSum ?? -Infinity));
+  const cards=[], summaryRows=[];
+  pets.forEach((pet,index)=>{
+    const stats=statsList[index];
+    const topAtk=stats.atkSum!=null && stats.atkSum===maxAtk;
+    const topDef=stats.defSum!=null && stats.defSum===maxDef;
     const card=document.createElement("div"); card.className="enemy-pet";
-    const heading=document.createElement("div"); heading.className="row";
-    const icon=battleImage("pet",pet.raceId); if(icon) heading.append(icon);
-    heading.append(battleText("h3",pet.nickname || pet.name || "亚比 "+(pet.raceId ?? "—")));
-    if(pet.nickname && pet.name && pet.nickname!==pet.name) heading.append(battleText("span",pet.name,"hint"));
-    if(pet.level!=null) heading.append(battleText("span","Lv."+pet.level,"hint"));
-    if(pet.slotId!=null) heading.append(battleText("span","槽位 "+pet.slotId,"hint"));
+    if(topAtk) card.classList.add("top-atk");
+    if(topDef) card.classList.add("top-def");
+    const icon=battleImage("pet",pet.raceId);
+    if(icon) { icon.className="enemy-avatar"; card.append(icon); }
+    const label=pet.nickname || pet.name || "亚比 "+(pet.raceId ?? "—");
+    const heading=battleText("h3",label);
+    if(pet.name && pet.name!==label) heading.title=pet.name;
     card.append(heading);
-    if(battleView==="attributes") petAttributes(card,pet); else petConfiguration(card,pet);
+    const meta=[pet.level!=null ? "Lv."+pet.level : "",pet.slotId!=null ? "槽"+pet.slotId : ""].filter(Boolean).join(" · ");
+    if(meta) card.append(battleText("div",meta,"enemy-meta"));
+    if(battleView==="attributes") {
+      petAttributes(card,pet);
+      const line=battleText("div",
+        `${label}  普攻: ${stats.atk ?? "—"}  特攻: ${stats.spa ?? "—"}  普防: ${stats.def ?? "—"}  特防: ${stats.spd ?? "—"}  速度: ${stats.spe ?? "—"}`,
+        "enemy-summary-row");
+      if(topAtk) line.classList.add("top-atk");
+      if(topDef) line.classList.add("top-def");
+      summaryRows.push(line);
+    } else {
+      petConfiguration(card,pet);
+    }
     cards.push(card);
-  }
+  });
+  container.classList.toggle("enemy-grid",cards.length>0);
   container.replaceChildren(...cards);
-  if(!cards.length) container.textContent=enemyDetails?.state==="ended" ? "战斗已结束" : "等待可识别的敌方阵容";
+  $("enemy-summary")?.remove();
+  if(!cards.length) {
+    container.textContent=enemyDetails?.state==="ended" ? "战斗已结束" : "等待可识别的敌方阵容";
+  } else if(summaryRows.length) {
+    const summary=document.createElement("div"); summary.id="enemy-summary"; summary.className="enemy-summary";
+    summary.append(...summaryRows);
+    container.after(summary);
+  }
 }
 function setBattleView(view) {
   battleView=view;
@@ -1243,7 +1298,7 @@ function setBattleView(view) {
 $("battle-attributes").onclick=()=>setBattleView("attributes");
 $("battle-config").onclick=()=>setBattleView("config");
 async function readBattle() {
-  if (!cap("battle.snapshot")) { $("enemy-pets").textContent="战况数据未就绪"; return; }
+  if (!cap("battle.snapshot")) { resetBattle(); $("enemy-pets").textContent="战况数据未就绪"; return; }
   const view=epoch, version=sessionVersion;
   const battle=await command("battle.snapshot");
   if(view!==epoch || version!==sessionVersion || activeTab!=="battle") return;

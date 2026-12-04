@@ -207,7 +207,7 @@ fn create_panel_window(instance: HINSTANCE, notifier: &Commands) -> anyhow::Resu
         ..Default::default()
     };
     if unsafe { RegisterClassW(&class) } == 0 { return Err(io::Error::last_os_error().into()); }
-    let (width, height) = outer_size(680, 580, unsafe { GetDpiForSystem() });
+    let (width, height) = outer_size(800, 1000, unsafe { GetDpiForSystem() });
     let hwnd = unsafe {
         CreateWindowExW(0, class.lpszClassName, w!("功能面板"), STYLE, CW_USEDEFAULT, CW_USEDEFAULT,
             width, height, null_mut(), null_mut(), instance, notifier as *const Commands as _)
