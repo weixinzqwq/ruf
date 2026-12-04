@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
-use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F8;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
@@ -207,7 +207,8 @@ fn create_panel_window(instance: HINSTANCE, notifier: &Commands) -> anyhow::Resu
         ..Default::default()
     };
     if unsafe { RegisterClassW(&class) } == 0 { return Err(io::Error::last_os_error().into()); }
-    let (width, height) = outer_size(800, 1000, unsafe { GetDpiForSystem() });
+    // The default describes the entire window in physical pixels, including its frame.
+    let (width, height) = (800, 1000);
     let hwnd = unsafe {
         CreateWindowExW(0, class.lpszClassName, w!("功能面板"), STYLE, CW_USEDEFAULT, CW_USEDEFAULT,
             width, height, null_mut(), null_mut(), instance, notifier as *const Commands as _)

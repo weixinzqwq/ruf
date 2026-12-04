@@ -410,6 +410,19 @@ def opponent(owner, pets):
             "lastCommand": "2401", "enemy": {"pmmId": owner, "pets": pets}}
 
 
+def assert_enemy_grid_fits(enemy):
+    assert enemy.evaluate("""grid => {
+      const columns = getComputedStyle(grid).gridTemplateColumns.split(" ");
+      const rects = [...grid.children].map(card => card.getBoundingClientRect());
+      const root = document.documentElement;
+      return columns.length === 6 && rects.length === 6 &&
+        rects.every((rect, index) => rect.top === rects[0].top &&
+          Math.abs(rect.width - rects[0].width) < 1 &&
+          (index === 0 || rect.left >= rects[index - 1].right)) &&
+        grid.scrollWidth <= grid.clientWidth && root.scrollWidth <= root.clientWidth;
+    }"""), f"Six enemy cards must fit at viewport {enemy.page.viewport_size}"
+
+
 def battle(page, fixture):
     enemy = page.locator("#enemy-pets")
     cards = enemy.locator(".enemy-pet")
@@ -447,14 +460,7 @@ def battle(page, fixture):
     expect(cards).to_have_count(6)
     expect(rows).to_have_count(6)
     expect(enemy).to_have_class("enemy-grid")
-    assert enemy.evaluate("""grid => {
-      const rects = [...grid.children].map(card => card.getBoundingClientRect());
-      const root = document.documentElement;
-      return getComputedStyle(grid).gridTemplateColumns.split(" ").length === 6 &&
-        rects.every((rect, index) => rect.top === rects[0].top &&
-          (index === 0 || rect.left >= rects[index - 1].right)) &&
-        grid.scrollWidth <= grid.clientWidth && root.scrollWidth <= root.clientWidth;
-    }""")
+    assert_enemy_grid_fits(enemy)
     for group in (enemy, summary):
         expect(group.locator(".top-atk")).to_have_count(2)
         expect(group.locator(".top-def")).to_have_count(2)
@@ -465,7 +471,12 @@ def battle(page, fixture):
     expect(rows.nth(4)).to_contain_text("普攻: 0")
     expect(rows.nth(5)).to_contain_text("普攻: —")
 
+    # Leave room for the window frame at 125% display scaling (800x1000 physical pixels).
+    viewport = page.viewport_size
+    page.set_viewport_size({"width": 624, "height": 760})
+    assert_enemy_grid_fits(enemy)
     page.locator("#battle-config").click()
+    assert_enemy_grid_fits(enemy)
     expect(summary).to_have_count(0)
     expect(enemy.locator(".top-atk.top-def")).to_contain_text("离线敌宠丙")
     for text in ("装备", "魂卡", "魂器", "晶钥", "#0", "#10227", "离线招式"):
@@ -478,6 +489,7 @@ def battle(page, fixture):
     expect(config.locator('img[src$="/soul-card/1.png"]')).to_have_attribute("title", re.compile(r"^魂卡 · .+"))
     expect(cards.nth(1).locator(".enemy-config-row")).to_have_text("暂无配置")
     page.wait_for_function("""() => document.querySelector('#enemy-pets .enemy-config-row img')?.naturalWidth > 0""")
+    page.set_viewport_size(viewport)
 
     fixture.battle = opponent(701, [enemy_pet(1, "换局敌宠", 413, {})])
     switch_session(page, fixture, "fixture-pvp")
