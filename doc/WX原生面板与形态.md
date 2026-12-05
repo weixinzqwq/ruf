@@ -296,6 +296,14 @@ PID 59964 使用两个可区分的本地示例素材，从游戏子窗读取到�
 
 ## 抓包日志与对战助手
 
+### 精简封包日志
+
+当前 `dist/aola-wx` 的 `aola-data/logs/aola-recv-*.jsonl` 每行包含秒级本地时间 `timeLocal`（`YYYY-MM-DDTHH:MM:SS`）和收发方向 `direction`。有值时写入 `cmd`、`extensionId`、`type` 和 `param`。登录消息的 `param` 固定显示 `<登录帧已脱敏>`。`honorMsgDispatch` 与 `MA240628_talk` 由 `IGNORED_LOG_CMDS` 控制，收发时均跳过落盘。[封包日志实现](../src/optimization/engine/desktop/src/wx_features/packet_log.rs)
+
+战况检查点继续保存在独立的 `aola-audit-*.jsonl`。`observedRows` 和检查点的 `observedRow` 按可写日志的消息计数。正常收尾且无写入错误时，`observedRows` 的增量仍等于 `writtenRows` 加上 `droppedLogRows` 的增量。桌面回归覆盖字段白名单、秒级时间和登录脱敏，并实读 JSONL 核对过滤结果与连续战况检查点。[落盘及战况回归](../src/optimization/engine/desktop/src/wx_features/network.rs)
+
+### 历史抓包与验收
+
 使用[双槽 PVE 修复包](../dist/aola-ruf-pve-dual-20261126/run-game.cmd)，在「功能面板 → 抓包日志」勾选「保留日志」，等页面显示文件名后再开始战斗。面板按新到旧分页，勾选「仅看可导出发送记录」可以选中一条已观察的记录并导出文本。JSONL 保存在本包的 `aola-data/logs/aola-recv-*.jsonl`。可以隐藏工具窗，继续对战，最后用[包内关窗脚本](../dist/aola-ruf-pve-dual-20261126/measure-game-close.ps1)正常退出。
 
 | 环节 | 处理和验收 |

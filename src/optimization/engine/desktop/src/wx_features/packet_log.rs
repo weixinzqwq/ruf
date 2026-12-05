@@ -1,5 +1,5 @@
 use super::protocol::{Direction, Packet};
-use chrono::{DateTime, Local, SecondsFormat, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -11,15 +11,19 @@ use std::time::{Duration, Instant};
 
 const QUEUED_BYTES: usize = 8 * 1024 * 1024;
 const FLUSH_INTERVAL: Duration = Duration::from_millis(200);
+const IGNORED_LOG_CMDS: &[&str] = &["honorMsgDispatch", "MA240628_talk"];
 
-pub fn record(now: DateTime<Utc>, handle: u64, packet: &Packet) -> Value {
+pub(super) fn is_ignored_command(command: &str) -> bool {
+    IGNORED_LOG_CMDS.contains(&command)
+}
+
+pub fn record(now: DateTime<Utc>, packet: &Packet) -> Option<Value> {
+    if is_ignored_command(&packet.command) {
+        return None;
+    }
     let mut row = json!({
-        "timeUtc": now.to_rfc3339_opts(SecondsFormat::Micros, true),
-        "timeLocal": now.with_timezone(&Local).to_rfc3339_opts(SecondsFormat::Micros, false),
+        "timeLocal": now.with_timezone(&Local).format("%Y-%m-%dT%H:%M:%S").to_string(),
         "direction": if packet.direction == Direction::Send { "send" } else { "recv" },
-        "processId": std::process::id(), "socket": handle, "connectionPlayerId":packet.connection_player_id,
-        "length": packet.length, "decoded": !matches!(packet.command.as_str(),"decode-error"|"unavailable"),
-        "summary":packet.summary
     });
     if !packet.command.is_empty() {
         row["cmd"] = json!(packet.command);
@@ -27,23 +31,17 @@ pub fn record(now: DateTime<Utc>, handle: u64, packet: &Packet) -> Value {
     if let Some(id) = packet.extension_id {
         row["extensionId"] = json!(id);
     }
-    if let Some(sequence) = packet.outer_sequence {
-        row["outerSeq"] = sequence.into();
-    }
     if let Some(kind) = packet.message_type {
         row["type"] = kind.into();
-    }
-    if let Some(action) = packet.action {
-        row["action"] = action.into();
     }
     if packet.action == Some(10016)
         || matches!(packet.command.as_str(), "logIn" | "logOK" | "logKO")
     {
-        row["rawHex"] = json!("<登录帧已脱敏>");
+        row["param"] = json!("<登录帧已脱敏>");
     } else if let Some(param) = &packet.parameters {
         row["param"] = param.clone();
     }
-    row
+    Some(row)
 }
 
 /// Only gameplay fields are needed to check the panel against the packet stream.
@@ -227,5 +225,61 @@ impl Logger {
         let _ = self.finish.send(end);
         drop(self.sender);
         self.job
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(command: &str) -> Packet {
+        Packet {
+            direction: Direction::Receive,
+            length: 32,
+            connection_player_id: Some(123),
+            outer_sequence: Some(3),
+            message_type: Some(1),
+            action: Some(9),
+            command: command.into(),
+            extension_id: Some(13),
+            parameters: Some(json!({"text":"fixture"})),
+            summary: "legacy summary".into(),
+            export: None,
+        }
+    }
+
+    #[test]
+    fn record_writes_only_the_requested_fields_at_second_precision() {
+        let now = DateTime::parse_from_rfc3339("2026-12-05T12:34:56.123456Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let local = now.with_timezone(&Local).naive_local();
+        let expected = local.format("%Y-%m-%dT%H:%M:%S").to_string();
+        assert_eq!(
+            record(now, &packet("test")),
+            Some(json!({
+                "timeLocal": expected,
+                "direction": "recv",
+                "cmd": "test",
+                "extensionId": 13,
+                "type": 1,
+                "param": {"text":"fixture"},
+            }))
+        );
+    }
+
+    #[test]
+    fn record_ignores_noisy_commands_and_redacts_login_params() {
+        let now = Utc::now();
+        for command in ["honorMsgDispatch", "MA240628_talk"] {
+            assert_eq!(record(now, &packet(command)), None);
+        }
+        for (command, action) in [("other", 10016), ("logIn", 9), ("logOK", 9), ("logKO", 9)] {
+            let mut packet = packet(command);
+            packet.action = Some(action);
+            let row = record(now, &packet).unwrap();
+            assert_eq!(row["param"], "<登录帧已脱敏>");
+            assert!(row.get("rawHex").is_none());
+        }
     }
 }

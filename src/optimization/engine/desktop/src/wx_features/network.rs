@@ -231,6 +231,7 @@ impl BattleFeed {
 struct Worker {
     epoch: u64,
     generation: u64,
+    // Log-eligible observations, including those seen while retention is off.
     observed: u64,
     battle: BattleFeed,
     root: PathBuf,
@@ -404,9 +405,8 @@ impl Worker {
                 let observed = &mut self.observed;
                 let generation = conn.generation;
                 let gap = conn.feed(direction, offset, &bytes, |packet| {
-                    *observed += 1;
                     let applied = self.battle.observe(event.handle, generation, &packet, view);
-                    Self::record(view, logger, event.handle, &packet, applied, *observed);
+                    Self::record(view, logger, event.handle, &packet, applied, observed);
                     if intercepted_at & INTERCEPT_ENABLED != 0
                         && packet.direction == Direction::Send
                     {
@@ -426,19 +426,25 @@ impl Worker {
         handle: u64,
         packet: &Packet,
         applied: bool,
-        observed: u64,
+        observed: &mut u64,
     ) {
         if let Some(logger) = logger {
             let now = Utc::now();
+            let Some(row) = packet_log::record(now, packet) else {
+                return;
+            };
+            *observed += 1;
             let checkpoint = (packet.direction == Direction::Receive
                 && matches!(packet.command.as_str(), "2303" | "2304" | "2401" | "2411" | "2413" | "2423" | "2426" | "2404" | "2309"))
                 .then(|| {
                     let battle = view.lock().unwrap().battle.clone();
                     json!({"event":"battle","timeUtc":now.to_rfc3339(),"processId":std::process::id(),
-                        "observedRow":observed,"socket":handle,"command":packet.command,"applied":applied,
+                        "observedRow":*observed,"socket":handle,"command":packet.command,"applied":applied,
                         "battle":packet_log::battle_evidence(battle.as_deref())})
                 });
-            logger.push(&packet_log::record(now, handle, packet), checkpoint);
+            logger.push(&row, checkpoint);
+        } else if !packet_log::is_ignored_command(&packet.command) {
+            *observed += 1;
         }
     }
     fn capture(
@@ -993,12 +999,16 @@ pub(crate) mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["direction"], "recv");
         assert_eq!(rows[0]["cmd"], "joinOK");
-        assert_eq!(rows[0]["length"], 11);
         assert_eq!(rows[0]["param"]["headerRoomId"], -1);
-        assert!(rows[0]["timeUtc"].as_str().is_some());
-        assert!(rows[0]["connectionPlayerId"].is_null());
         assert_eq!(rows[1]["direction"], "send");
-        assert_eq!(rows[1]["length"], 12);
+        for row in &rows {
+            let time = row["timeLocal"].as_str().unwrap();
+            assert_eq!(time.len(), 19);
+            assert!(chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H:%M:%S").is_ok());
+            assert!(row.as_object().unwrap().keys().all(|key| matches!(
+                key.as_str(), "timeLocal" | "direction" | "cmd" | "extensionId" | "type" | "param"
+            )));
+        }
         let audit_file = paths.iter().find(|p| *p != packet_file).unwrap();
         let audit = fs::read_to_string(audit_file).unwrap();
         let boundaries: Vec<Value> = audit
@@ -1250,6 +1260,16 @@ pub(crate) mod tests {
             &lifetime,
             chunk(SocketDirection::Send, 0, &login),
         ));
+        let ignored = [
+            json!({"_cmd":"honorMsgDispatch","text":"ignored honor"}),
+            json!({"_cmd":"MA240628_talk","text":"ignored talk"}),
+        ];
+        let before_retention = battle_frame(&ignored[0]);
+        worker.event(tcp(
+            epoch,
+            &lifetime,
+            chunk(SocketDirection::Recv, 0, &before_retention),
+        ));
         worker.retain(true);
         let side = |owner, slot, uqi, hp| {
             json!({"battleView":{"pmmId":owner,"slotId":slot,
@@ -1269,8 +1289,8 @@ pub(crate) mod tests {
             json!({"_cmd":"2423","pmmList":[side(-4,11,22,157)]}),
             json!({"_cmd":"2404"}),
         ];
-        let mut offset = 0;
-        for fields in &events {
+        let mut offset = before_retention.len() as u64;
+        for fields in events[..1].iter().chain(&ignored).chain(&events[1..]) {
             let frame = battle_frame(fields);
             worker.event(tcp(
                 epoch,
@@ -1311,8 +1331,15 @@ pub(crate) mod tests {
         assert_eq!(audit.len(), raw.len() + 2);
         assert_eq!(audit.last().unwrap()["writtenRows"], raw.len());
         let baseline = audit[0]["observedRows"].as_u64().unwrap();
-        for (index, (packet, snapshot)) in raw.iter().zip(&audit[1..]).enumerate() {
-            assert_eq!(packet["decoded"], true);
+        assert_eq!(baseline, 1);
+        assert_eq!(
+            audit.last().unwrap()["observedRows"],
+            baseline + raw.len() as u64
+        );
+        for (index, ((packet, snapshot), expected)) in
+            raw.iter().zip(&audit[1..]).zip(&events).enumerate()
+        {
+            assert_eq!(packet["cmd"], expected["_cmd"]);
             assert_eq!(packet["cmd"], snapshot["command"]);
             assert_eq!(snapshot["observedRow"], baseline + index as u64 + 1);
         }
