@@ -97,6 +97,8 @@ impl<'gc> OrphanManager<'gc> {
             )
         });
         let goto_idle = INNER_GOTO && crate::goto_profile::goto_orphan_idle_enabled();
+        let sleep = crate::aoqi_work::mode().sleep;
+        let prove_sleep = INNER_GOTO || phase == FramePhase::Enter;
         let reset_rejected = !INNER_GOTO && phase == FramePhase::Enter
             && (ordinary || crate::goto_profile::goto_orphan_idle_enabled());
         if profiling { context.frame_profile.stats.orphan_visits += orphan_objs.len() as u64; }
@@ -108,7 +110,7 @@ impl<'gc> OrphanManager<'gc> {
                 if goto_idle && goto_idle_root(dobj) {
                     context.tick_profile.goto.count(crate::goto_profile::Counter::OrphanGotoIdleSkipped, 1);
                     if profiling { context.frame_profile.stats.orphan_goto_idle_skipped += 1; }
-                } else if crate::aoqi_work::mode().sleep && sleeping_subtree(dobj) {
+                } else if sleep && if prove_sleep { sleeping_subtree(dobj) } else { dobj.base().timeline_quiet() } {
                     context.tick_profile.goto.count(crate::goto_profile::Counter::OrphanSleepSkipped, 1);
                     if let Some(i) = ordinary_stats { context.frame_profile.stats.ordinary_orphans[i].sleeping_roots += 1; }
                     if profiling { context.frame_profile.stats.orphan_sleep_skipped += 1; }
@@ -396,6 +398,110 @@ mod stage3_tests {
             run_all_phases_avm2(activation.context);
             assert!(!loaded.playing(), "the newly loaded child's frame-one script must run immediately");
             assert_eq!(loaded.last_queued_script_frame(), Some(1));
+        });
+    }
+
+    #[test]
+    fn aola_ordinary_multiframe_orphan_reuses_idle_proof_and_wakes_on_mutation() {
+        use crate::avm2::FunctionArgs;
+        use crate::vminterface::Instantiator;
+        use swf::{Compression, FileAttributes, Fixed8, Header, Sprite, Tag};
+
+        let mut bytes = Vec::new();
+        swf::write_swf(
+            &Header {
+                compression: Compression::None,
+                version: 10,
+                stage_size: Default::default(),
+                frame_rate: Fixed8::from_f32(25.0),
+                num_frames: 1,
+            },
+            &[
+                Tag::FileAttributes(FileAttributes::IS_ACTION_SCRIPT_3),
+                Tag::DefineSprite(Sprite {
+                    id: 1,
+                    num_frames: 3,
+                    tags: vec![Tag::ShowFrame, Tag::ShowFrame, Tag::ShowFrame],
+                }),
+                Tag::ShowFrame,
+            ],
+            &mut bytes,
+        ).unwrap();
+        let movie = crate::tag_utils::SwfMovieData::from_data(
+            &bytes, "file:///multiframe-orphan.swf".into(), None, None).unwrap();
+        let player = crate::PlayerBuilder::new().with_movie(movie).build();
+        let mut player = player.lock().unwrap();
+        player.run_frame();
+        player.mutate_with_update_context(|context| {
+            let root = context.library.library_for_movie(context.stage.movie()).unwrap()
+                .instantiate_by_id(1, context.gc()).unwrap();
+            let clip = root.as_movie_clip().unwrap();
+            root.post_instantiation(context, None, Instantiator::Movie, false);
+            root.enter_frame(context);
+            root.construct_frame(context);
+            root.set_placed_by_avm2_script(true);
+            assert_eq!(clip.current_frame(), 1);
+            assert!(goto_idle_subtree::<true>(root));
+
+            context.battle_maintenance.enter(1);
+            context.frame_profile.begin_frame();
+            *context.frame_phase = FramePhase::Enter;
+            OrphanManager::each_orphan_obj::<false>(context, |orphan, ctx| orphan.enter_frame(ctx));
+            assert_eq!(clip.current_frame(), 2);
+            assert!(root.base().goto_orphan_idle(), "scriptless playback must retain the root proof");
+
+            let mut activation = Activation::from_nothing(context);
+            let child = construct_display(activation.avm2().classes().movieclip, &mut activation)
+                .as_movie_clip().unwrap();
+            child.base().set_skip_next_enter_frame(false);
+            child.play();
+            child.enter_frame(activation.context);
+            child.stop(activation.context);
+            assert_eq!(child.current_frame(), 1);
+            *activation.context.frame_phase = FramePhase::Construct;
+            OrphanManager::each_orphan_obj::<false>(activation.context, |orphan, ctx| orphan.construct_frame(ctx));
+            let ordinary = super::ordinary_orphan_mode() != "off";
+            let stats = activation.context.frame_profile.stats.ordinary_orphans[1];
+            assert_eq!(stats.scriptless_roots > 0, ordinary);
+            assert!(!child.base().timeline_quiet(), "Construct must not build a sleep proof");
+
+            for frame in [3, 1] {
+                *activation.context.frame_phase = FramePhase::Enter;
+                OrphanManager::each_orphan_obj::<false>(activation.context, |orphan, ctx| orphan.enter_frame(ctx));
+                assert_eq!(clip.current_frame(), frame);
+                assert!(root.base().goto_orphan_idle(), "scriptless playback must retain the proof across a loop");
+                let before = activation.context.frame_profile.stats.ordinary_orphans[1].scriptless_roots;
+                *activation.context.frame_phase = FramePhase::Construct;
+                OrphanManager::each_orphan_obj::<false>(activation.context, |orphan, ctx| orphan.construct_frame(ctx));
+                let after = activation.context.frame_profile.stats.ordinary_orphans[1].scriptless_roots;
+                assert_eq!(after > before, ordinary);
+            }
+
+            let root_value = Value::from(root.object2().unwrap());
+            let child_value = Value::from(child.object2().unwrap());
+            let add_child = AvmString::new_utf8(activation.gc(), "addChild");
+            root_value.call_public_property(add_child, FunctionArgs::from_slice(&[child_value]), &mut activation).unwrap();
+            assert!(!root.base().goto_orphan_idle(), "addChild must invalidate the root proof");
+            child.play();
+            assert!(goto_idle_subtree::<true>(root));
+
+            let add_script = AvmString::new_utf8(activation.gc(), "addFrameScript");
+            let stop = AvmString::new_utf8(activation.gc(), "stop");
+            let child_stop = child_value.get_public_property(stop, &mut activation).unwrap();
+            child_value.call_public_property(add_script, FunctionArgs::from_slice(&[0.into(), child_stop]), &mut activation).unwrap();
+            assert!(!root.base().goto_orphan_idle(), "addFrameScript must invalidate the ancestor proof");
+            *activation.context.frame_phase = FramePhase::FrameScripts;
+            OrphanManager::each_orphan_obj::<false>(activation.context, |orphan, ctx| orphan.run_frame_scripts(ctx));
+            assert!(!child.playing(), "the newly registered child script must run this frame");
+
+            *activation.context.frame_phase = FramePhase::Idle;
+            let root_stop = root_value.get_public_property(stop, &mut activation).unwrap();
+            root_value.call_public_property(add_script, FunctionArgs::from_slice(&[2.into(), root_stop]), &mut activation).unwrap();
+            let goto_and_play = AvmString::new_utf8(activation.gc(), "gotoAndPlay");
+            root_value.call_public_property(goto_and_play, FunctionArgs::from_slice(&[3.into()]), &mut activation).unwrap();
+            assert_eq!(clip.current_frame(), 3);
+            assert!(!clip.playing(), "gotoAndPlay must run the target frame's script immediately");
+            activation.context.frame_profile.finish_frame(true);
         });
     }
 }

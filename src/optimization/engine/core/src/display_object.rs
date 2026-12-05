@@ -332,8 +332,12 @@ impl Clone for TimelineCache {
 }
 
 impl TimelineCache {
+    fn clear_quiet(&self) -> bool {
+        self.quiet.replace(false)
+    }
+
     fn clear(&self) -> bool {
-        let quiet = self.quiet.replace(false);
+        let quiet = self.clear_quiet();
         let goto_idle = self.goto_orphan_idle.replace(false);
         quiet || goto_idle
     }
@@ -470,6 +474,21 @@ impl<'gc> DisplayObjectBase<'gc> {
         while let Some(object) = parent {
             let base = object.base();
             if !base.timeline_cache.clear() { break; }
+            parent = base.parent.get();
+        }
+    }
+
+    pub(crate) fn wake_quiet_only(&self) {
+        if !self.timeline_cache.clear_quiet() {
+            return;
+        }
+        crate::aoqi_work::SLEEP_WAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut parent = self.parent.get();
+        while let Some(object) = parent {
+            let base = object.base();
+            if !base.timeline_cache.clear_quiet() {
+                break;
+            }
             parent = base.parent.get();
         }
     }

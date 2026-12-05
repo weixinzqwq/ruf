@@ -830,7 +830,9 @@ impl<'gc> MovieClip<'gc> {
     }
 
     pub fn set_last_queued_script_frame(self, frame: Option<FrameNumber>) {
-        if frame != self.0.last_queued_script_frame.get() { self.base().wake_timeline(); }
+        if frame != self.0.last_queued_script_frame.get() {
+            self.base().wake_quiet_only();
+        }
         self.0.last_queued_script_frame.set(frame);
     }
 
@@ -1397,6 +1399,7 @@ impl<'gc> MovieClip<'gc> {
                     return;
                 }
 
+                self.base().wake_quiet_only();
                 // AS3 removals need to happen before frame advance (see below)
                 if !is_action_script_3 {
                     self.0.increment_current_frame();
@@ -1704,7 +1707,14 @@ impl<'gc> MovieClip<'gc> {
             self.0.queued_tags.borrow_mut().clear();
         }
 
-        if is_implicit {
+        // A proved-idle rewind only needs a loop marker once it can queue
+        // construction or re-enter ActionScript. Keep the proof for a pure advance.
+        let mut defer_loop = is_implicit
+            && is_rewind
+            && self.base().goto_orphan_idle()
+            && self.0.queued_tags.borrow().is_empty()
+            && self.0.shared.get().cell.borrow().eager_tags.is_empty();
+        if is_implicit && !defer_loop {
             self.0.set_loop_queued();
         }
 
@@ -1791,6 +1801,10 @@ impl<'gc> MovieClip<'gc> {
                 .filter(|child| !self.survives_rewind(*child, &final_placements, frame))
                 .collect();
 
+            if defer_loop && !children.is_empty() {
+                self.0.set_loop_queued();
+                defer_loop = false;
+            }
             for child in children {
                 if !child.placed_by_avm2_script() {
                     self.remove_child(context, child);
@@ -1801,12 +1815,18 @@ impl<'gc> MovieClip<'gc> {
         }
 
         // Run the list of goto commands to actually create and update the display objects.
-        let run_goto_command = |clip: MovieClip<'gc>,
+        let mut run_goto_command = |clip: MovieClip<'gc>,
                                 context: &mut UpdateContext<'gc>,
                                 params: &GotoPlaceObject<'_>| {
             use swf::PlaceObjectAction;
             let child_entry = clip.child_by_depth(params.depth());
-            if self.movie().is_action_script_3() && is_implicit && child_entry.is_none() {
+            let queue_placement = self.movie().is_action_script_3() && is_implicit && child_entry.is_none();
+            // Hiding an existing child can dispatch a focus event.
+            if defer_loop && (queue_placement || params.place_object.is_visible == Some(false)) {
+                self.0.set_loop_queued();
+                defer_loop = false;
+            }
+            if queue_placement {
                 // Looping gotos do not run their PlaceObject commands at goto
                 // time. They are instead held to frameConstructed like normal
                 // playback.
@@ -2694,7 +2714,11 @@ impl<'gc> MovieClip<'gc> {
         // Reuse the orphan sleep proof and its mutation invalidation for child subtrees.
         // Construction and frame-event broadcasts still run through their original paths.
         if crate::goto_profile::subtree_script_sleep_enabled()
-            && crate::orphan_manager::sleeping_subtree(self.into())
+            && if ORDINARY_BRANCH {
+                self.base().timeline_quiet()
+            } else {
+                crate::orphan_manager::sleeping_subtree(self.into())
+            }
         {
             return;
         }
@@ -4687,6 +4711,7 @@ impl<'gc, 'a> MovieClip<'gc> {
             }
             PlaceObjectAction::Replace(id) => {
                 if let Some(child) = self.child_by_depth(place_object.depth.into()) {
+                    child.base().wake_timeline();
                     child.replace_with(context, id);
                     child.apply_place_object(context, &place_object);
                     child.set_place_frame(self.current_frame());
