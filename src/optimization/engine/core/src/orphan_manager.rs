@@ -203,7 +203,14 @@ pub(crate) fn sleeping_subtree(object: DisplayObject<'_>) -> bool {
     let quiet = match object {
         DisplayObject::MovieClip(clip) => clip.timeline_can_sleep()
             && clip.iter_render_list().all(|child| is_child_of(child, object) && sleeping_subtree(child)),
-        DisplayObject::Bitmap(_) | DisplayObject::Graphic(_) | DisplayObject::MorphShape(_) | DisplayObject::Text(_) => object.object2().is_some() && !object.base().should_skip_next_enter_frame(),
+        DisplayObject::LoaderDisplay(loader) => object.object2().is_some()
+            && !object.base().should_skip_next_enter_frame()
+            && loader.iter_render_list().all(|child| is_child_of(child, object) && sleeping_subtree(child)),
+        DisplayObject::Bitmap(_) | DisplayObject::Graphic(_) | DisplayObject::MorphShape(_)
+        | DisplayObject::Text(_) => object.object2().is_some()
+            && !object.base().should_skip_next_enter_frame(),
+        // EditText has no Enter hook; its allocator's skip flag isn't consumed.
+        DisplayObject::EditText(_) => object.object2().is_some(),
         _ => false,
     };
     if quiet { object.base().mark_timeline_quiet(); }
@@ -236,8 +243,14 @@ pub(crate) fn goto_idle_subtree<const RECURSE: bool>(object: DisplayObject<'_>) 
             } else {
                 child.base().goto_orphan_idle()
             }),
+        DisplayObject::LoaderDisplay(loader) => object.object2().is_some()
+            && loader.iter_render_list().all(|child| is_child_of(child, object) && if RECURSE {
+                goto_idle_subtree::<true>(child)
+            } else {
+                child.base().goto_orphan_idle()
+            }),
         DisplayObject::Bitmap(_) | DisplayObject::Graphic(_) | DisplayObject::MorphShape(_)
-        | DisplayObject::Text(_) => object.object2().is_some(),
+        | DisplayObject::Text(_) | DisplayObject::EditText(_) => object.object2().is_some(),
         _ => false,
     };
     if idle { base.mark_goto_orphan_idle(); }
@@ -246,6 +259,12 @@ pub(crate) fn goto_idle_subtree<const RECURSE: bool>(object: DisplayObject<'_>) 
 
 #[cfg(test)]
 mod stage3_tests {
+    use super::{DisplayObject, FramePhase, OrphanManager, TDisplayObject, TDisplayObjectContainer};
+    use super::{goto_idle_subtree, sleeping_subtree};
+    use crate::avm2::{Activation, ClassObject, Value, object::LoaderStream};
+    use crate::context::UpdateContext;
+    use crate::frame_lifecycle::run_all_phases_avm2;
+    use crate::string::AvmString;
     use std::sync::{Arc, Mutex, atomic::Ordering::Relaxed};
     struct Trace(Arc<Mutex<Vec<String>>>);
     impl crate::backend::log::LogBackend for Trace {
@@ -278,5 +297,105 @@ mod stage3_tests {
         let start=std::time::Instant::now();
         for _ in 0..300 { player.lock().unwrap().run_frame(); }
         println!("stage3_sleep_warm frames=300 elapsed_ms={}",start.elapsed().as_secs_f64()*1000.0);
+    }
+
+    fn construct_display<'gc>(
+        class: ClassObject<'gc>,
+        activation: &mut Activation<'_, 'gc>,
+    ) -> DisplayObject<'gc> {
+        class.construct(activation, &[]).unwrap().as_object().unwrap().as_display_object().unwrap()
+    }
+
+    fn loader_enter_dispatched<'gc>(loader: DisplayObject<'gc>, context: &mut UpdateContext<'gc>) -> bool {
+        *context.frame_phase = FramePhase::Enter;
+        let mut dispatched = false;
+        OrphanManager::each_orphan_obj::<false>(context, |orphan, context| {
+            if DisplayObject::ptr_eq(orphan, loader) {
+                dispatched = true;
+                orphan.enter_frame(context);
+            }
+        });
+        *context.frame_phase = FramePhase::Idle;
+        dispatched
+    }
+
+    #[test]
+    fn aola_loader_orphan_sleeps_and_wakes_for_loaded_frame_script() {
+        let movie = crate::tag_utils::SwfMovieData::from_data(
+            include_bytes!("../../tests/tests/swfs/avm2/aoqi_stage3_sleep_wake/Main.swf"),
+            "file:///loader-orphan.swf".into(), None, None).unwrap();
+        let player = crate::PlayerBuilder::new().with_movie(movie).build();
+        let mut player = player.lock().unwrap();
+        player.run_frame();
+        player.mutate_with_update_context(|context| {
+            let mut activation = Activation::from_nothing(context);
+            let classes = activation.avm2().classes();
+            let (loader_class, clip_class, text_class) = (classes.loader, classes.movieclip, classes.textfield);
+            let loader_value = loader_class.construct(&mut activation, &[]).unwrap();
+            let loader_object = loader_value.as_object().unwrap().as_display_object().unwrap();
+            let DisplayObject::LoaderDisplay(mut loader) = loader_object else { panic!("expected a LoaderDisplay") };
+            let info_name = AvmString::new_utf8(activation.gc(), "contentLoaderInfo");
+            let info = loader_value.get_public_property(info_name, &mut activation).unwrap()
+                .as_object().unwrap().as_loader_info_object().unwrap();
+
+            assert!(!sleeping_subtree(loader_object), "the initial skipped Enter still has to clear its flag");
+            assert!(loader_enter_dispatched(loader_object, activation.context));
+            assert!(sleeping_subtree(loader_object));
+            assert!(goto_idle_subtree::<true>(loader_object));
+            assert_eq!(loader_enter_dispatched(loader_object, activation.context), !crate::aoqi_work::mode().sleep);
+
+            let old = construct_display(clip_class, &mut activation).as_movie_clip().unwrap();
+            old.enter_frame(activation.context);
+            old.stop(activation.context);
+            loader.insert_at_index(activation.context, old.into(), 0);
+            info.set_loader_stream(LoaderStream::Swf(old.movie(), old.into()), activation.gc());
+            assert!(sleeping_subtree(loader_object));
+            assert!(goto_idle_subtree::<true>(loader_object));
+            assert_eq!(loader_enter_dispatched(loader_object, activation.context), !crate::aoqi_work::mode().sleep);
+
+            let mut ancestor = construct_display(clip_class, &mut activation).as_movie_clip().unwrap();
+            ancestor.enter_frame(activation.context);
+            ancestor.stop(activation.context);
+            ancestor.insert_at_index(activation.context, loader_object, 0);
+            let field = construct_display(text_class, &mut activation);
+            assert!(matches!(field, DisplayObject::EditText(_)));
+            ancestor.insert_at_index(activation.context, field, 1);
+            let root = ancestor.into();
+            assert!(sleeping_subtree(root), "a bound TextField must not prevent its parent from sleeping");
+            assert!(goto_idle_subtree::<true>(root));
+
+            // Loading a replacement first unloads the previous contents.
+            info.prepare_for_load(activation.context);
+            assert!(loader.child_by_index(0).is_none());
+            assert!(old.parent().is_none());
+            for object in [loader_object, root] {
+                assert!(!object.base().timeline_quiet() && !object.base().goto_orphan_idle());
+            }
+            assert!(sleeping_subtree(root));
+            assert!(goto_idle_subtree::<true>(root));
+
+            // As on the load-completion path, construct frame one before inserting
+            // the clip, then skip its next Enter without losing its pending script.
+            let loaded = construct_display(clip_class, &mut activation).as_movie_clip().unwrap();
+            loaded.base().set_skip_next_enter_frame(false);
+            loaded.play();
+            loaded.enter_frame(activation.context);
+            loaded.construct_frame(activation.context);
+            assert_eq!(loaded.current_frame(), 1);
+            let stop_name = AvmString::new_utf8(activation.gc(), "stop");
+            let stop = Value::from(loaded.object2().unwrap())
+                .get_public_property(stop_name, &mut activation).unwrap().as_object().unwrap();
+            loaded.register_frame_script(1, Some(stop), activation.context);
+            loaded.play();
+            loaded.base().set_skip_next_enter_frame(true);
+            loader.insert_at_index(activation.context, loaded.into(), 0);
+            for object in [loader_object, root] {
+                assert!(!object.base().timeline_quiet() && !object.base().goto_orphan_idle());
+            }
+            assert!(loaded.playing());
+            run_all_phases_avm2(activation.context);
+            assert!(!loaded.playing(), "the newly loaded child's frame-one script must run immediately");
+            assert_eq!(loaded.last_queued_script_frame(), Some(1));
+        });
     }
 }

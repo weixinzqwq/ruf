@@ -2592,8 +2592,7 @@ impl<'gc> MovieClip<'gc> {
                     else { clip.construct_subtree::<false, true>(context); }
                     return;
                 }
-                // Loader forwards its construct and script phases to its render list.
-                // The loader itself is never marked idle.
+                // Active Loader objects forward construct and script phases to their render list.
                 DisplayObject::LoaderDisplay(loader) => {
                     for child in loader.iter_render_list() {
                         Self::walk_ordinary_orphan::<SCRIPTS>(child, Some(object), context);
@@ -2754,7 +2753,7 @@ impl<'gc> MovieClip<'gc> {
                     // A supported leaf has only its own state to check. Leave
                     // button and loader state machines on their ordinary path.
                     if matches!(child, DisplayObject::Bitmap(_) | DisplayObject::Graphic(_)
-                        | DisplayObject::MorphShape(_) | DisplayObject::Text(_)) {
+                        | DisplayObject::MorphShape(_) | DisplayObject::Text(_) | DisplayObject::EditText(_)) {
                         crate::orphan_manager::sleeping_subtree(child);
                     }
                 }

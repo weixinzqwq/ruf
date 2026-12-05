@@ -1,5 +1,17 @@
 # goto与子树遍历
 
+## Loader 休眠与唤醒
+
+`orphan_manager.rs` 允许已绑定 AVM2 对象的 Loader 缓存休眠和跳帧空闲判断。空 Loader 无需递归。有内容时，确认每个子节点的实际父对象及相应状态。待处理的 Enter 标记会阻止休眠，活跃 Loader 继续执行原有帧阶段。[孤儿调度](../src/optimization/engine/core/src/orphan_manager.rs) · [Loader 帧阶段](../src/optimization/engine/core/src/display_object/loader_display.rs)
+
+`Loader.load` 和 `loadBytes` 完成后通过 `insert_at_index` 设置内容的父对象。该路径在发送 `ADDED` 前清除 Loader 与有缓存的祖先的 `timeline_quiet` 和 `goto_orphan_idle`。替换先卸载旧内容，能取得休眠证明的 AVM2 内容在解绑时会唤醒旧父链。首帧脚本继续走原有构造与脚本阶段。[挂载入口](../src/optimization/engine/core/src/loader.rs) · [父子关系更新](../src/optimization/engine/core/src/display_object/container.rs)
+
+`EditText` 已绑定 AVM2 对象后无需在 Enter 执行工作，因此可作为静止叶节点。`Avm2Button` 的未显示状态仍会推进和执行帧脚本，而且这些状态可能没有父链，继续走原路径。
+
+Rust 回归使用真实 AVM2 `Loader`、`LoaderInfo` 和 `TextField`，覆盖空 Loader 和停止影片的 Enter 跳过、卸载和挂载时父树缓存失效，以及下一次帧阶段执行新内容的首帧脚本。以运行包的普通孤儿开关运行时，Stage3 休眠开启和关闭均通过。[两种休眠模式](../build/loader-orphan-20261205/loader-sleep-and-off.log)
+
+离线正式播放器让脱离舞台的 Loader 空置四帧，再用 `loadBytes` 载入并替换影片。休眠开启和关闭时，两次加载都按首帧脚本、`INIT`、`COMPLETE` 的顺序执行，中间的 `UNLOAD` 各触发一次。快速检查和 `build.ps1 -Action test` 通过。正式 `release` 已原地更新 `dist/aola-wx` 的 EXE，安装前后核对其余 2855 个文件和目录条目，包含原有数据配置和 SWF。[Rust 回归](../build/loader-orphan-20261205/rust-tests.log) · [安装后加载对照](../build/loader-orphan-20261205/installed-loadbytes.log) · [安装记录](../build/loader-orphan-20261205/install.log)
+
 ## 战斗中无父对象为什么仍会运行
 
 AS3 的 `parent` 表示当前显示容器。脚本可以用数组保存已离开容器的影片，继续让它播放、调用 `gotoAndStop`，随后再用 `addChild` 挂回。这个过程会影响画面和脚本顺序。播放器为这些影片单独安排帧阶段。正常帧依次推进、构造、处理帧脚本，较新版 AS3 影片的嵌套跳帧还会再调度构造和脚本阶段。[调度源码](../src/optimization/engine/core/src/frame_lifecycle.rs) · [保留引用后跳到第三帧的参考输出](../src/optimization/engine/tests/tests/swfs/avm2/goto_on_orphan/output.txt)
