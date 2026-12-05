@@ -1801,14 +1801,15 @@ impl<'gc> MovieClip<'gc> {
                 .filter(|child| !self.survives_rewind(*child, &final_placements, frame))
                 .collect();
 
-            if defer_loop && !children.is_empty() {
-                self.0.set_loop_queued();
-                defer_loop = false;
-            }
             for child in children {
                 if !child.placed_by_avm2_script() {
+                    if defer_loop {
+                        self.0.set_loop_queued();
+                        defer_loop = false;
+                    }
                     self.remove_child(context, child);
                 } else {
+                    // The child stays on the render list with the same parent.
                     self.remove_child_from_depth_list(context, child);
                 }
             }

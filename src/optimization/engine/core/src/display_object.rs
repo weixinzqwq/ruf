@@ -478,10 +478,12 @@ impl<'gc> DisplayObjectBase<'gc> {
         }
     }
 
+    #[inline]
     pub(crate) fn wake_quiet_only(&self) {
-        if !self.timeline_cache.clear_quiet() {
+        if !self.timeline_quiet() {
             return;
         }
+        self.timeline_cache.clear_quiet();
         crate::aoqi_work::SLEEP_WAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut parent = self.parent.get();
         while let Some(object) = parent {

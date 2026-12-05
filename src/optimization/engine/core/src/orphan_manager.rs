@@ -465,11 +465,20 @@ mod stage3_tests {
             assert_eq!(stats.scriptless_roots > 0, ordinary);
             assert!(!child.base().timeline_quiet(), "Construct must not build a sleep proof");
 
+            let root_value = Value::from(root.object2().unwrap());
+            let add_child = AvmString::new_utf8(activation.gc(), "addChild");
+            let stable_child = construct_display(activation.avm2().classes().movieclip, &mut activation);
+            stable_child.as_movie_clip().unwrap().stop(activation.context);
+            let stable_value = Value::from(stable_child.object2().unwrap());
+            root_value.call_public_property(add_child, FunctionArgs::from_slice(&[stable_value]), &mut activation).unwrap();
+            assert!(goto_idle_subtree::<true>(root));
+
             for frame in [3, 1] {
                 *activation.context.frame_phase = FramePhase::Enter;
                 OrphanManager::each_orphan_obj::<false>(activation.context, |orphan, ctx| orphan.enter_frame(ctx));
                 assert_eq!(clip.current_frame(), frame);
                 assert!(root.base().goto_orphan_idle(), "scriptless playback must retain the proof across a loop");
+                assert!(super::is_child_of(stable_child, root));
                 let before = activation.context.frame_profile.stats.ordinary_orphans[1].scriptless_roots;
                 *activation.context.frame_phase = FramePhase::Construct;
                 OrphanManager::each_orphan_obj::<false>(activation.context, |orphan, ctx| orphan.construct_frame(ctx));
@@ -477,9 +486,7 @@ mod stage3_tests {
                 assert_eq!(after > before, ordinary);
             }
 
-            let root_value = Value::from(root.object2().unwrap());
             let child_value = Value::from(child.object2().unwrap());
-            let add_child = AvmString::new_utf8(activation.gc(), "addChild");
             root_value.call_public_property(add_child, FunctionArgs::from_slice(&[child_value]), &mut activation).unwrap();
             assert!(!root.base().goto_orphan_idle(), "addChild must invalidate the root proof");
             child.play();
