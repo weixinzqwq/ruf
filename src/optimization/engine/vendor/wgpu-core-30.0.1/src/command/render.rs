@@ -2286,8 +2286,8 @@ impl Global {
 }
 
 // The ordinary direct-draw color passes have a complete usage scope before any
-// HAL commands are recorded. Queries, bundles, indirect draws, multisampling,
-// depth/stencil and discard fixups retain the original split-list path.
+// HAL commands are recorded. Queries, bundles, indirect draws, depth/stencil
+// and discard fixups retain the original split-list path.
 fn prepare_inline_color_scope<'a>(
     device: &'a Arc<Device>,
     base: &BasePass<ArcRenderCommand, Infallible>,
@@ -2296,21 +2296,40 @@ fn prepare_inline_color_scope<'a>(
     snatch_guard: &SnatchGuard<'_>,
 ) -> Option<UsageScope<'a>> {
     let view = &at.view;
-    if at.resolve_target.is_some()
-        || at.depth_slice.is_some()
+    if at.depth_slice.is_some()
         || at.store_op != StoreOp::Store
         || !matches!(at.load_op, LoadOp::Clear(_) | LoadOp::Load)
-        || view.samples != 1
-        || view.desc.dimension != TextureViewDimension::D2
-        || view.desc.aspects() != hal::FormatAspects::COLOR
-        || view.render_extent.is_err()
-        || memory.has_discard_for_texture(&view.parent)
     {
         return None;
     }
-    view.same_device(device).ok()?;
-    view.parent.check_usage(TextureUsages::RENDER_ATTACHMENT).ok()?;
-    view.try_raw(snatch_guard).ok()?;
+    let resolve = at.resolve_target.as_deref();
+    if let Some(resolve) = resolve {
+        if view.samples == 1
+            || resolve.samples != 1
+            || Arc::ptr_eq(&view.parent, &resolve.parent)
+            || view.desc.format != resolve.desc.format
+            || view.render_extent.ok()? != resolve.render_extent.ok()?
+            || !resolve.format_features.flags.contains(wgt::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+            || resolve.desc.usage.contains(TextureUsages::TRANSIENT_ATTACHMENT)
+        {
+            return None;
+        }
+    } else if view.samples != 1 {
+        return None;
+    }
+    let attachments = core::iter::once(view.as_ref()).chain(resolve);
+    for view in attachments.clone() {
+        if view.desc.dimension != TextureViewDimension::D2
+            || view.desc.aspects() != hal::FormatAspects::COLOR
+            || view.render_extent.is_err()
+            || memory.has_discard_for_texture(&view.parent)
+        {
+            return None;
+        }
+        view.same_device(device).ok()?;
+        view.parent.check_usage(TextureUsages::RENDER_ATTACHMENT).ok()?;
+        view.try_raw(snatch_guard).ok()?;
+    }
 
     let mut scope = device.new_usage_scope();
     for command in &base.commands {
@@ -2369,9 +2388,13 @@ fn prepare_inline_color_scope<'a>(
             _ => return None,
         }
     }
-    unsafe {
-        scope.textures.merge_single(&view.parent, Some(view.selector.clone()),
-                                    wgt::TextureUses::COLOR_TARGET).ok()?;
+    // DX12 HAL transitions both attachments from COLOR_TARGET to resolve states
+    // and back in end_render_pass. The next command sees the same tracked usage.
+    for view in attachments {
+        unsafe {
+            scope.textures.merge_single(&view.parent, Some(view.selector.clone()),
+                                        wgt::TextureUses::COLOR_TARGET).ok()?;
+        }
     }
     Some(scope)
 }

@@ -4,6 +4,7 @@ from observe_skin_motion import iter_tags
 from skin_recipe import recipe_edits
 
 RECIPES = Path(__file__).resolve().parents[2] / "optimization/engine/frontend-utils/src/backends/navigator"
+BACKPACK_HELPER_TAG_NAME = b"aola/tools/WxBackpackMorph/smooth-v1"
 
 
 def contract(baseline, candidate):
@@ -20,7 +21,7 @@ def contract(baseline, candidate):
         old_kind, old_offset, old_payload, old_raw = base_tags[old]
         at = old_offset + 8
         if kind == 82 and payload[4:payload.index(0, 4)] in (
-            b"aola/tools/WxBackpackMorph", b"aola.tools.WxLineup",
+            BACKPACK_HELPER_TAG_NAME, b"aola.tools.WxLineup",
             b"aola.tools.WxBattleEffects", b"aola.tools.WxBattleBackground", b"aola.tools.WxNativeAuto"
         ):
             changes.append((at, b"", raw))

@@ -141,6 +141,7 @@ pub struct ToolsHost {
     event_sequence: u64,
     background_revision: u32,
     visual_morph_revision: u64,
+    backpack_list_effects_simplified: bool,
     next_native_auto_sample: Instant,
     frame_rate_path: PathBuf,
     changed_frame_rate: Option<u16>,
@@ -277,7 +278,8 @@ impl ToolsHost {
         let panel_ui = PanelUi::new(root.join("wx-webview"), instance, proxy)?;
         Ok(Self { input: None, panel_ui, toolbar, parent,
             ready: 0, last_request: 0, session: None, event_sequence: 0,
-            background_revision: 0, visual_morph_revision: 0, services: ToolsService::new(root.clone()),
+            background_revision: 0, visual_morph_revision: 0, backpack_list_effects_simplified: false,
+            services: ToolsService::new(root.clone()),
             next_native_auto_sample: Instant::now(),
             frame_rate_path: root.join(FRAME_RATE_FILE), changed_frame_rate: None,
             lineups: crate::wx_features::lineups::Lineups::new(features_root.clone()),
@@ -396,6 +398,11 @@ impl ToolsHost {
         {
             movie.try_call_internal_interface("onAolaWxVisualRefresh", []);
             self.visual_morph_revision = visual_revision;
+        }
+        let simplify_list = crate::wx_features::backpack_list_effects_simplified();
+        if simplify_list != self.backpack_list_effects_simplified && let Some(mut movie) = player.get() {
+            movie.try_call_internal_interface("onAolaWxBackpackListEffectsRefresh", []);
+            self.backpack_list_effects_simplified = simplify_list;
         }
         if self.session != Some(current) {
             self.lineups.reset();

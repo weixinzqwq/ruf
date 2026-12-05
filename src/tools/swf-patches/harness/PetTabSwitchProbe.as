@@ -11,8 +11,12 @@ package {
         private var owners:Dictionary = new Dictionary();
         private var frames:int;
         public function PetTabSwitchProbe() {
-            for each (var page:String in ["PetStudyInfo", "PetDetailAbility", "PetItem", "GodCard", "SimpleViewController"]) {
-                var path:String = "mmo.petpackage.panel." + (page == "SimpleViewController" ? "" : "inclusion.petdetailinfo.");
+            for each (var page:String in ["PetDetailSkill", "PetDetailAbility", "PetDetailInfo", "PetHolySpace",
+                    "PetChangeViewPanel", "BargainPetPanel", "AoYiViewPanel", "EntrySystemPanel", "PetItem",
+                    "PetLevelInfo", "PetGeniusInfo", "PetCharactorInfo", "PetStudyInfo", "PetCard", "PetCard2",
+                    "Inscription", "AstralSpirit", "GodCard", "HKPanel", "TotePanel", "CrystalKeyPanel",
+                    "SimpleViewController", "SimpleBar"]) {
+                var path:String = "mmo.petpackage.panel." + (page.indexOf("Simple") == 0 ? "" : "inclusion.petdetailinfo.");
                 var type:Class = getDefinitionByName(path + page) as Class;
                 var view:Object = new type();
                 PetDetailDataMap.reads = Paint.inits = Paint.paints = 0;
@@ -22,9 +26,14 @@ package {
                     throw new Error("pre-tab initialization " + page);
                 PetDetailDataMap.reads = 0;
                 view.removeUI();
+                if (view.onPetDetailedCached.aolaDetailTabMode == 2 &&
+                    PetPackageEventDispatcher.instance.hasEventListener(PetPackageEvent.PET_DETAIL_UPDATE))
+                    throw new Error("hidden page still subscribed " + page);
                 send(10, 1); send(20, 2);
                 var hidden:int = PetDetailDataMap.reads;
                 view.updateUI();
+                if (!PetPackageEventDispatcher.instance.hasEventListener(PetPackageEvent.PET_DETAIL_UPDATE))
+                    throw new Error("visible page not subscribed " + page);
                 // Complete initial loading after another switch away and two updates.
                 view.removeUI();
                 send(30, 3); send(0, 4);
@@ -96,6 +105,7 @@ package {
         }
         private function send(id:int, version:int):void {
             PetDetailDataMap.version = version;
+            PetDetailDataMap.currentId = id;
             PetPackageEventDispatcher.instance.dispatchEvent(new PetPackageEvent(PetPackageEvent.PET_DETAIL_UPDATE, {id:id}));
         }
     }
@@ -128,7 +138,8 @@ package mmo.petpackage.data {
     import mmo.interfaces.pet.data.PetDetailedInfo;
     public class PetDetailDataMap {
         public static var instance:PetDetailDataMap = new PetDetailDataMap();
-        public static var reads:int, version:int;
+        public static var reads:int, version:int, currentId:int;
+        public function aolaCurrentDetailId():int { return currentId; }
         public function getPetDetailInfo(id:int):PetDetailedInfo {
             reads++;
             if (id == 404) return null;

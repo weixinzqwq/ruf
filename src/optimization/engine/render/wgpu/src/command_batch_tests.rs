@@ -30,7 +30,7 @@ fn read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
     data
 }
 
-fn pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
+fn pipeline(device: &wgpu::Device, samples: u32) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("inline ordering regression"),
         source: wgpu::ShaderSource::Wgsl(r#"
@@ -49,7 +49,8 @@ fn pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
         label: None, layout: None,
         vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"),
             compilation_options: Default::default(), buffers: &[] },
-        primitive: Default::default(), depth_stencil: None, multisample: Default::default(),
+        primitive: Default::default(), depth_stencil: None,
+        multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
         fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs"),
             compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())] }),
         multiview_mask: None, cache: None,
@@ -74,15 +75,27 @@ fn attachment(view: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>, store: 
 // case 0: initialized ping-pong, interleaved buffer copy, and attachment Load;
 // case 1: discard then read (must use the original immediate zero-init fixup);
 // case 2: first reads of uninitialized texture and uniform must produce zero;
-// case 3: timestamp pass + deferred query resolve between inline blocks.
+// case 3: timestamp pass + deferred query resolve between inline blocks;
+// case 4: multisampled target resolving into the next pass's sampled input.
 fn run(case: u8, force_split: bool) -> (Vec<u8>, [u64; 19]) {
-    let _reference = SplitReference::new(force_split);
     let renderer = WgpuRenderBackend::for_offscreen((16,16),wgpu::Backends::DX12,wgpu::PowerPreference::HighPerformance).unwrap();
+    run_on(&renderer, case, force_split)
+}
+
+fn run_on(renderer: &WgpuRenderBackend<crate::target::TextureTarget>, case: u8, force_split: bool) -> (Vec<u8>, [u64; 19]) {
+    let _reference = SplitReference::new(force_split);
     let device=renderer.device(); let queue=&renderer.descriptors().queue;
     let errors=device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipe=pipeline(device);
+    let samples = if case == 4 { 4 } else { 1 };
+    let pipe=pipeline(device, samples);
     let textures=[texture(device),texture(device)];
     let views=textures.each_ref().map(|t|t.create_view(&Default::default()));
+    let msaa_texture = (samples > 1).then(|| device.create_texture(&wgpu::TextureDescriptor {
+        label: None, size: textures[0].size(), mip_level_count: 1, sample_count: samples,
+        dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+    }));
+    let msaa_view = msaa_texture.as_ref().map(|texture| texture.create_view(&Default::default()));
     let uniform=device.create_buffer(&wgpu::BufferDescriptor {label:None,size:16,
         usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     let groups=views.each_ref().map(|v|device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -124,8 +137,10 @@ fn run(case: u8, force_split: bool) -> (Vec<u8>, [u64; 19]) {
         });
         {
             let load=if step%3==0 {wgpu::LoadOp::Load} else {wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)};
+            let mut target = attachment(msaa_view.as_ref().unwrap_or(&views[dst]), load, wgpu::StoreOp::Store).unwrap();
+            target.resolve_target = msaa_view.as_ref().map(|_| &views[dst]);
             let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label:Some("ordered pass"),color_attachments:&[attachment(&views[dst],load,wgpu::StoreOp::Store)],
+                label:Some("ordered pass"),color_attachments:&[Some(target)],
                 timestamp_writes:timestamps,..Default::default()
             });
             pass.set_pipeline(&pipe);pass.set_bind_group(0,&groups[src],&[]);
@@ -141,7 +156,7 @@ fn run(case: u8, force_split: bool) -> (Vec<u8>, [u64; 19]) {
     },textures[0].size());
     let commands=encoder.finish();
     // The submitted trackers, not application handles, must retain everything.
-    drop((groups,views,textures,uniform,upload,pipe,query_buffer,queries));
+    drop((groups,views,textures,uniform,upload,pipe,query_buffer,queries,msaa_view,msaa_texture));
     queue.submit([commands]);wait(device);
     let after=wgpu::wgc::aoqi_timing::counts();
     let bytes=read(device,&output);
@@ -180,12 +195,34 @@ fn ordered_color_passes_preserve_query_resolves() {
 }
 
 #[test]
+#[ignore = "DX12 device required to compare 4x MSAA resolve ordering and resets"]
+fn ordered_color_passes_preserve_msaa_resolves() {
+    let renderer = WgpuRenderBackend::for_offscreen((16,16),wgpu::Backends::DX12,wgpu::PowerPreference::HighPerformance).unwrap();
+    // Give the allocator a population of native lists to reset on subsequent submissions.
+    run_on(&renderer, 4, true);
+    let resets = || wgpu::hal::dx12::command_recording_stats()[4];
+    let before = resets();
+    let (reference, split_counts) = run_on(&renderer, 4, true);
+    let between = resets();
+    let (pixels, inline_counts) = run_on(&renderer, 4, false);
+    let split_resets = between - before;
+    let inline_resets = resets() - between;
+    assert_eq!(pixels, reference);
+    assert!(pixels.iter().any(|&channel| channel != 0));
+    assert_eq!(inline_counts[15], 13);
+    assert_eq!(inline_counts[18], 0);
+    assert!(inline_counts[2] * 2 < split_counts[2]);
+    println!("inline_msaa max_channel_difference=0 lists_before={} lists_after={} resets_before={split_resets} resets_after={inline_resets}", split_counts[2], inline_counts[2]);
+    assert!(inline_resets * 2 < split_resets);
+}
+
+#[test]
 #[ignore = "DX12 validation errors must survive both fast and fallback recording paths"]
 fn ordered_color_passes_keep_validation_errors() {
     for force_split in [true,false] {
         let _reference=SplitReference::new(force_split);
         let renderer=WgpuRenderBackend::for_offscreen((16,16),wgpu::Backends::DX12,wgpu::PowerPreference::HighPerformance).unwrap();
-        let device=renderer.device();let pipe=pipeline(device);
+        let device=renderer.device();let pipe=pipeline(device, 1);
         for case in 0..3 {
             let tex=texture(device);let view=tex.create_view(&Default::default());
             let uniform=device.create_buffer(&wgpu::BufferDescriptor {label:None,size:16,usage:wgpu::BufferUsages::UNIFORM,mapped_at_creation:false});

@@ -76,6 +76,10 @@ final class WxBackpackVisualPatch {
             decorate("preMoviePreference", 3, field(service), pet), null, mapped);
         inject(VIEW, "showPreMovie", opcode(NewFunction), true, 1,
             decorate("guardBackground", 2, field(bg), List.of(op(Swap))));
+        var preMovie = body(VIEW, "showPreMovie").getCode().code.stream()
+            .filter(opcode(NewFunction)).findFirst().orElseThrow();
+        inject(abc.findBody(preMovie.operands[0]), VIEW, "showPreMovie completion",
+            named(CallPropVoid, "removeChild"), false, 1, decorate("stopRetired", 1));
         inject(VIEW, "showPreMovie", named(CallProperty, "isOpenPetPackageState"), true, 1,
             state(service, pet, false));
         inject(VIEW, "addDIYBg", named(GetProperty, member(VIEW, "onGetDIYBg")), true, 1,
@@ -86,6 +90,19 @@ final class WxBackpackVisualPatch {
             join(callVoid("stopTalk", 0), List.of(op(GetLocal0), op(CallPropVoid, member(VIEW, "clearBg"), 0))));
         inject(VIEW, "clearBg", opcode(PushScope), true, 1,
             callVoid("beginBackground", 1, field(bg)));
+        var clearBg = body(VIEW, "clearBg");
+        int packageBg = member(VIEW, "_packageBG");
+        var stopSkin = callVoid("stopRetiredChild", 2, field(packageBg), List.of(op(GetLocal1)));
+        var removeChildAt = named(CallPropVoid, "removeChildAt");
+        var clearInstructions = clearBg.getCode().code;
+        for (int i = 0; i < clearInstructions.size(); i++) {
+            if (!removeChildAt.test(clearInstructions.get(i))) continue;
+            int at = i - (verify ? stopSkin.size() : 0);
+            check(at >= 3 && opcode(GetLocal0).test(clearInstructions.get(at - 3))
+                && named(GetProperty, packageBg).test(clearInstructions.get(at - 2))
+                && opcode(GetLocal1).test(clearInstructions.get(at - 1)), VIEW, "clearBg removing skin");
+        }
+        inject(clearBg, VIEW, "clearBg", removeChildAt, false, 1, stopSkin);
         int displayUtil = abc.constants.getQnameId("DisplayUtil", Namespace.KIND_PACKAGE, "mmo.common", false);
         int stopAndRemove = abc.constants.getPublicQnameId("stopAndRemove", !verify);
         // stopAndRemoveChild leaves the particle sprite itself attached.
@@ -118,6 +135,10 @@ final class WxBackpackVisualPatch {
             join(call("hideModelAfterMappedPreMovie", 2, CallProperty, field(service),
                     field(member(DETAIL, "curPbi"))),
                 List.of(op(IfFalse, 1), op(ReturnVoid))));
+        for (String name : List.of("onPMDetailUpdate", "loadEntryIcon")) {
+            inject(DETAIL, name, named(CallPropVoid, "clearChildren"), false, 1,
+                join(List.of(op(Dup)), callVoid("stopRetiredChildren", 1, List.of(op(Swap)))));
+        }
     }
 
     private void controls() throws Exception {
@@ -144,6 +165,10 @@ final class WxBackpackVisualPatch {
     }
 
     private void head() throws Exception {
+        inject(HEAD, "setData", named(CallPropVoid, member(HEAD, "setRideLabel")), true, 1,
+            callVoid("restoreSlotEffects", 1, List.of(op(GetLocal0))));
+        inject(HEAD, "setData", named(CallPropVoid, member(HEAD, "updateUI")), true, 1,
+            callVoid("updateSlotEffects", 1, List.of(op(GetLocal0))));
         inject(HEAD, "updateUI", named(CallPropVoid, member(HEAD, "loadYabiFightHead")), true, 1,
             callVoid("registerHead", 3, List.of(op(GetLocal0)), field(member(HEAD, "loadYabiFightHead")),
                 field(member(HEAD, "_actPetLoader"))));

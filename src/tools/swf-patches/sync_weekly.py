@@ -20,6 +20,7 @@ from xml.etree import ElementTree
 import zlib
 
 from observe_skin_motion import JAVA, iter_tags
+from patch_wx_backpack import HELPER_TAG_NAME as BACKPACK_HELPER_TAG
 from pilot_resource import REFERENCE, ROOT
 from roundtrip import FFDEC
 
@@ -46,7 +47,7 @@ PATCH_MARKERS = {
         b"aolaSkipPetSwitchAnimations", b"aolaWxBattleTarget", b"loadCompleteBurst",
         b"mmo.loader.scheduler.ResDomain",
     ),
-    "backpack": (b"aolaWxBackpackTarget",),
+    "backpack": (b"aolaWxBackpackTarget", BACKPACK_HELPER_TAG),
     "start": (b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"),
     "control": (b"aola.tools.WxGameUiDomain\0",),
 }
@@ -347,7 +348,7 @@ REGRESSIONS = {
 }
 
 
-def qualify(resource, candidate, runner, work):
+def qualify(resource, official, candidate, runner, work):
     data = bounded_read(candidate, MOVIE_LIMIT)
     swf_tags(data, MOVIE_LIMIT, fws=True)
     if not all(marker in data for marker in PATCH_MARKERS.get(resource, ())):
@@ -361,6 +362,11 @@ def qualify(resource, candidate, runner, work):
         target = work / Path(script).stem
         run_script("regression", script, ["--candidate", candidate, "--runner", runner, "--work", target],
                    work / (target.name + ".log"))
+    if resource == "backpack":
+        for script in ("test_pet_tab_switch.py", "test_pet_active_tab_switch.py"):
+            target = work / Path(script).stem
+            run_script("regression", script, ["--original", official, "--candidate", candidate,
+                       "--runner", runner, "--work", target], work / (target.name + ".log"))
     if resource in ("control", "start"):
         from wx_game_ui import qualify_weekly_ui
 
@@ -444,7 +450,7 @@ def perform(args, source, report):
         try:
             official = archive_source(source, resource, number, args.originals_dir)
             candidate = build_candidate(resource, official, case)
-            data = qualify(resource, candidate, runner, case)
+            data = qualify(resource, official, candidate, runner, case)
             digest = fingerprint(data)
             name = f"{Path(RESOURCES[resource]).name}-{number}-{digest}.fws.swf"
             artifacts[name] = data
@@ -467,7 +473,7 @@ def perform(args, source, report):
         case.mkdir()
         official = archive_source(source, "battle", versions["battle"], args.originals_dir)
         candidate = build_candidate("battle", official, case)
-        qualify("battle", candidate, runner, case)
+        qualify("battle", official, candidate, runner, case)
         staged_profile = case / "patch/aola_battle_profile.rs"
     with publication_lock(patches):
         if load_manifest(manifest)[0] != before:

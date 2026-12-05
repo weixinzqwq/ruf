@@ -22,16 +22,26 @@ class PetTabProbeAccess {
             abc.constants.getString(t.getName(abc).name_index))).findFirst().orElseThrow();
     }
     public static void main(String[] args) throws Exception {
-        var abc = new SWF(Files.newInputStream(Path.of(args[0])), false).getAbcList().getFirst().getABC();
+        var pack = "mmo.petpackage.panel.inclusion.petdetailinfo.";
+        var abc = new SWF(Files.newInputStream(Path.of(args[0])), false).getAbcList().stream()
+            .map(tag -> tag.getABC()).filter(candidate -> candidate.findClassByName(pack + "PetDetailBase") >= 0)
+            .findFirst().orElseThrow();
         var c = abc.constants;
         var remap = new LinkedHashMap<Integer,Integer>();
         var instances = new ArrayList<InstanceInfo>();
         var classes = new ArrayList<ClassInfo>();
-        var pack = "mmo.petpackage.panel.inclusion.petdetailinfo.";
         int base = abc.findClassByName(pack + "PetDetailBase");
-        for (String owner : List.of("mmo.petpackage.panel.inclusion.interfaces.IPetView",
-                pack + "PetDetailBase", pack + "PetStudyInfo", pack + "PetDetailAbility",
-                pack + "PetItem", pack + "GodCard", "mmo.petpackage.panel.SimpleViewController")) {
+        var owners = new ArrayList<String>();
+        owners.add("mmo.petpackage.panel.inclusion.interfaces.IPetView");
+        owners.add(pack + "PetDetailBase");
+        for (String page : List.of("PetDetailSkill", "PetDetailAbility", "PetDetailInfo", "PetHolySpace",
+                "PetChangeViewPanel", "BargainPetPanel", "AoYiViewPanel", "EntrySystemPanel", "PetItem",
+                "PetLevelInfo", "PetGeniusInfo", "PetCharactorInfo", "PetStudyInfo", "PetCard", "PetCard2",
+                "Inscription", "AstralSpirit", "GodCard", "HKPanel", "TotePanel", "CrystalKeyPanel"))
+            owners.add(pack + page);
+        owners.add("mmo.petpackage.panel.SimpleViewController");
+        owners.add("mmo.petpackage.panel.SimpleBar");
+        for (String owner : owners) {
             int index = abc.findClassByName(owner);
             var cls = abc.instance_info.get(index);
             var statics = abc.class_info.get(index);

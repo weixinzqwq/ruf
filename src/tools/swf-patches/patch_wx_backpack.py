@@ -11,7 +11,10 @@ from display_patch import make_candidate
 from observe_skin_motion import ASC, ENGINE, JAVA, iter_tags
 from pilot_resource import REFERENCE, ROOT
 from wx_lineup_backpack import apply_lineup
-from wx_model_recipe import RECIPES, model_table
+from wx_model_recipe import BACKPACK_HELPER_TAG_NAME, RECIPES, model_table
+
+
+HELPER_TAG_NAME = BACKPACK_HELPER_TAG_NAME + b"\0"
 
 
 def build(work,emit=False,source=None):
@@ -32,7 +35,7 @@ def build(work,emit=False,source=None):
                     globals_dir/"Toplevel.as", globals_dir/"globals.as"], check=True)
     helper = Path(shutil.copyfile(scripts / "WxBackpackMorph.as", work / "WxBackpackMorph.as"))
     subprocess.run([JAVA, "-jar", ASC, "-AS3", "-import", work / "playerglobal.abc", helper], check=True)
-    payload = struct.pack("<I", 1) + b"aola/tools/WxBackpackMorph\0" + helper.with_suffix(".abc").read_bytes()
+    payload = struct.pack("<I", 1) + HELPER_TAG_NAME + helper.with_suffix(".abc").read_bytes()
     helper_tag = struct.pack("<HI",(82 << 6) | 63,len(payload)) + payload
     java = [JAVA, "-cp", os.pathsep.join((str(classes),lib)), names[0]]
     weekly = source is not None

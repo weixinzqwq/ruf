@@ -67,6 +67,7 @@ pub(crate) fn effective_frame_rate(base: f64, waiting: bool, native_auto: bool) 
 /// children and the VM.
 pub struct UpdateContext<'gc> {
     pub(crate) battle_maintenance: &'gc mut crate::player::BattleMaintenance,
+    pub(crate) backpack_cleanup_requested: &'gc mut bool,
     pub(crate) frame_profile: &'gc mut crate::frame_profile::FrameProfiler,
     pub(crate) tick_profile: &'gc mut crate::tick_profile::TickProfiler,
     /// The mutation context to allocate and mutate `Gc` pointers.
@@ -264,6 +265,11 @@ impl<'gc> HasStringContext<'gc> for UpdateContext<'gc> {
 }
 
 impl<'gc> UpdateContext<'gc> {
+    /// Schedule a normal incremental cycle after the backpack has released its resources.
+    pub(crate) fn request_backpack_cleanup(&mut self) {
+        *self.backpack_cleanup_requested = true;
+    }
+
     pub(crate) fn record_pet_switch_timing(&mut self, durations: [Option<u64>; 4], completed: bool) {
         let in_frame = self.frame_profile.is_active();
         let tick_stage = self.tick_profile.detail_stage().map(|i| crate::tick_profile::STAGE_NAMES[i]);

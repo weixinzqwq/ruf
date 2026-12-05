@@ -528,6 +528,11 @@ def presentation(page, fixture):
     attack = page.get_by_role("checkbox", name="跳过出手动画")
     replacement = page.get_by_role("checkbox", name="跳过替换动画及替换特效")
     normal_fps = page.get_by_role("checkbox", name="选技能时恢复原版帧率（防回合倒计时过快）")
+    backpack_effects = page.get_by_role("checkbox", name="背包列表精简特效")
+    expect(backpack_effects).not_to_be_checked()
+    backpack_effects.check()
+    expect(backpack_effects).to_be_checked()
+    assert fixture.display["simplifyBackpackListEffects"] is True
     expect(normal_fps).to_be_checked()
     normal_fps.uncheck()
     expect(normal_fps).not_to_be_checked()
@@ -556,7 +561,7 @@ def presentation(page, fixture):
     expect(page.locator("#background-status")).to_have_text("使用游戏背景")
     assert fixture.display == {"battleInputNormalFps": False, "hideBattleDamage": True,
                                "hideBattleHealing": True, "skipBattleAnimations": False,
-                               "skipPetSwitchAnimations": True}
+                               "skipPetSwitchAnimations": True, "simplifyBackpackListEffects": True}
 
 
 def main():

@@ -112,6 +112,7 @@ pub(super) struct Scheduler {
     last_slice: Option<Instant>,
     cycle_baseline: Option<(Instant, usize)>,
     last_catchup: Option<Instant>,
+    backpack_cleanup_through: Option<u64>,
     pub completed_cycles: u64,
     pub periodic_cycles: u64,
     pub slices: u64,
@@ -124,6 +125,7 @@ pub(super) struct Scheduler {
 impl Default for Scheduler {
     fn default() -> Self {
         Self { last_completed: Instant::now(), last_slice: None, cycle_baseline: None, last_catchup: None,
+            backpack_cleanup_through: None,
             completed_cycles: 0, periodic_cycles: 0,
             slices: 0, steps: 0, total_ns: 0, max_slice_ns: 0, over_budget_slices: 0 }
     }
@@ -166,6 +168,12 @@ impl BattleGcReport {
 }
 
 impl Scheduler {
+    pub(super) fn request_backpack_cleanup(&mut self, phase: CollectionPhase) {
+        // The current mark may already have visited the objects released on close.
+        let cycles = if phase == CollectionPhase::Sleeping { 1 } else { 2 };
+        self.backpack_cleanup_through = Some(self.completed_cycles.saturating_add(cycles));
+    }
+
     fn catchup_budget(&mut self, base: Duration, interval: Duration, work: Duration, now: Instant,
         nodes: usize, ready_ephemerons: bool) -> Duration {
         let (since, initial_nodes) = *self.cycle_baseline.get_or_insert((now, nodes));
@@ -214,7 +222,7 @@ impl Scheduler {
                 } else {
                     budget
                 };
-                self.drive(arena, effective_budget, now, false);
+                self.drive(arena, effective_budget, now, self.backpack_cleanup_through.is_some());
                 if let Some((dropped, freed, cycles)) = combat {
                     battle.catchup_slices += u64::from(effective_budget > budget);
                     battle.combat_cycles += self.completed_cycles - cycles;
@@ -277,7 +285,7 @@ impl Scheduler {
         true
     }
 
-    fn drive<R>(&mut self, arena: &mut Arena<R>, budget: Duration, now: Instant, battle_due: bool)
+    fn drive<R>(&mut self, arena: &mut Arena<R>, budget: Duration, now: Instant, requested: bool)
     where
         R: for<'gc> Rootable<'gc>,
         for<'gc> <R as Rootable<'gc>>::Root: Sized + Collect<'gc>,
@@ -288,8 +296,8 @@ impl Scheduler {
             self.last_catchup = None;
             if arena.metrics().allocation_debt() <= 0.0 {
                 let periodic_due = now.saturating_duration_since(self.last_completed) >= PERIODIC_INTERVAL;
-                if !periodic_due && !battle_due { return; }
-                self.periodic_cycles = self.periodic_cycles.saturating_add(u64::from(!battle_due));
+                if !periodic_due && !requested { return; }
+                self.periodic_cycles = self.periodic_cycles.saturating_add(u64::from(!requested));
             }
         }
         let start = Instant::now();
@@ -302,6 +310,10 @@ impl Scheduler {
             self.steps += 1;
             if arena.collection_phase() == CollectionPhase::Sleeping {
                 self.completed_cycles = self.completed_cycles.saturating_add(1);
+                if self.backpack_cleanup_through == Some(self.completed_cycles) {
+                    self.backpack_cleanup_through = None;
+                    tracing::info!(target: "aola_swf_operation", operation = "backpack-close-gc");
+                }
                 self.last_completed = now + start.elapsed();
                 self.cycle_baseline = None;
                 self.last_catchup = None;
@@ -689,6 +701,39 @@ mod tests {
         assert_eq!(player.gc_memory_stats().slices, 0);
         player.tick(ruffle_common::duration::FloatDuration::from_millis(17.0));
         assert!(player.gc_memory_stats().slices <= 1);
+    }
+
+    #[test]
+    fn aola_backpack_close_requests_one_fresh_incremental_cycle() {
+        for in_progress in [false, true] {
+            let mut arena = Arena::<Rootable![(Option<Gc<'_, u32>>, GcWeak<'_, u32>)]>::new(|mc| {
+                let resource = Gc::new(mc, 42);
+                (Some(resource), Gc::downgrade(resource))
+            });
+            let mut scheduler = Scheduler::default();
+            let mut battle = BattleMaintenance::default();
+            let start = scheduler.last_completed;
+            let interval = Duration::from_millis(10);
+            let budget = Duration::from_millis(2);
+            arena.metrics().adjust_debt(-1000.0);
+            if in_progress {
+                arena.finish_marking().unwrap();
+            }
+            arena.mutate_root(|_, root| root.0 = None);
+            let target = 1 + u64::from(in_progress);
+            scheduler.request_backpack_cleanup(arena.collection_phase());
+            assert_eq!(scheduler.completed_cycles, 0);
+            assert_eq!(scheduler.backpack_cleanup_through, Some(target));
+            for frame in 0..20 {
+                scheduler.collect_for_frame(&mut arena, budget, interval, Duration::ZERO, &mut battle,
+                    start + interval * frame, |_| (0, 0));
+            }
+            assert_eq!(scheduler.completed_cycles, target);
+            assert_eq!(scheduler.backpack_cleanup_through, None);
+            assert_eq!(scheduler.periodic_cycles, 0);
+            assert_eq!(battle.main_cycles, 0);
+            arena.mutate(|_, root| assert!(root.1.is_dropped()));
+        }
     }
 
     #[test]

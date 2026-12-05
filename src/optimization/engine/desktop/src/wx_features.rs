@@ -1,4 +1,4 @@
-//! Display policies implemented by the versioned battle SWF.
+//! Display policies implemented by the versioned game SWFs.
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -19,7 +19,7 @@ pub fn battle_event(event:&str,id:u64) {
     match event {"battle-enter"=>morph::battle(true,id),"battle-exit"=>morph::battle(false,id),_=>{}}
 }
 
-const OPTIONS: [(&str, Option<&str>); 7] = [
+const OPTIONS: [(&str, Option<&str>); 8] = [
     ("hideTransformPortrait", Some("AOLA_HIDE_TRANSFORM_PORTRAIT")),
     ("skipBattleBackdrop", Some("AOLA_SKIP_BATTLE_BACKDROP")),
     ("hideBattleDamage", Some("AOLA_HIDE_BATTLE_DAMAGE")),
@@ -27,12 +27,14 @@ const OPTIONS: [(&str, Option<&str>); 7] = [
     ("skipBattleAnimations", Some("AOLA_SKIP_BATTLE_ANIMATIONS")),
     ("battleInputNormalFps", None),
     ("skipPetSwitchAnimations", Some("AOLA_SKIP_PET_SWITCH_ANIMATIONS")),
+    ("simplifyBackpackListEffects", Some("AOLA_SIMPLIFY_BACKPACK_LIST_EFFECTS")),
 ];
 const LEGACY_OPTIONS: [&str; 8] = [
     "hideNotice", "blockWanyu", "hideTransformPortrait", "skipBattleBackdrop",
     "hideBattleDamage", "hideBattleHealing", "skipBattleAnimations", "battleInputNormalFps",
 ];
 const BATTLE_INPUT_NORMAL_FPS: u16 = 1 << 5;
+const BACKPACK_LIST_EFFECTS_SIMPLIFIED: usize = 7;
 const INITIALIZED: u16 = 1 << 15;
 static DISPLAY: AtomicU16 = AtomicU16::new(0);
 
@@ -44,6 +46,10 @@ fn publish(bits: u16) {
 pub fn setting(index: usize, fallback: bool) -> bool {
     let bits = DISPLAY.load(Ordering::Relaxed);
     if bits & INITIALIZED == 0 { fallback } else { bits & (1 << index) != 0 }
+}
+
+pub(crate) fn backpack_list_effects_simplified() -> bool {
+    setting(BACKPACK_LIST_EFFECTS_SIMPLIFIED, false)
 }
 
 fn values(bits: u16) -> Value {
@@ -72,8 +78,9 @@ fn read_preferences(root: &Path, defaults: u16) -> Result<(u64,u16), String> {
     let schema = v["schemaVersion"].as_u64();
     let revision = v["revision"].as_u64().ok_or("Invalid revision")?;
     let fields = v.get_mut("values").and_then(Value::as_object_mut).ok_or("Invalid preferences format")?;
-    if schema == Some(4) {
-        if fields.len() != OPTIONS.len() || !OPTIONS.iter().all(|(key, _)| fields.contains_key(*key)) {
+    if matches!(schema, Some(4 | 5)) {
+        let options = if schema == Some(4) { &OPTIONS[..BACKPACK_LIST_EFFECTS_SIMPLIFIED] } else { &OPTIONS };
+        if fields.len() != options.len() || !options.iter().all(|(key, _)| fields.contains_key(*key)) {
             return Err("Invalid preferences format".into());
         }
     } else {
@@ -102,7 +109,7 @@ fn save(root: &Path, revision:u64,bits:u16,defaults:u16) -> Result<(),String> {
     let path=root.join("display.json");
     let write=|| -> io::Result<()> {
         let mut f=fs::File::create(&tmp)?;
-        serde_json::to_writer_pretty(&mut f,&json!({"schemaVersion":4,"revision":revision+1,"values":values(bits)}))?;
+        serde_json::to_writer_pretty(&mut f,&json!({"schemaVersion":5,"revision":revision+1,"values":values(bits)}))?;
         f.write_all(b"\n")?; f.sync_all()?; drop(f);
         if path.exists() {fs::copy(&path,root.join("display.previous.json"))?;}
         fs::rename(&tmp,&path)
@@ -209,11 +216,17 @@ mod tests {
         assert_eq!(both, attack_only | replacement);
         let replacement_only = edit(both, &json!({"skipBattleAnimations":false})).unwrap();
         assert_eq!(replacement_only, 3 | replacement);
-        save(&root, 7, replacement_only, defaults).unwrap();
+        let mut version_four = values(replacement_only);
+        version_four.as_object_mut().unwrap().remove("simplifyBackpackListEffects");
+        fs::write(&path, json!({"schemaVersion":4,"revision":7,"values":version_four}).to_string()).unwrap();
+        assert_eq!(read_preferences(&root, 0).unwrap(), (7, replacement_only));
+        let with_list_effects = edit(replacement_only, &json!({"simplifyBackpackListEffects":true})).unwrap();
+        assert_eq!(with_list_effects, replacement_only | (1 << BACKPACK_LIST_EFFECTS_SIMPLIFIED));
+        save(&root, 7, with_list_effects, defaults).unwrap();
         let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["schemaVersion"], 4);
-        assert_eq!(stored["values"], values(replacement_only));
-        assert_eq!(read_preferences(&root, 0).unwrap(), (8, replacement_only));
+        assert_eq!(stored["schemaVersion"], 5);
+        assert_eq!(stored["values"], values(with_list_effects));
+        assert_eq!(read_preferences(&root, 0).unwrap(), (8, with_list_effects));
         assert!(save(&root, 7, 0, defaults).is_err());
         let mut malformed = stored;
         malformed["values"].as_object_mut().unwrap().remove("skipPetSwitchAnimations");

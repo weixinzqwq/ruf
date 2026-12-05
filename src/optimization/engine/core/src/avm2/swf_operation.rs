@@ -27,6 +27,7 @@ impl Operation {
             abc,
             Self::sampling_enabled(),
             crate::pet_switch_frame::enabled(),
+            crate::wx_observer::installed(),
         )
     }
 
@@ -34,6 +35,7 @@ impl Operation {
         abc: &AbcFile,
         sampling: bool,
         pet_switch_timing: bool,
+        backpack_cleanup: bool,
     ) -> Box<[(u32, Self)]> {
         let pool = &abc.constant_pool;
         let qname = |id: Index<Multiname>| pool.multinames.get(id.0.checked_sub(1)? as usize);
@@ -76,8 +78,13 @@ impl Operation {
                     {
                         (None, &[(b"changeClassify", Self::ClassifyView), (b"dispose", Self::DisposeSkin)])
                     }
-                    (Some(b"mmo.petpackage.panel"), Some(b"PetPackagePanel")) if sampling => (
-                        Some(Self::ConstructPanel),
+                    (Some(b"mmo.petpackage.controller.skin"), Some(b"PackageSkinManager"))
+                        if backpack_cleanup =>
+                    {
+                        (None, &[(b"dispose", Self::DisposeSkin)])
+                    }
+                    (Some(b"mmo.petpackage.panel"), Some(b"PetPackagePanel")) if sampling || backpack_cleanup => (
+                        sampling.then_some(Self::ConstructPanel),
                         &[(b"disposeEvent", Self::DisposePanel)],
                     ),
                     (Some(b"mmo.petpackage.panel"), Some(b"SimpleViewController")) if sampling => (
@@ -292,15 +299,17 @@ mod tests {
 
         let expected = [OpenActivityPanel, SwitchPet, ClassifyView, DisposeSkin, ConstructPanel,
             DisposePanel, ClickView, ChangeStyle];
-        let bindings = Operation::bind_methods_with_options(&abc, true, true);
+        let bindings = Operation::bind_methods_with_options(&abc, true, true, false);
         for (offset, operation) in expected.into_iter().enumerate() {
             assert_eq!(Operation::for_method(offset as u32 + 1, &bindings), operation);
         }
         assert_eq!(Operation::for_method(9, &bindings), Other); // Same name and signature, instance trait.
 
-        let no_sampling = Operation::bind_methods_with_options(&abc, false, true);
+        let no_sampling = Operation::bind_methods_with_options(&abc, false, true, false);
         assert_eq!(no_sampling.as_ref(), &[(1, OpenActivityPanel), (2, SwitchPet)]);
-        let no_switch_timing = Operation::bind_methods_with_options(&abc, true, false);
+        let cleanup = Operation::bind_methods_with_options(&abc, false, false, true);
+        assert_eq!(cleanup.as_ref(), &[(1, OpenActivityPanel), (4, DisposeSkin), (6, DisposePanel)]);
+        let no_switch_timing = Operation::bind_methods_with_options(&abc, true, false, false);
         assert_eq!(Operation::for_method(2, &no_switch_timing), Other);
 
         let shift = 73;
@@ -317,7 +326,7 @@ mod tests {
                 method.0 += shift;
             }
         }
-        let bindings = Operation::bind_methods_with_options(&abc, true, true);
+        let bindings = Operation::bind_methods_with_options(&abc, true, true, false);
         for (offset, operation) in expected.into_iter().enumerate() {
             let original = offset as u32 + 1;
             assert_eq!(Operation::for_method(original + shift, &bindings), operation);
@@ -326,7 +335,7 @@ mod tests {
 
         let activity = &mut abc.methods[shift as usize + 1];
         activity.params[5].kind = activity.params[0].kind;
-        let invalid = Operation::bind_methods_with_options(&abc, true, true);
+        let invalid = Operation::bind_methods_with_options(&abc, true, true, false);
         assert_eq!(Operation::for_method(shift + 1, &invalid), Other);
     }
 

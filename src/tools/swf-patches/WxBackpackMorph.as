@@ -1,8 +1,13 @@
 package aola.tools {
+    import flash.display.BlendMode;
     import flash.display.DisplayObject;
+    import flash.display.DisplayObjectContainer;
+    import flash.display.MovieClip;
     import flash.events.Event;
     import flash.events.IOErrorEvent;
     import flash.external.ExternalInterface;
+    import flash.filters.BlurFilter;
+    import flash.filters.GlowFilter;
     import flash.media.Sound;
     import flash.media.SoundChannel;
     import flash.net.URLRequest;
@@ -22,6 +27,79 @@ package aola.tools {
         private static var backgroundGeneration:uint;
         private static var sound:Sound;
         private static var channel:SoundChannel;
+        private static var slots:Dictionary = new Dictionary(true);
+        private static var originalSlotEffects:Dictionary = new Dictionary(true);
+
+        public static function stopRetired(item:DisplayObject):DisplayObject {
+            if (item is MovieClip) MovieClip(item).stop();
+            stopRetiredChildren(item as DisplayObjectContainer);
+            return item;
+        }
+
+        public static function stopRetiredChildren(container:DisplayObjectContainer):void {
+            if (!container) return;
+            for (var i:int = 0; i < container.numChildren; i++) stopRetired(container.getChildAt(i));
+        }
+
+        public static function stopRetiredChild(container:DisplayObjectContainer, index:int):void {
+            stopRetired(container.getChildAt(index));
+        }
+
+        private static function simplifyListEffects():Boolean {
+            try {
+                return ExternalInterface.available &&
+                    ExternalInterface.call("aolaWxBackpackListEffectsSimplified") === true;
+            } catch (error:Error) {
+                return false;
+            }
+        }
+
+        public static function restoreSlotEffects(slot:MovieClip):void {
+            if (!slots[slot]) return;
+            slots[slot] = false;
+            for (var i:int = 0; i < slot.numChildren; i++) {
+                var child:DisplayObject = slot.getChildAt(i);
+                var filters:Array = originalSlotEffects[child];
+                if (!filters) continue;
+                child.blendMode = BlendMode.ADD;
+                child.filters = filters;
+                delete originalSlotEffects[child];
+            }
+        }
+
+        public static function updateSlotEffects(slot:MovieClip):void {
+            if (!(slot in slots)) slots[slot] = false;
+            if (simplifyListEffects()) applySlotEffects(slot);
+            else restoreSlotEffects(slot);
+        }
+
+        private static function applySlotEffects(slot:MovieClip):void {
+            for (var i:int = 0; i < slot.numChildren; i++) {
+                var child:DisplayObject = slot.getChildAt(i);
+                // Only the unnamed additive slot decorations carry these filters.
+                if (!(child is MovieClip) || child.blendMode != BlendMode.ADD ||
+                    !/^instance[0-9]+$/.test(child.name)) continue;
+                var filters:Array = child.filters;
+                var remaining:Array = [];
+                for each (var filter:Object in filters)
+                    if (!(filter is GlowFilter) && !(filter is BlurFilter)) remaining.push(filter);
+                if (remaining.length == filters.length) continue;
+                originalSlotEffects[child] = filters;
+                slots[slot] = true;
+                child.filters = remaining;
+                child.blendMode = BlendMode.NORMAL;
+            }
+        }
+
+        private static function refreshSlotEffects():Boolean {
+            if (!view || !view.stage) return false;
+            var simplify:Boolean = simplifyListEffects();
+            for (var slot:Object in slots) {
+                if (simplify && slot.stage) applySlotEffects(MovieClip(slot));
+                else restoreSlotEffects(MovieClip(slot));
+            }
+            return true;
+        }
 
         public static function visualSkinId(service:Object, viewId:uint, sourceSkinId:uint):uint {
             if (!ExternalInterface.available || !service || !viewId) return sourceSkinId;
@@ -102,6 +180,7 @@ package aola.tools {
             updateView = callback;
             try {
                 ExternalInterface.addCallback("onAolaWxVisualRefresh", refreshView);
+                ExternalInterface.addCallback("onAolaWxBackpackListEffectsRefresh", refreshSlotEffects);
             } catch (error:Error) {
             }
         }
@@ -111,9 +190,13 @@ package aola.tools {
             view = null;
             updateView = updateIcon = resetIcon = updateControls = null;
             updateHeads = new Dictionary();
+            for (var slot:Object in slots) restoreSlotEffects(MovieClip(slot));
+            slots = new Dictionary(true);
+            originalSlotEffects = new Dictionary(true);
             stopTalk();
             try {
                 ExternalInterface.addCallback("onAolaWxVisualRefresh", null);
+                ExternalInterface.addCallback("onAolaWxBackpackListEffectsRefresh", null);
             } catch (error:Error) {
             }
         }

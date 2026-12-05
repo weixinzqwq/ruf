@@ -326,14 +326,21 @@ fn observe_swf_return<'gc>(operation: Operation, receiver: Value<'gc>, succeeded
         }
     } else if succeeded && (operation.observes_return()
         || (operation == Operation::DisposeFightManagers && Operation::tracks_battle_lifecycle())) {
-        let stack = activation.context.avm2.call_stack();
-        let stack = stack.borrow();
-        // exec_inner has already popped the successfully returned method.
-        let mut callers = stack.callers().map(|m| m.swf_operation());
-        let parent = callers.next().unwrap_or(Operation::Other);
+        let (parent, grandparent) = {
+            let stack = activation.context.avm2.call_stack();
+            let stack = stack.borrow();
+            // exec_inner has already popped the successfully returned method.
+            let mut callers = stack.callers().map(|m| m.swf_operation());
+            (callers.next().unwrap_or(Operation::Other), callers.next().unwrap_or(Operation::Other))
+        };
         if operation == Operation::DisposeFightManagers && parent == Operation::DisposeFight {
             activation.context.battle_maintenance.managers_returned = receiver.as_object().map(|o| o.as_ptr() as usize);
-        } else if let Some(label) = operation.event(parent, callers.next().unwrap_or(Operation::Other)) {
+        } else if let Some(label) = operation.event(parent, grandparent) {
+            if operation == Operation::DisposeSkin && crate::wx_observer::installed() {
+                // disposeEvent has passed its repeat-close guard. The frame
+                // collector runs only after the rest of disposal returns.
+                activation.context.request_backpack_cleanup();
+            }
             tracing::info!(target: "aola_swf_operation", operation = label);
         }
     }

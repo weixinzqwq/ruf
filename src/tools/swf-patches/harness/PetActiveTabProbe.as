@@ -3,6 +3,7 @@ package {
     import flash.utils.getDefinitionByName;
     import mmo.petpackage.controller.event.*;
     import mmo.interfaces.uicomponent.mutex.MutexAry;
+    import mmo.petpackage.data.PetDetailDataMap;
     import probe.Paint;
 
     public class PetActiveTabProbe extends Sprite {
@@ -31,12 +32,13 @@ package {
             panel.setTabInfoVisible(); // explicit reselection must refresh
             row.index = 1; panel.setTabInfoVisible(); // hide
             if (skill.visible) throw new Error("hide failed");
-            send(3); // the skill's own listener still receives hidden events
+            send(3); // A hidden candidate page is unsubscribed.
             row.index = 0; send(4); // canonical event also reopens it
             if (!skill.visible) throw new Error("reopen failed");
             trace(panelFirst ? "panel-first" : "page-first", active, Paint.ids.join());
         }
         private function send(id:int):void {
+            PetDetailDataMap.currentId = id;
             PetPackageEventDispatcher.instance.dispatchEvent(new PetPackageEvent("detail", {id:id}));
         }
     }
@@ -69,6 +71,8 @@ package mmo.petpackage.data {
     import mmo.interfaces.pet.data.PetDetailedInfo;
     public class PetDetailDataMap {
         public static var instance:PetDetailDataMap = new PetDetailDataMap();
+        public static var currentId:int;
+        public function aolaCurrentDetailId():int { return currentId; }
         public function getPetDetailInfo(id:int):PetDetailedInfo {
             var p:PetDetailedInfo = new PetDetailedInfo(); p.id = id; return p;
         }

@@ -1,6 +1,10 @@
 package {
+    import flash.display.BlendMode;
     import flash.display.MovieClip;
     import flash.display.Sprite;
+    import flash.filters.BlurFilter;
+    import flash.filters.DropShadowFilter;
+    import flash.filters.GlowFilter;
     import flash.geom.Point;
     import flash.utils.getDefinitionByName;
     import mmo.loader.scheduler.SubDomain;
@@ -33,6 +37,8 @@ package {
             checkVisualRefresh(helper, sub);
             checkBackgroundLifetime(helper);
             checkVoiceRouting(helper);
+            checkRetiredEffects(helper);
+            checkSlotEffects(helper);
 
             var config:Object = getDefinitionByName("mmo.interfaces.pet.peticon.PetIconConfig");
             var nativeHDGroups:Boolean = true;
@@ -161,6 +167,52 @@ package {
             trace("visual background guards stale loads", generations.join(","));
         }
 
+        private function checkRetiredEffects(helper:Object):void {
+            var container:Sprite = new Sprite();
+            var old:RetiredClip = new RetiredClip();
+            var nested:RetiredClip = new RetiredClip();
+            var current:RetiredClip = new RetiredClip();
+            old.addChild(nested);
+            container.addChild(old);
+            container.addChild(current);
+            helper.stopRetiredChild(container, 0);
+            trace("retired clips stop recursively", old.stops, nested.stops, current.stops,
+                  container.numChildren);
+        }
+
+        private function checkSlotEffects(helper:Object):void {
+            var owner:Sprite = new Sprite();
+            addChild(owner);
+            var slot:MovieClip = new MovieClip();
+            owner.addChild(slot);
+            var effect:MovieClip = new MovieClip();
+            effect.name = "instance123";
+            effect.blendMode = BlendMode.ADD;
+            effect.filters = [new GlowFilter(), new BlurFilter(), new DropShadowFilter()];
+            slot.addChild(effect);
+            var content:MovieClip = new MovieClip();
+            content.name = "petcontainer";
+            content.blendMode = BlendMode.ADD;
+            content.filters = [new GlowFilter()];
+            slot.addChild(content);
+            helper.registerView(owner, function():void {});
+            helper.updateSlotEffects(slot);
+            trace("slot effects remain by default", effect.blendMode, effect.filters.length);
+
+            ModelHost.simplifyListEffects = true;
+            var refresh:Function = ModelHost.callbacks.onAolaWxBackpackListEffectsRefresh;
+            trace("slot effects refresh callback registered", refresh != null);
+            refresh();
+            trace("slot effects limited to decoration", effect.blendMode, effect.filters.length,
+                  effect.filters[0] is DropShadowFilter, content.blendMode, content.filters.length, slot.numChildren);
+            ModelHost.simplifyListEffects = false;
+            refresh();
+            trace("slot effects restored", effect.blendMode, effect.filters.length,
+                  effect.filters[0] is GlowFilter, effect.filters[1] is BlurFilter);
+            helper.unregisterView(owner);
+            removeChild(owner);
+        }
+
         private function checkVoiceRouting(helper:Object):void {
             var pet:Object = {viewId: 5336, specialSkinId: 533601};
             var queries:Array = [];
@@ -239,11 +291,21 @@ package {
             return Math.abs(value - expected) < 0.00001;
         }
     }
+
+    internal class RetiredClip extends MovieClip {
+        public var stops:int;
+
+        override public function stop():void {
+            super.stop();
+            stops++;
+        }
+    }
 }
 
 package probe {
     public class ModelHost {
         public static var available:Boolean = true;
+        public static var simplifyListEffects:Boolean;
         public static var revision:* = 0;
         public static var backpackTarget:int = 0;
         public static var posterTarget:int = 0;
@@ -258,6 +320,7 @@ package probe {
         }
 
         public static function call(name:String, source:int = 0, skin:int = 0, confirmed:int = 0):* {
+            if (name == "aolaWxBackpackListEffectsSimplified") return simplifyListEffects;
             if (name == "aolaWxMorphRevision") return revision;
             if (name == "aolaWxBackpackTarget") {
                 queries++;

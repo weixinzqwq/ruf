@@ -58,7 +58,7 @@ impl Resource {
     fn presentation_markers(self) -> &'static [&'static [u8]] {
         match self {
             Self::Battle => &BATTLE_PRESENTATION_MARKERS,
-            Self::Backpack => &[b"aolaWxBackpackTarget"],
+            Self::Backpack => &[b"aolaWxBackpackTarget", b"aola/tools/WxBackpackMorph/smooth-v1\0"],
             Self::Control => &[b"aola.tools.WxGameUiDomain\0"],
             Self::Start => &[b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"],
             Self::Notice => &[],
@@ -512,6 +512,38 @@ mod tests {
             let (get, url) = request(resource, "261127000000000");
             let selection = manifest.requested(&get, &url, &[], false, false).unwrap();
             assert!(selection.external(&original).is_none());
+        }
+    }
+
+    #[test]
+    fn backpack_weekly_override_requires_the_current_switch_profile() {
+        let data = tempfile::tempdir().unwrap();
+        let original = movie(1);
+        let file = "backpack.fws.swf";
+        let version = "2026111953323155";
+        let resource = Resource::Backpack;
+        let (get, url) = request(resource, version);
+        for current in [false, true] {
+            let mut candidate = movie(2);
+            let end = candidate.split_off(candidate.len() - 4);
+            let marker_count = if current { 2 } else { 1 };
+            for marker in &resource.presentation_markers()[..marker_count] {
+                let label = marker.strip_suffix(b"\0").unwrap_or(marker);
+                let tag = (43 << 6) | (label.len() + 1) as u16;
+                candidate.extend_from_slice(&tag.to_le_bytes());
+                candidate.extend_from_slice(label);
+                candidate.push(0);
+            }
+            candidate.extend_from_slice(&end);
+            let size = candidate.len() as u32;
+            candidate[4..8].copy_from_slice(&size.to_le_bytes());
+            let patches = write_manifest(data.path(), &[
+                entry(resource, version, file, &original, &candidate),
+            ]);
+            fs::write(patches.join(file), &candidate).unwrap();
+            let manifest = Arc::new(Manifest::read(data.path()).unwrap());
+            let selection = manifest.requested(&get, &url, &[], false, false).unwrap();
+            assert_eq!(selection.external(&original).is_some(), current);
         }
     }
 

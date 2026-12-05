@@ -1,5 +1,21 @@
 # 背包详情与SWF去重
 
+## 12 月 5 日背包切换与渲染优化
+
+基线取自 PID 7272 和 29432 的性能记录。方案列出的切宠回调峰值为 2.08～2.72 秒。PID 7272 的一个 4× MSAA 背包样本每帧平均渲染 22.97 毫秒，重置 441.56 次 DX12 命令列表。另一个高拆批样本每帧平均只有 0.91 个滤镜通道，拆批还包含普通颜色通道的多重采样解析。[离线基线摘录](../build/backpack-smoothness-20261205/renderer-baseline.json)
+
+1. 两份背包原件中的 21 个互斥叶子页签按实际可见状态订阅 `PET_DETAIL_UPDATE`。隐藏时注销监听，重开时从当前亚比的缓存补刷一次，销毁后忽略在途回调。`SimpleBar` 和 `SimpleViewController` 保留订阅。两个卡片列表去掉重复详情查询，`GodCardList` 和 `PackageControlBar` 在同一事件内共享只读解析结果。`HKTipsPanel` 会修改自己的详情对象，因此保留独立解析。`PetDetectInfo` 仅在同一原始包已走详情事件并完成刷新时跳过重复响应。独立模块 `petcardnew~2026011522824387.swf` 未在本地找到，`PetCardPanelNew.updateClickPet` 的增量重绘待取得原片后处理。[页签与详情补丁](../src/tools/swf-patches/PetTabSwitchPatch.java)
+2. 背包移除旧过场、全幅背景和入口角标时停止已确认的退场动画子树。旧模型清理由官方 `PetIconContainer.dispose` 完成，已带有停止逻辑。两份日志的高频符号 18 和 26 来自未知影片组，背包原片中的同号符号只有一帧，6044 的四片背包模型均没有这两个符号。关闭经识别的背包面板后，帧末调度在既有预算内推进一个新的 GC 周期，普通切宠没有新增 GC 请求。[背包展示补丁](../src/tools/swf-patches/WxBackpackVisualPatch.java) · [GC 调度](../src/optimization/engine/core/src/player/aoqi_gc.rs) · [6044 符号回读](../build/backpack-smoothness-20261205/sprite-6044-parts.log)
+3. DX12 颜色通道的合法 MSAA 源和解析目标可在已有内联路径录制，深度、模板、查询和需补初始化的通道仍走原有路径。12 次解析的定向夹具中，原生命令列表由 28 降至 2，重置由 28 降至 3，输出像素一致。另有 252 组混合像素对照通过。「背包列表精简特效」默认关闭，仅简化左侧槽位已确认的叠加发光或模糊装饰，关闭时恢复作者滤镜。主模型、海报和配置图标布局沿用原行为。[DX12 对照](../build/backpack-smoothness-20261205/renderer-dx12-tests-final.log) · [混合对照](../build/backpack-smoothness-20261205/renderer-blend-dx12.log)
+
+两版原件均完成补丁重打，通过离线 AVM2 页签、详情、形态和阵容回归。关包后的渐进周期在两种核心调度模式下均通过测试，`build.ps1 -Action test` 与 Edge 工具窗回归通过。周更验证复用 12 月 3 日的本地版本目录和运行包清单副本。同版本旧背包自动重打，通过 FFDec 回读、AVM2 验证和隔离发布。战斗、公告、控制栏和启动四项继续复用，复跑报告为 `up-to-date`。运行包中的真实周更清单保持原样，旧背包条目由播放器回退到已经更新的包内配方。[Rust 回归](../build/backpack-smoothness-20261205/release-tests.log) · [周更验证](../build/backpack-smoothness-20261205/weekly-upgrade-retry.json) · [复跑](../build/backpack-smoothness-20261205/weekly-repeat.json)
+
+正式 `release` 构建已原地更新 `dist/aola-wx`。更新项为 `aola-native-test.exe`、`swf-backpack/supplied-wx.swf` 和 `swf-backpack/archived-wx.swf`。更新前后与离线启动后均核对其余 2115 个条目的元数据，包含数据、配置及现有周更补丁。旧版本的三个文件保存在本次构建目录的 `previous-package`。[正式构建](../build/backpack-smoothness-20261205/release-build-final.log) · [更新记录](../build/backpack-smoothness-20261205/install.log) · [离线窗口验证](../build/backpack-smoothness-20261205/installed-smoke.log)
+
+前端组件 192 项常规测试通过，并在普通与 WX 两种模式下分别验证了两版背包的本机回环加载、缓存命中和原件保留。[背包加载回归](../build/backpack-smoothness-20261205/navigator-check.log)
+
+登录验收使用同一地图、帧率、画质、窗口和亚比顺序。打开背包连续切宠 20 次，检查属性、技能、装备、魂卡、魂器、晶钥、形态和阵容，再关背包并退出。分别对比 `performance-*.jsonl` 的回调次数、停顿峰值、呈现帧率、孤儿耗时和 DX12 重置次数。离线测试结果用于核对行为和像素，实际 FPS 与方案中的数值目标由这一轮同场景复测确认。
+
 ## 11 月 23 日背包切换修复
 
 使用[背包切换优化版](../dist/aola-backpack-switch-20261123/run-game.cmd)。同目录的[原版背包对照](../dist/aola-backpack-switch-20261123/run-original-backpack.cmd)只关闭 `AOLA_OPTIMIZE_BACKPACK`。两个入口共用同一份 EXE、游戏设置和包内 `aola-data`。新目录首次使用需手动登录。

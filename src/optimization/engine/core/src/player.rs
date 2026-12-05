@@ -438,6 +438,7 @@ pub struct Player {
     gc_slice: Duration,
     gc_scheduler: aoqi_gc::Scheduler,
     battle_maintenance: BattleMaintenance,
+    backpack_cleanup_requested: bool,
     performance: PerformanceStats,
     frame_profile: crate::frame_profile::FrameProfiler,
     tick_profile: crate::tick_profile::TickProfiler,
@@ -640,11 +641,16 @@ impl Player {
 
     fn collect_gc_with_interval(&mut self, interval: Duration, frame_work: Duration) {
         let cycles = self.gc_scheduler.completed_cycles;
-        let battle_report = self.gc_scheduler.collect_for_frame(&mut self.gc_arena.borrow_mut(), self.gc_slice, interval, frame_work,
+        let mut arena = self.gc_arena.borrow_mut();
+        if std::mem::take(&mut self.backpack_cleanup_requested) && !self.gc_slice.is_zero() {
+            self.gc_scheduler.request_backpack_cleanup(arena.collection_phase());
+        }
+        let battle_report = self.gc_scheduler.collect_for_frame(&mut arena, self.gc_slice, interval, frame_work,
             &mut self.battle_maintenance, Instant::now(), |arena| arena.mutate(|_, root| {
                 let root = root.data.borrow();
                 (root.library.registered_movie_count(), root.avm2.weak_dictionary_stats.get().pruned)
             })).map(|report| (report, Instant::now()));
+        drop(arena);
         let completed_cycle = self.gc_scheduler.completed_cycles;
         if completed_cycle != cycles {
             let collect_breakdown = completed_cycle % 10 == 0 || battle_report.is_some();
@@ -2688,6 +2694,7 @@ impl Player {
 
             let mut update_context = UpdateContext {
                 battle_maintenance: &mut this.battle_maintenance,
+                backpack_cleanup_requested: &mut this.backpack_cleanup_requested,
                 frame_profile: &mut this.frame_profile,
                 tick_profile: &mut this.tick_profile,
                 player_version: this.player_version,
@@ -3527,6 +3534,7 @@ impl PlayerBuilder {
                 _after_player_fields: DropBoundary::AfterPlayerFields,
                 gc_scheduler: Default::default(),
                 battle_maintenance: BattleMaintenance::from_config(),
+                backpack_cleanup_requested: false,
                 performance: Default::default(),
                 frame_profile: Default::default(),
                 tick_profile: Default::default(),

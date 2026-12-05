@@ -150,6 +150,7 @@ impl Visit for SwfOperation {
                     | "battle-exit"
                     | "battle-main-gc"
                     | "battle-followup-gc"
+                    | "backpack-close-gc"
                     | "pet-switch-timing-bound"
                     | "pet-switch-timing-unbound"
                     | "pet-switch-completed"
@@ -488,6 +489,10 @@ impl ExternalInterfaceProvider for AolaInterface {
             "aolaBattleBackgroundRevision" => return Value::from(crate::wx_features::background::revision()),
             "aolaBattleBackgroundJpeg" => return Value::String(crate::wx_features::background::jpeg()),
             "aolaLineupEditingAllowed" => return Value::Bool(crate::wx_host::enabled() && !crate::wx_services::in_battle()),
+            "aolaWxBackpackListEffectsSimplified" => {
+                return Value::Bool(crate::wx_host::enabled()
+                    && crate::wx_features::backpack_list_effects_simplified());
+            }
             _ => {}
         }
         if name == "aolaWxMorphRevision" {

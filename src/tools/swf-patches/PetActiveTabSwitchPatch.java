@@ -8,7 +8,7 @@ import static com.jpexs.decompiler.flash.abc.avm2.instructions.AVM2Instructions.
 class PetActiveTabSwitchPatch {
     static final String PANEL = "mmo.petpackage.panel.PetPackagePanel";
     static final String DETAIL = "mmo.petpackage.panel.inclusion.petdetailinfo.";
-    static final String HELPER = "aolaUpdateSkillOnDetailBroadcast";
+    static final String HELPER = "aolaUpdateTabOnDetailBroadcast";
 
     static AVM2Instruction op(int opcode, int... args) {
         return new AVM2Instruction(0, AVM2Code.instructionSet[opcode], args);
@@ -21,18 +21,16 @@ class PetActiveTabSwitchPatch {
     static void apply(ABC abc) throws Exception {
         var c = abc.constants;
         var panel = abc.instance_info.get(abc.findClassByName(PANEL));
-        int skillIndex = abc.findClassByName(DETAIL + "PetDetailSkill");
-        var skill = abc.instance_info.get(skillIndex);
-        var base = abc.instance_info.get(abc.findClassByName(DETAIL + "PetDetailBase"));
-        var skillField = PetTabSwitchPatch.trait(abc, panel, "mcskill");
+        int baseIndex = abc.findClassByName(DETAIL + "PetDetailBase");
+        var base = abc.instance_info.get(baseIndex);
         var display = PetTabSwitchPatch.method(abc, panel, "setTabInfoVisible");
         var event = PetTabSwitchPatch.method(abc, panel, "onCurrentPetUpdate");
         var ready = PetTabSwitchPatch.trait(abc, base, "canUpdateUI").name_index;
         var signature = abc.method_info.get(display.method_info);
-        if (skill.super_index != base.name_index || c.getStringId(HELPER, false) > 0
+        if (c.getStringId(HELPER, false) > 0
                 || signature.param_types.length != 0 || signature.flags != 0
                 || display.exceptions.length != 0 || event.exceptions.length != 0)
-            throw new IllegalArgumentException("Unexpected active skill tab layout");
+            throw new IllegalArgumentException("Unexpected active detail tab layout");
 
         // Only the canonical PET_DETAIL_UPDATE listener opts in. Initialization,
         // user tab changes and other callers use the original default.
@@ -67,10 +65,10 @@ class PetActiveTabSwitchPatch {
         // The page's own detail listener still reads and paints the new pdi in
         // either listener order. Keep the normal update for first show, switching
         // back to the page, and outstanding asynchronous service initialization.
-        var helper = abc.addMethod(skillIndex, HELPER, false);
+        var helper = abc.addMethod(baseIndex, HELPER, false);
         abc.method_info.get(helper.method_info).ret_type = c.getPublicQnameId("void", true);
         var body = abc.findBody(helper.method_info);
-        var template = PetTabSwitchPatch.method(abc, skill, "refreshUI");
+        var template = PetTabSwitchPatch.method(abc, base, "updateUI");
         body.init_scope_depth = template.init_scope_depth;
         body.max_scope_depth = template.max_scope_depth;
         body.max_stack = 1;
@@ -94,10 +92,10 @@ class PetActiveTabSwitchPatch {
         int pos = code.code.indexOf(normal);
         var after = code.code.get(pos + 1);
         var ordinary = op(IfFalse, 0);
-        var otherTab = op(IfStrictNe, 0);
+        var otherTab = op(IfFalse, 0);
         var done = op(Jump, 0);
-        for (var instruction : List.of(op(GetLocal, detailBroadcast), ordinary, op(Dup), op(GetLocal0),
-                op(GetProperty, skillField.name_index), otherTab, op(Coerce, skill.name_index),
+        for (var instruction : List.of(op(GetLocal, detailBroadcast), ordinary, op(Dup),
+                op(IsType, base.name_index), otherTab, op(Coerce, base.name_index),
                 op(CallPropVoid, helper.name_index, 0), done)) {
             code.insertInstruction(pos++, instruction, display);
         }

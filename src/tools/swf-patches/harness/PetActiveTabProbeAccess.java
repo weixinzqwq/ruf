@@ -23,7 +23,9 @@ class PetActiveTabProbeAccess {
         return new AVM2Instruction(0, AVM2Code.instructionSet[opcode], args).getBytes();
     }
     public static void main(String[] args) throws Exception {
-        var abc = new SWF(Files.newInputStream(Path.of(args[0])), false).getAbcList().getFirst().getABC();
+        var abc = new SWF(Files.newInputStream(Path.of(args[0])), false).getAbcList().stream()
+            .map(tag -> tag.getABC()).filter(candidate -> candidate.findClassByName("mmo.petpackage.panel.PetPackagePanel") >= 0)
+            .findFirst().orElseThrow();
         var c = abc.constants;
         var remap = new LinkedHashMap<Integer,Integer>();
         var instances = new ArrayList<InstanceInfo>();
@@ -50,13 +52,24 @@ class PetActiveTabProbeAccess {
                 }
                 continue;
             }
-            abc.findBody(cls.iinit_index).setCodeBytes(new byte[]{(byte)GetLocal0,(byte)PushScope,
-                (byte)GetLocal0,(byte)ConstructSuper,0,(byte)ReturnVoid});
+            var ctor = abc.findBody(cls.iinit_index);
+            var init = new ByteArrayOutputStream();
+            init.writeBytes(new byte[]{(byte)GetLocal0,(byte)PushScope,(byte)GetLocal0,(byte)ConstructSuper,0});
+            if (owner.endsWith("PetDetailSkill")) {
+                var instructions = ctor.getCode().code;
+                var write = instructions.get(instructions.size() - 2);
+                if (write.definition.instructionCode == SetProperty
+                        && c.getString(c.getMultiname(write.operands[0]).name_index).equals("aolaDetailTabMode"))
+                    for (var ins : instructions.subList(instructions.size() - 5, instructions.size() - 1))
+                        init.writeBytes(ins.getBytes());
+            }
+            init.writeBytes(op(ReturnVoid));
+            ctor.setCodeBytes(init.toByteArray());
             cls.interfaces = new int[0];
             statics.static_traits.traits.clear();
             abc.findBody(statics.cinit_index).setCodeBytes(new byte[]{(byte)ReturnVoid});
             if (owner.endsWith("PetDetailSkill")) {
-                cls.instance_traits.traits.removeIf(t -> !c.getString(t.getName(abc).name_index).equals("aolaUpdateSkillOnDetailBroadcast"));
+                cls.instance_traits.traits.clear();
                 continue;
             }
             var show = body(abc, cls, "setTabInfoVisible");
