@@ -44,7 +44,7 @@
 | 入口 | 操作 | 游戏端依据 |
 | --- | --- | --- |
 | 工坊 → 打开游戏面板 | 打开「控制栏装扮」或「召唤师」。游戏受理加载后才显示受理结果；窗口真正可见仍以游戏画面为准 | 按原游戏入口固定映射到资源和面板类，调用 `Panel_Helper.loadResAndShow` |
-| 表现 → 游戏主题 | 选择主题 1～10 或恢复游戏默认。战斗中保留最新选择，退场后继续。界面分别展示请求状态和已确认主题 | 固定入口 `onAolaThemeApply` 对接 `ControlBarSkinHandler`，皮肤取自包内 Live 版本 |
+| 表现 → 游戏主题 | 选择主题 1～10 或恢复游戏默认，点击「切换主题」即保存。战斗结束、控制栏就绪后自动应用。界面分别展示已选主题、请求状态和游戏当前主题 | 固定入口 `onAolaThemeApply` 对接 `ControlBarSkinHandler`，皮肤取自包内 Live 版本 |
 | 阵容 | 在战外打开自己的亚比背包，输入名称保存；选中方案后可分别恢复背包顺序、魂卡、魂器、晶钥。已有同名方案会提示另起名称 | `PetPackagePanel.setData` 提供当前背包，真实个体 ID 和角色 ID 用于归属校验。顺序调用 PetClient，其他项目走游戏 HKClient、ToteClient、CrystalKeyClient 的对应操作，再回读确认 |
 | 形态 → 海报目标 ID | 按原展示 ID 或原皮肤 ID 匹配规则。海报留空时，使用皮肤表中已登记的背包目标 | 两份已知版本背包通过原生皮肤服务查询整片背景、粒子、过场和语音 |
 
@@ -69,6 +69,12 @@
 2026-12-03 的回归通过 138 项桌面测试、191 项前端组件测试和两个调度模式下的 55 项核心测试。离线 Edge 覆盖脚本开始、停止、进度读取和输入时的抓包列表操作次数。离线 AVM2 用模拟游戏 Socket 核对发送参数、连接状态和失败返回，同时验证正式启动补丁与控制栏、主题资源共存。[Rust 回归](../build/workshop-panel-20261203/frontend-tests.log) · [AVM2 回归](../build/workshop-panel-20261203/bridge-validation/release-bundle-probe.log)
 
 已用正式版更新 [现有运行包](../dist/aola-wx-rebuild-20261129-151618/run-game.cmd) 的播放器和 `swf-game-ui/start-ui.swf`，沿用原数据目录。离线测试对该运行包模拟游戏线程阻塞，游戏窗口的消息探测在约 94 毫秒超时，面板窗口仍然应答。面板可关闭后重开，面板打开时关闭主窗口约耗时 0.22 秒，观察到的 6 个 WebView2 子进程全部退出。实服回包、游戏内操作结果和高特效战斗中的按键手感仍待登录验证。[已安装包的窗口记录](../build/workshop-panel-20261203/installed-panel-smoke.log)
+
+### 控制栏主题保存
+
+主题保存在运行包的 `aola-data/wx/theme.txt`。点击「切换主题」后，播放器先写入编号，再请求应用。`0` 表示用户选择游戏默认。加载主题或等待退战时，功能面板仍显示保存的选择，游戏当前显示由控制栏单独报告。播放器重启后，即使功能面板关闭，也会等待控制栏就绪并应用保存的主题。[桌面主题管理](../src/optimization/engine/desktop/src/wx_features/game_ui.rs)
+
+2026-12-05 的快速检查、正式构建、139 项桌面测试和 Edge 面板回归均通过。正式播放器在同一临时数据目录内连续冷启动两次，面板保持关闭，离线 AVM2 夹具两次先返回未就绪，随后确认主题 10。现有 `dist/aola-wx` 已替换播放器，补存用户上次选择的主题 10，并核对其余 2219 个条目的元数据。[重启验证](../build/wx-theme-persistence-20261205/installed-restart.log) · [安装记录](../build/wx-theme-persistence-20261205/install.log)
 
 ## T3 战斗表现
 

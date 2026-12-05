@@ -2,7 +2,7 @@
 use crate::custom_event::RuffleEvent;
 mod panel_ui;
 
-use crate::wx_features::{Features, workshop::WorkshopRunner};
+use crate::wx_features::{Features, game_ui::GameUi, workshop::WorkshopRunner};
 use panel_ui::{Command as PanelCommand, PanelUi};
 use crate::wx_services::ToolsService;
 use crate::player::PlayerController;
@@ -148,6 +148,7 @@ pub struct ToolsHost {
     services: ToolsService,
     lineups: crate::wx_features::lineups::Lineups,
     features: Features,
+    game_ui: GameUi,
     workshop: WorkshopRunner,
 }
 
@@ -283,6 +284,7 @@ impl ToolsHost {
             next_native_auto_sample: Instant::now(),
             frame_rate_path: root.join(FRAME_RATE_FILE), changed_frame_rate: None,
             lineups: crate::wx_features::lineups::Lineups::new(features_root.clone()),
+            game_ui: GameUi::new(features_root.clone()),
             features: Features::new(features_root), workshop: WorkshopRunner::default() })
     }
 
@@ -377,7 +379,7 @@ impl ToolsHost {
 
     pub fn sync_session(&mut self, player: &PlayerController) {
         let current = player.session_id();
-        crate::wx_features::game_ui::sync(player);
+        self.game_ui.sync(player);
         let now = Instant::now();
         if now >= self.next_native_auto_sample {
             self.next_native_auto_sample = now + Duration::from_millis(250);
@@ -575,7 +577,7 @@ impl ToolsHost {
                     .unwrap_or_else(||Err("UnsupportedCapability".into()))
             }),
             name @ ("game.panels" | "game.panel.open" | "theme.read" | "theme.apply") =>
-                crate::wx_features::game_ui::command(player,name,req.payload).unwrap_or_else(|| Err("UnsupportedCapability".into())),
+                self.game_ui.command(player,name,req.payload).unwrap_or_else(|| Err("UnsupportedCapability".into())),
             name @ ("lineups.read" | "lineups.refresh" | "lineups.save" | "lineups.restore") =>
                 self.lineups.command(name,req.payload,player,crate::wx_services::in_battle()).unwrap_or_else(|| Err("UnsupportedCapability".into())),
             name => self.services.command(name, req.payload)

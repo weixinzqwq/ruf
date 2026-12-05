@@ -33,6 +33,8 @@ class Fixture:
         self.auto = False
         self.background = False
         self.theme = 0
+        self.applied_theme = 0
+        self.theme_status = "Applied"
         self.frame_rate = 60
         self.patch_mismatches = []
         self.plans = []
@@ -120,7 +122,7 @@ class Fixture:
         if command.startswith("theme."):
             if command == "theme.apply":
                 self.theme = args["themeId"]
-            return {"status": "WaitingBattleEnd" if self.theme else "Applied", "themeId": self.theme, "appliedThemeId": 0}
+            return {"status": self.theme_status, "themeId": self.theme, "appliedThemeId": self.applied_theme}
         if command.startswith("lineups.") or command == "workshop.readOwnBag":
             if command == "lineups.save":
                 self.plans.append(args["name"])
@@ -564,6 +566,43 @@ def presentation(page, fixture):
                                "skipPetSwitchAnimations": True, "simplifyBackpackListEffects": True}
 
 
+def theme_persistence(page, fixture):
+    chooser = page.locator("#theme-choice")
+    apply = page.locator("#theme-apply")
+    status = page.locator("#theme-status")
+    fixture.theme_status = "WaitingBattleEnd"
+    chooser.select_option("10")
+    apply.click()
+    expect(status).to_contain_text("待战斗结束")
+    assert fixture.theme == 10
+
+    page.evaluate("window.wxVisible(false)")
+    page.wait_for_function("() => !busy")
+    fixture.theme_status = "NotReady"
+    fixture.last_request = 0
+    page.reload()
+    page.locator("[data-tab=settings]").click()
+    expect(status).to_contain_text("等待游戏控制栏")
+    expect(chooser).to_have_value("10")
+
+    switch_session(page, fixture, "fixture-theme-next")
+    expect(status).to_contain_text("等待游戏控制栏")
+    expect(chooser).to_have_value("10")
+    fixture.applied_theme = 10
+    fixture.theme_status = "Applied"
+    expect(status).to_contain_text("当前主题 10")
+    expect(chooser).to_have_value("10")
+
+    fixture.theme_status = "NotReady"
+    chooser.select_option("0")
+    apply.click()
+    expect(status).to_contain_text("等待游戏控制栏")
+    switch_session(page, fixture, "fixture-theme-default")
+    expect(status).to_contain_text("等待游戏控制栏")
+    expect(chooser).to_have_value("0")
+    assert [args["themeId"] for cmd, args, _ in fixture.calls if cmd == "theme.apply"] == [10, 0]
+
+
 def main():
     fixture = Fixture()
     with sync_playwright() as runtime:
@@ -594,9 +633,7 @@ def main():
             page.locator("#frame-rate").select_option(str(rate))
             expect(page.locator("#frame-rate-status")).to_have_text(f"当前播放目标 {rate} FPS")
             assert fixture.frame_rate == rate
-        page.locator("#theme-choice").select_option("10")
-        page.locator("#theme-apply").click()
-        expect(page.locator("#theme-status")).to_contain_text("待战斗结束")
+        theme_persistence(page, fixture)
         page.locator("[data-tab=messages]").click()
         page.locator("#messages-tab-send").click()
         page.get_by_role("button", name="召唤师").click()
