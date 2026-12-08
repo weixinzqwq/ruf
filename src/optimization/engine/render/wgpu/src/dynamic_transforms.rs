@@ -1,5 +1,7 @@
 use crate::descriptors::Descriptors;
 use crate::{PosUvVertex, Transforms};
+use ruffle_render::commands::TexturedMeshLimits;
+use std::cell::OnceCell;
 use std::mem;
 
 const ESTIMATED_OBJECTS_PER_CHUNK: u64 = 200;
@@ -8,6 +10,21 @@ pub struct DynamicTransforms {
     pub buffer: wgpu::Buffer,
     pub vertex_buffer: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
+    mesh: OnceCell<MeshBuffers>,
+}
+
+pub struct MeshBuffers {
+    pub vertices: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+}
+
+pub fn mesh_limits(limits: &wgpu::Limits) -> TexturedMeshLimits {
+    let vertices = (2 * 1024 * 1024).min(limits.max_buffer_size);
+    let indices = (1024 * 1024).min(limits.max_buffer_size);
+    TexturedMeshLimits {
+        vertices: vertices as usize / size_of::<PosUvVertex>(),
+        indices: indices as usize / size_of::<u32>(),
+    }
 }
 
 pub fn transforms_per_draw(limits: &wgpu::Limits) -> u64 {
@@ -44,6 +61,33 @@ impl DynamicTransforms {
             buffer,
             bind_group,
             vertex_buffer,
+            mesh: OnceCell::new(),
         }
+    }
+
+    pub fn mesh_buffers(&self, descriptors: &Descriptors) -> &MeshBuffers {
+        self.mesh.get_or_init(|| {
+            let limits = mesh_limits(&descriptors.limits);
+            let buffer = |label, size, usage| {
+                descriptors.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            };
+            MeshBuffers {
+                vertices: buffer(
+                    "Dynamic textured mesh vertices",
+                    (limits.vertices * size_of::<PosUvVertex>()) as u64,
+                    wgpu::BufferUsages::VERTEX,
+                ),
+                indices: buffer(
+                    "Dynamic textured mesh indices",
+                    (limits.indices * size_of::<u32>()) as u64,
+                    wgpu::BufferUsages::INDEX,
+                ),
+            }
+        })
     }
 }

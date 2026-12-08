@@ -236,6 +236,54 @@ python .\src\tools\spine-swf\convert_spine_to_swf.py --pet-id 6044 `
 
 Windows `ci` 编译通过，Python 7 项测试包含真实 6044 产物对照。前端 Rust 套件 191 项通过，8 项沿用套件忽略标记。播放器探针用断网代理成功加载全部 10 个本地分片，并实例化位图与首片配置。启用 `5336 → 6044` 幻化后，10 个分片仍全部命中本地且能按 5336 的导出类名实例化。两次本地加载的官方与改写缓存均无新增文件。另一个隔离目录缺少战斗正面的中间片，重启后成功加载官方正面三片，诊断记录一次组回退。实服账号中的背包切换、技能表现及长战斗内存仍待复测。[构建日志](../build/spine-swf/desktop-build.log) · [前端测试](../build/spine-swf/frontend-tests.log) · [独立测试包](../dist/aola-wx-spine-hd-20261129/run-game.cmd)
 
+### 通用背包与战斗原生 Spine
+
+在「功能面板 → 表现」开启「启用 H5 原生高清模型 (Spine)」。设置默认关闭，`AOLA_NO_H5_PET=1` 强制关闭。官方背包位图类 `PetMovie<ID>_*` 播放动画 `0`，战斗类 `pet<ID>_<act>_<dir>[_<frame>]` 绑定动作 `<act>_<dir>`，按零起始的 Flash 帧号与素材帧率取样。没有帧号的战斗类在容器切换动作时重新计时。位图类、导出它的影片 URL 和该次 SWF 加载结果共同决定接管资格。本地 `custom-models` 命中时继续绘制该 SWF。背包跟随当前幻化映射，战斗读取会话冻结的映射及敌方朝向开关。[位图入口](../src/optimization/engine/core/src/display_object/bitmap.rs) · [战斗规则发布](../src/optimization/engine/desktop/src/wx_features/morph.rs)
+
+素材组按来源键和幻化目标隔离。例：`h5-spine-cache/petmovie-5336/petmovie6044/` 保存 5336 幻化到 6044 的背包资源，`h5-spine-cache/fight-5336/pet6044/` 保存对应战斗资源。缓存不完整时匿名读取官方 HTTPS 下同名 JSON、atlas 和 atlas 指定的各页 PNG。后台解码保留原图的 UV 坐标空间，逐页预乘并按比例缩图。渲染线程复核开关与对应的幻化或战斗代际，通过后才接纳模型。[导航与磁盘缓存](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_spine.rs) · [图集解码](../src/optimization/engine/core/src/aola_spine/decode.rs)
+
+| 环境变量 | 默认值 | 作用 |
+| --- | ---: | --- |
+| `AOLA_SPINE_GPU_BUDGET_MIB` | 256 | 接纳时预留整组，逐页上传成功后把对应字节转入驻留量。空间不足时淘汰近期未绘制且已完成上传的模型 |
+| `AOLA_SPINE_CPU_PENDING_BUDGET_MIB` | 128 | 所有解码任务共享的原子字节预算，丢弃过期任务、上传或取消时释放 |
+| `AOLA_SPINE_MAX_TEX_DIM` | 2048 | 约束贴图长边；可设为 4096，较小贴图沿用原始大小 |
+| `AOLA_SPINE_UPLOADS_PER_FRAME` | 1 | 每个渲染帧所有模型合计可上传的页数 |
+
+解码线程利用图集 Alpha 和首帧网格求可见范围。播放器首次绑定容器时读取可直接访问的 Flash 像素，去掉透明留白；需要 GPU 回读时使用位图尺寸。背包在目标范围内居中等比缩放，战斗以同侧基础姿态和目标底部为基准。相邻同页、同混合模式、同量化颜色的槽位合批。引擎在提交前检查所有批次的顶点和索引数，并在透明 `Layer` 内合成 Multiply。整组上传完成前、找不到战斗动作或批次超限时绘制 Flash。关闭功能释放全部原生贴图，退战单独清理战斗组。桌面诊断 `gpu.nativeSpine` 提供驻留与预留字节、模型与页数、整体回退原因、滤镜缓存重画次数，以及切换后两秒的呈现间隔。[模型与 GPU 缓存](../src/optimization/engine/core/src/aola_spine.rs) · [控制与预算](../src/optimization/engine/core/src/aola_h5_pet.rs) · [桌面诊断](../src/optimization/engine/desktop/src/aola_diagnostics.rs)
+
+离线验收包括跨帧整组预留、LRU 淘汰、原子 CPU 预算释放、过期结果拒收、关闭及退战清理、多代 Spine JSON、旋转裁剪图集和多页上传。6044 背包以本地 WebGL 记录的九组顶点和 UV 对照，共比较 75,517 个顶点，最大骨骼空间坐标误差为 0.000206。使用归档的官方首帧和 WebGL 轮廓计算摆放边缘偏差，背包最大 1.50 Flash 像素，两侧战斗分别为 1.19 和 1.31 像素。另以实际战斗 JSON 验证两个朝向的四个动作。[首帧配准](../src/optimization/engine/core/src/aola_spine/registration.rs) · [官方首帧参照](../build/spine-swf/calibration-6044/report.json)
+
+线上宠物素材覆盖、实机合成效果和切换帧时仍需单独测量。下节保留原型 Release 的历史数据。[核心回归](../src/optimization/engine/core/src/aola_spine/tests.rs) · [离线核心验收日志](../build/native-spine-aola_spine.log) · [导航验收日志](../build/native-spine-navigator.log)
+
+### 6044 背包原生 Spine Phase 1
+
+在「功能面板 → 表现」开启「启用 H5 原生高清模型（6044 背包原型）」。`display.json` 保存为 schema 6，读取 schema 4 和 5 时新选项默认关闭。`AOLA_NO_H5_PET=1` 强制关闭生效态。诊断对照可用 `AOLA_ENABLE_H5_NATIVE_SPINE=1` 设置初始值。[设置与迁移](../src/optimization/engine/desktop/src/wx_features.rs) · [独立启动入口](../dist/aola-spine-phase1-20261208/run-game.cmd)
+
+播放器由版本化官方背包 SWF 的 `PetMovie6044_*` 位图类和导出来源识别显示目标。它保留 Flash 帧和 `MovieConfig`，优先采用已挂载的完整本地 SWF。默认读取 `aola-data/h5-spine-cache/6044` 中同名 JSON、atlas 和 PNG，缺失时通过匿名客户端请求官方 H5 静态资源。校验、预乘 Alpha 和缩图在后台完成。渲染线程在一次提交内接纳和上传唯一一页，开关、素材来源和渲染情况决定接管或回退。[素材加载与接管](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_spine.rs) · [渲染线程实现](../src/optimization/engine/core/src/aola_spine.rs)
+
+`AOLA_SPINE_MAX_TEX_DIM` 默认 `2048`，单页占 16 MiB，设置 `4096` 时占 64 MiB。`AOLA_SPINE_GPU_BUDGET_MIB` 默认 256，`AOLA_SPINE_CPU_PENDING_BUDGET_MIB` 默认 128。CPU 预算覆盖解码像素和缩图缓冲的峰值，缩图后只为待上传像素保留额度。终止、切换来源和失败时回收对应资源。网格超限会整模回退。诊断字段 `gpu.backpackSpine6044` 记录上传页数、接管、回退和 CPU 耗时。[预算与开关代际](../src/optimization/engine/core/src/aola_h5_pet.rs) · [日志字段](../src/optimization/engine/desktop/src/aola_diagnostics.rs)
+
+Rust 在每个渲染帧求值 502 根骨骼及加权网格，按槽位顺序拼接相邻同混合状态的网格，继承背包容器变换并应用已有 6044 标定。相邻网格用 WGPU 池化缓冲提交。`Add` 的颜色和 Alpha 按 Spine 3.7 规则相加，`Multiply` 使用保持目标 Alpha 的预乘合成，整个模型在一个可裁剪的透明层中合成。原生接管时绕过无滤镜且无不透明背景的 `cacheAsBitmap`，带滤镜的父级保留缓存流程并单独统计重画。[骨骼求值](../src/optimization/engine/core/src/aola_spine/pose.rs) · [WGPU 绘制](../src/optimization/engine/render/wgpu/src/surface/commands.rs)
+
+**离线 Release 对照**
+
+同一 EXE 以 60 FPS 目标播放同一离线背包影片。四组分别启动进程，各用单独数据目录，预置相同的官方缓存。B 组额外挂载已转换的 6044 背包四片。冷切记录 `AOLA_SPINE_PROFILE=1` 下 6044 首次可见后 2 秒内实测的最大呈现间隔，热态数据取缓存已热的 5 秒采样段。P95 和 P99 为帧时桶上界。客户端逻辑帧率与呈现帧率分开采样。[四组原始报告](../build/spine-native-phase1-20261208/abcd.log)
+
+| 路径 | 热态呈现 FPS | 热态 P95 / P99 | 冷切最大呈现间隔 | 原生图集 | 原生接管绘制 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A 官方 Flash | 59.2 | 25 / 50 ms | 59.3 ms | 0 | 0 |
+| B 离线 SWF | 58.3 | 25 / 67 ms | 115.6 ms | 0 | 0，命中 4 片本地 SWF |
+| C 原生 2048 | 60.0 | 20 / 50 ms | 539.3 ms | 16 MiB | 944 |
+| D 原生 4096 | 58.8 | 20 / 50 ms | 105.2 ms | 64 MiB | 942 |
+
+C 和 D 各上传一次，CPU 侧上传调用分别用时 4.5 ms 和 18.9 ms，骨骼与网格求值平均约 0.40 ms 和 0.43 ms。C 的 299 次、D 的 294 次模型合成均裁剪到模型区域，累计分配像素为各自全屏参照的 63.6%。换新进程和隔离数据目录复测 C、D，冷切最大间隔分别为 53.0 ms 和 48.6 ms，热态分别为 58.9 FPS 和 58.2 FPS。首次 C 的长间隔所在采样段含逻辑帧和 WGPU 提交开销，仍待定位。实服背包切宠性能、带滤镜缓存的开销和冷切稳定性继续待测。[四组对照](../build/spine-native-phase1-20261208/abcd.log) · [两档复测](../build/spine-native-phase1-20261208/cold-repeat.log)
+
+9 个骨骼姿态与本地 Spine 3.7 逐顶点参考的最大坐标差为 0.000206，UV 一致。另用 WGPU 对比 5 个姿态，包括 `Multiply` 可见的第 17 和第 19 帧。两档首帧与官方 Flash 的可见包围盒边缘差均为 1 px。与离线转换帧比对时，2048 档以 Alpha ≥ 16 判定的轮廓交并比约 99.18%–99.20%，4096 档约 99.76%–99.78%。2048 档在部分低透明度光效边缘偏差最多 17 px。[像素统计](../build/spine-native-phase1-20261208/pixel-summary.json) · [姿态对照图，依次为离线 SWF、2048、4096](../build/spine-native-phase1-20261208/pose-comparison.png)
+
+独立 Release 对照还覆盖了静止 `cacheAsBitmap` 父级的接管、环境变量强制关闭、本地 SWF 优先、CPU 和 GPU 各 1 MiB 的预算拒绝，以及离线缺失 PNG。五种回退均完成 Flash 播放且原生接管计数为零。实际 WX 窗口关闭开关后原生图集驻留降为零，同一静止模型重新开启时再次上传并持续接管。[回退日志](../build/spine-native-phase1-20261208/fallback.log) · [实际面板切换](../build/spine-native-phase1-20261208/live-toggle-kr0ig7gt/toggle.json)
+
+桌面 `ci` 检查、正式 Release 构建、2 项核心定向、42 项桌面定向、7 项混合边界、DX12 混合像素和 WX 面板离线回归均通过。Windows 全工作区检查停在 WebCodecs 导入与 Canvas 参数类型错误。[桌面定向测试](../build/spine-native-phase1-20261208/desktop-test.log) · [WGPU 像素测试](../build/spine-native-phase1-20261208/wgpu-test.log) · [全工作区日志](../build/spine-native-phase1-20261208/workspace-check.log#L156)
+
 ### 背包高清比例补偿
 
 两版 `newpetpackage` 在 `PetBigIconDetail.afterOtherOperate` 给原生 `PetIconHandler.setIcon` 增加完成回调。游戏完成模型缩放和位置对齐后，回调通过 `aolaWxBackpackTarget(sourceId)` 读取启用的背包规则。它用原生 `PetIconConfig.getPetMovieHDScale` 计算目标比例除以源比例，并把结果乘到模型包装对象的两个轴上。外层详情容器和模型的平移保持游戏原值，同一挂载只执行一次。未配置映射时，查询返回 `0`。[宿主查询](../src/optimization/engine/desktop/src/aola_host.rs) · [背包补丁](../src/tools/swf-patches/WxBackpackPatch.java)

@@ -634,6 +634,9 @@ pub struct RenderContext<'a, 'gc> {
     /// Any offscreen draws that should be used to redraw a cacheAsBitmap
     pub cache_draws: &'a mut Vec<BitmapCacheEntry>,
     pub(crate) glow_cache_stats: Option<&'a mut crate::display_object::GlowCacheStats>,
+    pub(crate) native_spine: Option<&'a mut crate::aola_spine::NativeSpineManager>,
+    pub(crate) native_spine_hosts: Option<&'a mut Vec<crate::display_object::BitmapWeak<'gc>>>,
+    pub(crate) native_spine_ancestors: &'a [DisplayObject<'gc>],
 
     /// The GC context, used to perform any `Gc` writes that must occur during rendering.
     pub gc_context: &'gc Mutation<'gc>,

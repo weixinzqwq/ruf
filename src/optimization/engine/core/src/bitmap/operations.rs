@@ -1471,6 +1471,9 @@ pub fn draw<'gc>(
     let mut cache_draws = vec![];
     let mut render_context = RenderContext {
         renderer: context.renderer,
+        native_spine: None,
+        native_spine_hosts: None,
+        native_spine_ancestors: &[],
         commands: CommandList::new(),
         cache_draws: &mut cache_draws,
         glow_cache_stats: None,

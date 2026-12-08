@@ -188,6 +188,9 @@ pub struct RenderDriverStats {
 }
 
 pub trait RenderBackend: Any {
+    fn textured_mesh_limits(&self) -> Option<crate::commands::TexturedMeshLimits> {
+        None
+    }
     fn resource_stats(&self) -> Option<RenderResourceStats> { None }
     fn driver_stats(&self) -> Option<RenderDriverStats> { None }
     fn viewport_dimensions(&self) -> ViewportDimensions;

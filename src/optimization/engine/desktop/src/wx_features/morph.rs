@@ -164,14 +164,19 @@ fn state() -> &'static Mutex<State> {
 }
 pub(super) fn session() {
     let mut s = state().lock().unwrap();
+    let was_in_battle = s.in_battle;
     s.boundary(false);
     publish_morph_rules(s.rule_snapshot());
+    if was_in_battle { ruffle_core::aola_h5_pet::on_battle_exit(); }
 }
 pub(super) fn battle(enter: bool, id: u64) {
     let mut s = state().lock().unwrap();
+    if s.in_battle == enter && s.battle_id == enter.then_some(id) { return; }
     s.boundary(enter);
     s.battle_id = enter.then_some(id);
     publish_morph_rules(s.rule_snapshot());
+    if enter { ruffle_core::aola_h5_pet::on_battle_enter(); }
+    else { ruffle_core::aola_h5_pet::on_battle_exit(); }
 }
 
 fn load(root: &Path) -> Result<Rules, String> {

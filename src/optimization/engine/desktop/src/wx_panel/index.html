@@ -136,7 +136,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
 <aside class="rail">
 <h1>功能面板</h1>
 <nav aria-label="功能导航">
-<button data-tab="overview" aria-current="page">概览</button><button data-tab="morph">形态</button><button data-tab="capture">采集</button><button data-tab="messages">消息</button><button data-tab="battle">战况</button><button data-tab="settings">表现</button><button data-tab="lineups">阵容</button>
+<button data-tab="overview" aria-current="page">概览</button><button data-tab="morph">形态</button><button data-tab="capture">资源</button><button data-tab="messages">发包</button><button data-tab="battle">透视</button><button data-tab="settings">播放</button><button data-tab="lineups">阵容</button>
 </nav>
 <div class="rail-footer"><button id="hide" class="hide-window" type="button" title="隐藏窗口后，可在游戏中按 F8 打开" disabled>隐藏窗口<kbd aria-hidden="true">F8</kbd></button></div>
 </aside>
@@ -426,6 +426,7 @@ const presentationOptions = {
   skipBattleAnimations:"跳过出手动画",
   skipPetSwitchAnimations:"跳过替换动画及替换特效",
   simplifyBackpackListEffects:"背包列表精简特效",
+  enableH5NativeSpine:"启用 H5 原生高清模型 (Spine)",
   battleInputNormalFps:"选技能时恢复原版帧率（防回合倒计时过快）"
 };
 let workshopVersion=0, workshopState="idle", workshopBusy=false, workshopStepsSignature="";
@@ -742,8 +743,10 @@ for(const [key,title] of Object.entries(presentationOptions)) {
 function showSettings() {
   const waiting=presentation?.stage==="saving" || writingSetting;
   for(const key of Object.keys(presentationOptions)) {
-    const input=$("setting-"+key); input.checked=(presentation?.values?.[key] ?? input.defaultChecked)===true;
-    input.disabled=!cap("settings.patch") || !presentation || presentation.stage==="loading" || waiting;
+    const input=$("setting-"+key), forcedOff=key==="enableH5NativeSpine" && presentation?.spineForcedOff;
+    input.checked=!forcedOff && (presentation?.values?.[key] ?? input.defaultChecked)===true;
+    input.disabled=forcedOff || !cap("settings.patch") || !presentation || presentation.stage==="loading" || waiting;
+    input.title=forcedOff ? "AOLA_NO_H5_PET=1 已强制关闭原生模型" : "";
   }
   const status=waiting ? "正在保存…" : presentation?.stage==="failed" ? presentation.error || "保存失败。" :
     presentation ? "设置版本 "+presentation.revision : snapshot?.capabilities?.["settings.read"]?.reason || "等待读取设置。";

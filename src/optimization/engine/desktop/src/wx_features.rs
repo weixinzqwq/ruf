@@ -19,7 +19,7 @@ pub fn battle_event(event:&str,id:u64) {
     match event {"battle-enter"=>morph::battle(true,id),"battle-exit"=>morph::battle(false,id),_=>{}}
 }
 
-const OPTIONS: [(&str, Option<&str>); 8] = [
+const OPTIONS: [(&str, Option<&str>); 9] = [
     ("hideTransformPortrait", Some("AOLA_HIDE_TRANSFORM_PORTRAIT")),
     ("skipBattleBackdrop", Some("AOLA_SKIP_BATTLE_BACKDROP")),
     ("hideBattleDamage", Some("AOLA_HIDE_BATTLE_DAMAGE")),
@@ -28,6 +28,7 @@ const OPTIONS: [(&str, Option<&str>); 8] = [
     ("battleInputNormalFps", None),
     ("skipPetSwitchAnimations", Some("AOLA_SKIP_PET_SWITCH_ANIMATIONS")),
     ("simplifyBackpackListEffects", Some("AOLA_SIMPLIFY_BACKPACK_LIST_EFFECTS")),
+    ("enableH5NativeSpine", Some("AOLA_ENABLE_H5_NATIVE_SPINE")),
 ];
 const LEGACY_OPTIONS: [&str; 8] = [
     "hideNotice", "blockWanyu", "hideTransformPortrait", "skipBattleBackdrop",
@@ -35,12 +36,14 @@ const LEGACY_OPTIONS: [&str; 8] = [
 ];
 const BATTLE_INPUT_NORMAL_FPS: u16 = 1 << 5;
 const BACKPACK_LIST_EFFECTS_SIMPLIFIED: usize = 7;
+const NATIVE_SPINE: usize = 8;
 const INITIALIZED: u16 = 1 << 15;
 static DISPLAY: AtomicU16 = AtomicU16::new(0);
 
 fn publish(bits: u16) {
     DISPLAY.store(INITIALIZED | bits, Ordering::Relaxed);
     ruffle_core::wx_observer::set_battle_input_normal_fps(bits & BATTLE_INPUT_NORMAL_FPS != 0);
+    ruffle_core::aola_h5_pet::set_enabled(bits & (1 << NATIVE_SPINE) != 0);
 }
 
 pub fn setting(index: usize, fallback: bool) -> bool {
@@ -78,8 +81,12 @@ fn read_preferences(root: &Path, defaults: u16) -> Result<(u64,u16), String> {
     let schema = v["schemaVersion"].as_u64();
     let revision = v["revision"].as_u64().ok_or("Invalid revision")?;
     let fields = v.get_mut("values").and_then(Value::as_object_mut).ok_or("Invalid preferences format")?;
-    if matches!(schema, Some(4 | 5)) {
-        let options = if schema == Some(4) { &OPTIONS[..BACKPACK_LIST_EFFECTS_SIMPLIFIED] } else { &OPTIONS };
+    if matches!(schema, Some(4 | 5 | 6)) {
+        let options = match schema {
+            Some(4) => &OPTIONS[..BACKPACK_LIST_EFFECTS_SIMPLIFIED],
+            Some(5) => &OPTIONS[..NATIVE_SPINE],
+            _ => &OPTIONS[..],
+        };
         if fields.len() != options.len() || !options.iter().all(|(key, _)| fields.contains_key(*key)) {
             return Err("Invalid preferences format".into());
         }
@@ -109,7 +116,7 @@ fn save(root: &Path, revision:u64,bits:u16,defaults:u16) -> Result<(),String> {
     let path=root.join("display.json");
     let write=|| -> io::Result<()> {
         let mut f=fs::File::create(&tmp)?;
-        serde_json::to_writer_pretty(&mut f,&json!({"schemaVersion":5,"revision":revision+1,"values":values(bits)}))?;
+        serde_json::to_writer_pretty(&mut f,&json!({"schemaVersion":6,"revision":revision+1,"values":values(bits)}))?;
         f.write_all(b"\n")?; f.sync_all()?; drop(f);
         if path.exists() {fs::copy(&path,root.join("display.previous.json"))?;}
         fs::rename(&tmp,&path)
@@ -120,7 +127,8 @@ fn save(root: &Path, revision:u64,bits:u16,defaults:u16) -> Result<(),String> {
 
 struct DisplayState { revision:u64, bits:u16, stage:&'static str, error:Option<String> }
 impl DisplayState {
-    fn snapshot(&self) -> Value {json!({"revision":self.revision,"values":values(self.bits),"stage":self.stage,"error":self.error})}
+    fn snapshot(&self) -> Value {json!({"revision":self.revision,"values":values(self.bits),"stage":self.stage,"error":self.error,
+        "spineForcedOff":std::env::var("AOLA_NO_H5_PET").as_deref()==Ok("1")})}
     fn finish(&mut self, result:Result<(u64,u16),String>) {
         match result {
             Ok((rev,bits))=>{self.revision=rev; self.bits=bits; self.stage="ready"; self.error=None; publish(bits);}
@@ -218,15 +226,21 @@ mod tests {
         assert_eq!(replacement_only, 3 | replacement);
         let mut version_four = values(replacement_only);
         version_four.as_object_mut().unwrap().remove("simplifyBackpackListEffects");
+        version_four.as_object_mut().unwrap().remove("enableH5NativeSpine");
         fs::write(&path, json!({"schemaVersion":4,"revision":7,"values":version_four}).to_string()).unwrap();
         assert_eq!(read_preferences(&root, 0).unwrap(), (7, replacement_only));
         let with_list_effects = edit(replacement_only, &json!({"simplifyBackpackListEffects":true})).unwrap();
         assert_eq!(with_list_effects, replacement_only | (1 << BACKPACK_LIST_EFFECTS_SIMPLIFIED));
-        save(&root, 7, with_list_effects, defaults).unwrap();
+        let mut version_five = values(with_list_effects);
+        version_five.as_object_mut().unwrap().remove("enableH5NativeSpine");
+        fs::write(&path, json!({"schemaVersion":5,"revision":7,"values":version_five}).to_string()).unwrap();
+        assert_eq!(read_preferences(&root, 0).unwrap(), (7, with_list_effects));
+        let spine_on = edit(with_list_effects, &json!({"enableH5NativeSpine":true})).unwrap();
+        save(&root, 7, spine_on, defaults).unwrap();
         let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["schemaVersion"], 5);
-        assert_eq!(stored["values"], values(with_list_effects));
-        assert_eq!(read_preferences(&root, 0).unwrap(), (8, with_list_effects));
+        assert_eq!(stored["schemaVersion"], 6);
+        assert_eq!(stored["values"], values(spine_on));
+        assert_eq!(read_preferences(&root, 0).unwrap(), (8, spine_on));
         assert!(save(&root, 7, 0, defaults).is_err());
         let mut malformed = stored;
         malformed["values"].as_object_mut().unwrap().remove("skipPetSwitchAnimations");

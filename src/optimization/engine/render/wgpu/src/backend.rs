@@ -655,6 +655,9 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
 }
 
 impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+    fn textured_mesh_limits(&self) -> Option<ruffle_render::commands::TexturedMeshLimits> {
+        Some(crate::dynamic_transforms::mesh_limits(&self.descriptors.limits))
+    }
     fn resource_stats(&self) -> Option<RenderResourceStats> {
         let mut stats = self.descriptors.resource_metrics.snapshot();
         stats.temporary_pool_idle_limit_bytes = self.texture_pool.idle_limit();

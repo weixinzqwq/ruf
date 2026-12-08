@@ -90,6 +90,36 @@ impl PerformanceLog {
         let detail_mode = player.pet_detail_mode();
         let details = detail_records(detail_mode, details, dropped_details);
         let viewport = player.renderer().viewport_dimensions();
+        let cache = ruffle_core::bitmap_data_gpu_cache_stats();
+        let mut gpu = renderer_memory(player.renderer());
+        gpu["bitmapDataCache"] = json!({
+            "budgetBytes":cache.budget_bytes, "liveEntries":cache.live_entries, "liveBytes":cache.live_bytes,
+            "evictedIdle":cache.evicted_idle, "evictedPressure":cache.evicted_pressure,
+        });
+        let spine = player.native_spine_stats();
+        gpu["nativeSpine"] = json!({
+            "enabled": spine.enabled,
+            "residentBytes": spine.resident_bytes,
+            "reservedBytes": spine.reserved_bytes,
+            "uploadedPages": spine.uploaded_pages,
+            "loadedModels": spine.loaded_models,
+            "loadedPages": spine.loaded_pages,
+            "takeoverDraws": spine.takeover_draws,
+            "fallbackPendingUpload": spine.fallback_pending_upload,
+            "fallbackExceedsBudget": spine.fallback_exceeds_budget,
+            "fallbackCpuBudget": spine.fallback_cpu_budget,
+            "fallbackUnsupportedVersion": spine.fallback_unsupported_version,
+            "fallbackFetchFailed": spine.fallback_fetch_failed,
+            "fallbackCustomModel": spine.fallback_custom_model,
+            "fallbackMeshLimitExceeded": spine.fallback_mesh_limit_exceeded,
+            "fallbackRenderContext": spine.fallback_render_context,
+            "filteredCacheRedraws": spine.filtered_cache_redraws,
+            "poseCpuMs": spine.pose_ns as f64 / 1e6,
+            "uploadCpuMs": spine.upload_ns as f64 / 1e6,
+            "switchWindows": spine.switch_windows,
+            "coldSwitchPresentSamples": spine.switch_samples,
+            "coldSwitchMaxPresentGapMs": spine.switch_max_gap_ns as f64 / 1e6,
+        });
         let size = window.inner_size();
         let mode = ruffle_core::aoqi_work::mode();
         let gc_record = json!({"phase":gc.phase,"allocationDebt":gc.allocation_debt,"allocations":gc.gc_allocations,
@@ -150,7 +180,7 @@ impl PerformanceLog {
                 "totalWorkMs":ruffle_core::aoqi_work::BACKGROUND_NS.load(Ordering::Relaxed) as f64 / 1e6},
             "internalViewport":{"width":viewport.width,"height":viewport.height,"scaleFactor":viewport.scale_factor},
             "window":{"physicalWidth":size.width,"physicalHeight":size.height,"dpiScale":window.scale_factor()},
-            "performanceInterval":interval,"gpu":renderer_memory(player.renderer()),
+            "performanceInterval":interval,"gpu":gpu,
             "slowTickCallbacks":{"scope":"since-last-sample-inclusive-nested-callbacks-not-additive", "thresholdMs":5,"sourceLimit":32,"sources":slow_callbacks},
             "petDetailResponses":details,
             "gc":gc_record,

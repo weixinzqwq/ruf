@@ -13,6 +13,7 @@ pub enum OpenType {
 
 /// User-defined events.
 pub enum RuffleEvent {
+    AolaBackpackSpineRedraw,
     /// Keep the player advancing inside Windows' native move/size loop.
     #[cfg(windows)]
     WindowMoveTick(winit::window::WindowId),

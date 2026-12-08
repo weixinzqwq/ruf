@@ -12,7 +12,7 @@ use crate::surface::target::CommandTarget;
 use crate::{Descriptors, MaskState, Pipelines, PosUvVertex, Transforms, as_texture};
 use ruffle_render::backend::ShapeHandle;
 use ruffle_render::bitmap::{BitmapHandle, PixelRegion, PixelSnapping};
-use ruffle_render::commands::{Command, CommandHandler, CommandList, RenderBlendMode};
+use ruffle_render::commands::{Command, CommandHandler, CommandList, RenderBlendMode, TexturedMesh};
 use ruffle_render::lines::{emulate_line, emulate_line_rect};
 use ruffle_render::matrix::Matrix;
 use ruffle_render::pixel_bender::PixelBenderShaderHandle;
@@ -29,7 +29,7 @@ pub struct CommandRenderer<'encoder> {
     num_masks: u32,
     mask_state: MaskState,
     needs_stencil: bool,
-    dynamic_vertex_buffer: &'encoder wgpu::Buffer,
+    dynamic_transforms: &'encoder DynamicTransforms,
 }
 
 impl<'encoder> CommandRenderer<'encoder> {
@@ -37,7 +37,7 @@ impl<'encoder> CommandRenderer<'encoder> {
     pub fn new(
         pipelines: &'encoder Pipelines,
         descriptors: &'encoder Descriptors,
-        dynamic_vertex_buffer: &'encoder wgpu::Buffer,
+        dynamic_transforms: &'encoder DynamicTransforms,
         num_masks: u32,
         mask_state: MaskState,
         needs_stencil: bool,
@@ -48,7 +48,7 @@ impl<'encoder> CommandRenderer<'encoder> {
             mask_state,
             descriptors,
             needs_stencil,
-            dynamic_vertex_buffer,
+            dynamic_transforms,
         }
     }
 
@@ -73,6 +73,33 @@ impl<'encoder> CommandRenderer<'encoder> {
         }
 
         match command {
+            DrawCommand::RenderTexturedMesh {
+                bitmap,
+                vertex_offset,
+                index_offset,
+                indices,
+                instance_index,
+                blend_mode,
+            } => {
+                let descriptors = self.descriptors;
+                let bind = as_texture(bitmap).bind_group(
+                    false,
+                    true,
+                    &descriptors.device,
+                    &descriptors.bind_layouts.bitmap,
+                    bitmap.clone(),
+                    &descriptors.bitmap_samplers,
+                );
+                let buffers = self.dynamic_transforms.mesh_buffers(descriptors);
+                self.prep_bitmap(render_pass, &bind.bind_group, *blend_mode, false);
+                self.draw(
+                    render_pass,
+                    buffers.vertices.slice(*vertex_offset..),
+                    buffers.indices.slice(*index_offset..),
+                    *indices,
+                    *instance_index,
+                );
+            }
             DrawCommand::RenderBitmap {
                 bitmap,
                 instance_index,
@@ -230,7 +257,7 @@ impl<'encoder> CommandRenderer<'encoder> {
         self.prep_bitmap(render_pass, &bind.bind_group, blend_mode, render_stage3d);
 
         let vertex_slice = if let Some(vertex_offset) = vertex_offset {
-            self.dynamic_vertex_buffer.slice(vertex_offset..)
+            self.dynamic_transforms.vertex_buffer.slice(vertex_offset..)
         } else {
             self.descriptors.quad.vertices_pos_uv.slice(..)
         };
@@ -410,6 +437,8 @@ pub enum Chunk {
         needs_stencil: bool,
         transforms: BufferBuilder,
         vertices: BufferBuilder,
+        mesh_vertices: BufferBuilder,
+        mesh_indices: BufferBuilder,
     },
     Blend {
         texture: PoolOrArcTexture,
@@ -427,6 +456,14 @@ pub enum ChunkBlendMode {
 
 #[derive(Debug)]
 pub enum DrawCommand {
+    RenderTexturedMesh {
+        bitmap: BitmapHandle,
+        vertex_offset: wgpu::BufferAddress,
+        index_offset: wgpu::BufferAddress,
+        indices: u32,
+        instance_index: u32,
+        blend_mode: TrivialBlend,
+    },
     RenderBitmap {
         bitmap: BitmapHandle,
         instance_index: u32,
@@ -469,6 +506,7 @@ pub enum DrawCommand {
 impl DrawCommand {
     pub fn name(&self) -> &'static str {
         match self {
+            DrawCommand::RenderTexturedMesh { .. } => "render textured mesh",
             DrawCommand::RenderBitmap { .. } => "render bitmap",
             DrawCommand::RenderShape { .. } => "render shape",
             DrawCommand::RenderTexture { .. } => "render texture",
@@ -539,6 +577,8 @@ struct WgpuCommandHandler<'encoder, 'global: 'encoder> {
     current: Vec<DrawCommand>,
     transforms: BufferBuilder,
     vertices: BufferBuilder,
+    mesh_vertices: BufferBuilder,
+    mesh_indices: BufferBuilder,
     needs_stencil: bool,
     num_masks: i32,
 }
@@ -559,6 +599,7 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
     ) -> Self {
         let transforms = Self::new_transforms(descriptors, dynamic_transforms);
         let vertices = Self::new_vertices(descriptors, dynamic_transforms);
+        let (mesh_vertices, mesh_indices) = Self::new_mesh_builders(descriptors);
 
         // DirectX does support drawing lines, but it's very inconsistent.
         // With MSAA, lines have 1.4px thickness, which makes them too thick.
@@ -582,6 +623,8 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
             current: vec![],
             transforms,
             vertices,
+            mesh_vertices,
+            mesh_indices,
             needs_stencil: false,
             num_masks: 0,
         }
@@ -605,14 +648,25 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
         vertices
     }
 
+    fn new_mesh_builders(descriptors: &Descriptors) -> (BufferBuilder, BufferBuilder) {
+        let limits = crate::dynamic_transforms::mesh_limits(&descriptors.limits);
+        let mut vertices = BufferBuilder::new(&descriptors.limits, 0);
+        vertices.set_buffer_limit((limits.vertices * size_of::<PosUvVertex>()) as u64);
+        let mut indices = BufferBuilder::new(&descriptors.limits, 0);
+        indices.set_buffer_limit((limits.indices * size_of::<u32>()) as u64);
+        (vertices, indices)
+    }
+
     /// Replaces every blend with a RenderBitmap, with the subcommands rendered out to a temporary texture
     /// Every complex blend will be its own item, but every other draw will be chunked together
     fn chunk_blends(&mut self, commands: CommandList) -> Vec<Chunk> {
         commands.execute(self);
+        self.flush_draw();
+        mem::take(&mut self.result)
+    }
 
+    fn flush_draw(&mut self) {
         let current = mem::take(&mut self.current);
-        let mut result = mem::take(&mut self.result);
-        let needs_stencil = mem::take(&mut self.needs_stencil);
         let transforms = mem::replace(
             &mut self.transforms,
             Self::new_transforms(self.descriptors, self.dynamic_transforms),
@@ -621,17 +675,20 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
             &mut self.vertices,
             Self::new_vertices(self.descriptors, self.dynamic_transforms),
         );
+        let (mesh_vertices, mesh_indices) = Self::new_mesh_builders(self.descriptors);
+        let mesh_vertices = mem::replace(&mut self.mesh_vertices, mesh_vertices);
+        let mesh_indices = mem::replace(&mut self.mesh_indices, mesh_indices);
 
         if !current.is_empty() {
-            result.push(Chunk::Draw {
+            self.result.push(Chunk::Draw {
                 chunk: current,
-                needs_stencil,
+                needs_stencil: self.needs_stencil,
                 transforms,
                 vertices,
+                mesh_vertices,
+                mesh_indices,
             });
         }
-
-        result
     }
 
     fn add_to_current(
@@ -654,7 +711,22 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
         vertices: Option<&[PosUvVertex]>,
         command_builder: impl FnOnce(u32, Option<wgpu::BufferAddress>) -> DrawCommand,
     ) {
-        let transform = Transforms {
+        let transform = Self::transform(matrix, tz, color_transform);
+        if !self.transforms.can_add(size_of::<Transforms>())
+            || vertices.is_some_and(|v| !self.vertices.can_add(size_of_val(v)))
+        {
+            self.flush_draw();
+        }
+        let transform_range = self.transforms.add(&[transform]).expect("Transform must fit");
+        let vertices_range = vertices.map(|v| self.vertices.add(v).expect("Quad must fit"));
+        self.current.push(command_builder(
+            (transform_range.start as usize / size_of::<Transforms>()) as u32,
+            vertices_range.map(|v| v.start),
+        ));
+    }
+
+    fn transform(matrix: Matrix, tz: f64, color_transform: ColorTransform) -> Transforms {
+        Transforms {
             world_matrix: [
                 [matrix.a, matrix.b, 0.0, 0.0],
                 [matrix.c, matrix.d, 0.0, 0.0],
@@ -668,41 +740,6 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
             ],
             mult_color: color_transform.mult_rgba_normalized(),
             add_color: color_transform.add_rgba_normalized(),
-        };
-        if let (Ok(transform_range), Ok(vertices_range)) = (
-            self.transforms.add(&[transform]),
-            vertices.map(|v| self.vertices.add(v)).transpose(),
-        ) {
-            self.current.push(command_builder(
-                (transform_range.start as usize / size_of::<Transforms>()) as u32,
-                vertices_range.map(|v| v.start),
-            ));
-        } else {
-            self.result.push(Chunk::Draw {
-                chunk: mem::take(&mut self.current),
-                needs_stencil: self.needs_stencil,
-                transforms: mem::replace(
-                    &mut self.transforms,
-                    Self::new_transforms(self.descriptors, self.dynamic_transforms),
-                ),
-                vertices: mem::replace(
-                    &mut self.vertices,
-                    Self::new_vertices(self.descriptors, self.dynamic_transforms),
-                ),
-            });
-            let transform_range = self
-                .transforms
-                .add(&[transform])
-                .expect("Buffer must be able to fit a new thing, it was just emptied");
-            let vertices_range = vertices.map(|v| {
-                self.vertices
-                    .add(v)
-                    .expect("Buffer must be able to fit a new thing, it was just emptied")
-            });
-            self.current.push(command_builder(
-                (transform_range.start as usize / size_of::<Transforms>()) as u32,
-                vertices_range.map(|v| v.start),
-            ));
         }
     }
 }
@@ -791,6 +828,42 @@ fn can_draw_bitmaps_directly(commands: &[Command]) -> bool {
 }
 
 impl CommandHandler for WgpuCommandHandler<'_, '_> {
+    fn render_textured_mesh(&mut self, mesh: TexturedMesh) {
+        let limits = crate::dynamic_transforms::mesh_limits(&self.descriptors.limits);
+        if mesh.vertices.len() > limits.vertices || mesh.indices.len() > limits.indices
+            || mesh.vertices.is_empty() || mesh.indices.is_empty()
+        {
+            return;
+        }
+        let transform = Self::transform(mesh.transform.matrix, mesh.transform.tz, mesh.transform.color_transform);
+        let vertices: Vec<_> = mesh.vertices.into_iter()
+            .map(|[x, y, u, v]| PosUvVertex::new(x, y, u, v, 1.0)).collect();
+        if !self.transforms.can_add(size_of::<Transforms>())
+            || !self.mesh_vertices.can_add(size_of_val(vertices.as_slice()))
+            || !self.mesh_indices.can_add(size_of_val(mesh.indices.as_slice()))
+        {
+            self.flush_draw();
+        }
+        if let (Ok(transform), Ok(vertices), Ok(indices)) = (
+            self.transforms.add(&[transform]),
+            self.mesh_vertices.add(&vertices),
+            self.mesh_indices.add(&mesh.indices),
+        ) {
+            self.current.push(DrawCommand::RenderTexturedMesh {
+                bitmap: mesh.bitmap,
+                vertex_offset: vertices.start,
+                index_offset: indices.start,
+                indices: mesh.indices.len() as u32,
+                instance_index: (transform.start as usize / size_of::<Transforms>()) as u32,
+                blend_mode: match mesh.blend_mode {
+                    BlendMode::Add => TrivialBlend::SpineAdd,
+                    BlendMode::Multiply => TrivialBlend::SpineMultiply,
+                    _ => TrivialBlend::Normal,
+                },
+            });
+        }
+    }
+
     fn blend(&mut self, mut commands: CommandList, blend_mode: RenderBlendMode) {
         let count = commands.commands.len();
         let local_blend = blend_bounds::local_blend(&blend_mode);
@@ -909,18 +982,7 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
             }
             blend_type => {
                 if !self.current.is_empty() {
-                    self.result.push(Chunk::Draw {
-                        chunk: mem::take(&mut self.current),
-                        needs_stencil: self.needs_stencil,
-                        transforms: mem::replace(
-                            &mut self.transforms,
-                            Self::new_transforms(self.descriptors, self.dynamic_transforms),
-                        ),
-                        vertices: mem::replace(
-                            &mut self.vertices,
-                            Self::new_vertices(self.descriptors, self.dynamic_transforms),
-                        ),
-                    });
+                    self.flush_draw();
                 }
                 let chunk_blend_mode = match blend_type {
                     BlendType::Complex(complex) => ChunkBlendMode::Complex(complex),

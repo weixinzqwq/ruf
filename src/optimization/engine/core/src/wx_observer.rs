@@ -135,7 +135,16 @@ pub struct MorphRuleSnapshot {
 static MORPH_RULES: LazyLock<RwLock<Arc<MorphRuleSnapshot>>> = LazyLock::new(Default::default);
 
 pub fn publish_morph_rules(rules: MorphRuleSnapshot) {
-    *MORPH_RULES.write().unwrap() = Arc::new(rules);
+    let mut current = MORPH_RULES.write().unwrap();
+    let changed = current.backpack_map != rules.backpack_map || current.enabled != rules.enabled;
+    let battle_changed = current.battle_map != rules.battle_map || current.enemy_enabled != rules.enemy_enabled;
+    *current = Arc::new(rules);
+    drop(current);
+    if changed {
+        crate::aola_h5_pet::bump_morph_epoch();
+    } else if battle_changed {
+        crate::aola_h5_pet::invalidate_visuals();
+    }
 }
 
 pub fn morph_rule_snapshot() -> Arc<MorphRuleSnapshot> {

@@ -523,6 +523,10 @@ impl App {
             })
             .ok();
         let event_loop_proxy = event_loop.create_proxy();
+        let spine_proxy = event_loop_proxy.clone();
+        ruffle_core::aola_h5_pet::install_wake(move || {
+            let _ = spine_proxy.send_event(RuffleEvent::AolaBackpackSpineRedraw);
+        });
         let runtime = tokio::runtime::Runtime::new()?;
         #[cfg(windows)]
         crate::aola_host::set_proxy(event_loop_proxy.clone());
@@ -812,6 +816,12 @@ impl ApplicationHandler<RuffleEvent> for App {
             event=>event,
         };
         match (&mut self.main_window, event) {
+            (Some(main), RuffleEvent::AolaBackpackSpineRedraw) => {
+                if let Some(mut player) = main.player.get() {
+                    player.request_aola_spine_redraw();
+                }
+                main.gui.window().request_redraw();
+            }
             (Some(main_window), RuffleEvent::AoqiRestart) => {
                 if let Some(url) = main_window.preferences.cli.movie_url.clone() {
                     main_window.gui.create_movie(&mut main_window.player,

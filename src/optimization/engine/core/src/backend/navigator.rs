@@ -263,6 +263,10 @@ pub type OwnedFuture<T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + 'static
 
 /// A backend interacting with a browser environment.
 pub trait NavigatorBackend: Any {
+    fn request_aola_spine(&mut self, _request: crate::aola_spine::SpineRequest, _epochs: crate::aola_h5_pet::Epochs) {}
+
+    fn poll_aola_spine_results(&mut self) -> Option<crate::aola_spine::SpineEvent> { None }
+
     /// Cause a browser navigation to a given URL.
     ///
     /// The URL given may be any URL scheme a browser can support. This may not

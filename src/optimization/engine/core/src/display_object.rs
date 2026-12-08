@@ -43,7 +43,7 @@ mod text_line;
 mod video;
 
 use crate::avm1::Activation;
-use crate::display_object::bitmap::BitmapWeak;
+pub(crate) use crate::display_object::bitmap::BitmapWeak;
 pub use crate::display_object::container::{
     DisplayObjectContainer, TDisplayObjectContainer, dispatch_added_event_only,
     dispatch_added_to_stage_event_only,
@@ -1109,7 +1109,9 @@ pub fn render_base<'gc>(
         None
     };
 
-    let cache_info = if context.use_bitmap_cache && this.is_bitmap_cached() {
+    let spine_host = context.native_spine_ancestors.iter().any(|node| node.as_ptr() == this.as_ptr());
+    let skip_spine_cache = spine_host && this.filters().is_empty() && this.opaque_background().is_none();
+    let cache_info = if context.use_bitmap_cache && this.is_bitmap_cached() && !skip_spine_cache {
         let mut cache_info: Option<DrawCacheInfo> = None;
         let base_transform = context.transform_stack.transform();
         let bounds: Rectangle<Twips> = this.render_bounds_with_transform(
@@ -1191,6 +1193,11 @@ pub fn render_base<'gc>(
             + Twips::from_pixels_i32(cache_info.draw_offset.y);
 
         if let Some(reason) = cache_info.redraw_reason {
+            if spine_host && !cache_info.filters.is_empty()
+                && let Some(spine) = context.native_spine.as_deref_mut()
+            {
+                spine.stats.filtered_cache_redraws += 1;
+            }
             if let Some(stats) = context.glow_cache_stats.as_deref_mut() {
                 let layers = cache_info.filters.iter().filter(|f| matches!(f, Filter::GlowFilter(_))).count() as u64;
                 if layers != 0 {
@@ -1222,6 +1229,9 @@ pub fn render_base<'gc>(
                 commands: CommandList::new(),
                 cache_draws: context.cache_draws,
                 glow_cache_stats: context.glow_cache_stats.as_deref_mut(),
+                native_spine: context.native_spine.as_deref_mut(),
+                native_spine_hosts: context.native_spine_hosts.as_deref_mut(),
+                native_spine_ancestors: context.native_spine_ancestors,
                 gc_context: context.gc_context,
                 library: context.library,
                 ui: context.ui,

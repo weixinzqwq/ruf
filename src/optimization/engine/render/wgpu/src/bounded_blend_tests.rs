@@ -3,7 +3,7 @@ use crate::{backend::WgpuRenderBackend, surface::blend_bounds::FORCE_FULL_BLEND,
 use ruffle_render::{
     backend::{RenderBackend, ShapeHandle},
     bitmap::{Bitmap, BitmapFormat, BitmapHandle, BitmapSize, BitmapSource, PixelRegion, PixelSnapping},
-    commands::{Command, CommandList, RenderBlendMode}, matrix::Matrix, quality::StageQuality,
+    commands::{Command, CommandList, RenderBlendMode, TexturedMesh}, matrix::Matrix, quality::StageQuality,
     shape_utils::{DistilledShape, DrawCommand, DrawPath}, transform::Transform,
 };
 use std::time::{Duration, Instant};
@@ -35,6 +35,49 @@ fn rectangle(x: f64, y: f64, w: f32, h: f32, color: Color) -> Command {
 }
 fn group(commands: Vec<Command>) -> CommandList { let mut list = CommandList::new(); list.commands = commands; list }
 fn blend(commands: CommandList, mode: BlendMode) -> Command { Command::Blend(commands, RenderBlendMode::Builtin(mode)) }
+
+#[test]
+#[ignore = "requires a native WGPU adapter"]
+fn aola_spine_mesh_multiply_is_scoped_to_the_model() {
+    let mut renderer = WgpuRenderBackend::for_offscreen(
+        (24, 16), wgpu::Backends::DX12, wgpu::PowerPreference::HighPerformance,
+    ).unwrap();
+    renderer.set_quality(StageQuality::Low);
+    let base = renderer.register_bitmap(Bitmap::new(1, 1, BitmapFormat::Rgba, vec![128, 192, 64, 255])).unwrap();
+    let tint = renderer.register_bitmap(Bitmap::new(1, 1, BitmapFormat::Rgba, vec![64, 128, 32, 128])).unwrap();
+    let mesh = |bitmap, x, mode| Command::RenderTexturedMesh(TexturedMesh {
+        bitmap,
+        vertices: vec![[x, 4.0, 0.0, 0.0], [x + 8.0, 4.0, 1.0, 0.0],
+                       [x + 8.0, 12.0, 1.0, 1.0], [x, 12.0, 0.0, 1.0]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        bounds: [x, 4.0, x + 8.0, 12.0],
+        transform: Transform::default(),
+        blend_mode: mode,
+    });
+    for (clear, outside) in [
+        (Color::TRANSPARENT, [0, 0, 0, 0]),
+        (Color { r: 12, g: 34, b: 56, a: 255 }, [12, 34, 56, 255]),
+    ] {
+        let commands = group(vec![blend(group(vec![
+            mesh(base.clone(), 4.0, BlendMode::Normal),
+            mesh(tint.clone(), 8.0, BlendMode::Multiply),
+        ]), BlendMode::Layer)]);
+        renderer.submit_frame(clear, commands, vec![]);
+        let frame = renderer.capture_frame().unwrap();
+        assert_eq!(frame.get_pixel(5, 7).0, [128, 192, 64, 255]);
+        for (actual, expected) in frame.get_pixel(10, 7).0.into_iter().zip([96u8, 192, 40, 255]) {
+            assert!(actual.abs_diff(expected) <= 1, "{actual} versus {expected}");
+        }
+        assert_eq!(frame.get_pixel(14, 7).0, outside);
+    }
+
+    let commands = group(vec![blend(group(vec![
+        mesh(tint.clone(), 4.0, BlendMode::Normal),
+        mesh(tint, 8.0, BlendMode::Add),
+    ]), BlendMode::Layer)]);
+    renderer.submit_frame(Color::TRANSPARENT, commands, vec![]);
+    assert_eq!(renderer.capture_frame().unwrap().get_pixel(10, 7).0, [128, 255, 64, 255]);
+}
 
 fn scene(bitmap: &BitmapHandle, shape: &ShapeHandle, mode: BlendMode, case: u32) -> CommandList {
     let color = Color::from_rgba(0x70503090);

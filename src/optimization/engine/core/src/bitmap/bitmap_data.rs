@@ -1,3 +1,4 @@
+use crate::aola_bitmap_gpu_cache::ManagedBitmapHandle;
 use crate::avm2::object::BitmapDataObject;
 use crate::context::RenderContext;
 use crate::display_object::{BoundsMode, DisplayObject, DisplayObjectWeak, TDisplayObject};
@@ -381,10 +382,9 @@ pub struct BitmapRawData<'gc> {
 
     /// The bitmap handle for this data.
     ///
-    /// This is lazily initialized; a value of `None` indicates that
-    /// initialization has not yet happened.
+    /// The GPU copy is uploaded on demand and can be rebuilt after eviction.
     #[collect(require_static)]
-    bitmap_handle: Option<BitmapHandle>,
+    bitmap_handle: Option<ManagedBitmapHandle>,
 
     /// The AVM2 side of this `BitmapData`.
     ///
@@ -535,6 +535,9 @@ mod wrapper {
                         )
                         .expect("Failed to sync BitmapData");
                     write.dirty_state = DirtyState::Clean;
+                    if let Some(handle) = &write.bitmap_handle {
+                        handle.set_gpu_authoritative(false);
+                    }
                     #[cfg(feature = "egui")]
                     write.egui_texture.borrow_mut().take();
                 }
@@ -554,9 +557,7 @@ mod wrapper {
             gc_context: &Mutation<'gc>,
             renderer: &mut dyn RenderBackend,
         ) -> BitmapHandle {
-            let mut bitmap_data = self.0.borrow_mut(gc_context);
-            bitmap_data.update_dirty_texture(renderer);
-            bitmap_data.bitmap_handle(renderer)
+            self.0.borrow_mut(gc_context).update_dirty_texture(renderer)
         }
 
         /// Provides access to the underlying `BitmapData`.
@@ -570,6 +571,8 @@ mod wrapper {
             let mut write = self.0.borrow_mut(mc);
             let dirty_rect = match write.dirty_state {
                 DirtyState::GpuModified(_, rect) => {
+                    // The caller can still fail before replacing the CPU pixels. Keep the
+                    // texture pinned until the full overwrite is reflected in set_cpu_dirty.
                     write.dirty_state = DirtyState::Clean;
                     Some(rect)
                 }
@@ -669,8 +672,7 @@ mod wrapper {
 
             // Note - we do a CPU -> GPU sync, but we do *not* do a GPU -> CPU sync
             // (rendering is done on the GPU, so the CPU pixels don't need to be up-to-date).
-            inner_bitmap_data.update_dirty_texture(context.renderer);
-            let handle = inner_bitmap_data.bitmap_handle(context.renderer);
+            let handle = inner_bitmap_data.update_dirty_texture(context.renderer);
 
             context.commands.render_bitmap(
                 handle,
@@ -788,8 +790,8 @@ impl<'gc> BitmapRawData<'gc> {
         &mut self,
         renderer: &mut dyn RenderBackend,
     ) -> Result<BitmapHandle, ruffle_render::error::Error> {
-        if let Some(ref handle) = self.bitmap_handle {
-            return Ok(handle.clone());
+        if let Some(handle) = self.bitmap_handle.as_ref().and_then(ManagedBitmapHandle::get) {
+            return Ok(handle);
         }
 
         let bitmap = Bitmap::new(
@@ -801,7 +803,11 @@ impl<'gc> BitmapRawData<'gc> {
         let bitmap_handle = renderer.register_bitmap(bitmap);
         if let Ok(ref handle) = bitmap_handle {
             self.dirty_state = DirtyState::Clean;
-            self.bitmap_handle = Some(handle.clone());
+            self.bitmap_handle = Some(ManagedBitmapHandle::new(
+                handle.clone(),
+                self.width(),
+                self.height(),
+            ));
         }
         bitmap_handle
     }
@@ -825,6 +831,9 @@ impl<'gc> BitmapRawData<'gc> {
         sync_handle: Box<dyn SyncHandle>,
         region: PixelRegion,
     ) {
+        if let Some(handle) = &self.bitmap_handle {
+            handle.set_gpu_authoritative(true);
+        }
         self.dirty_state = DirtyState::GpuModified(sync_handle, region);
         self.inform_display_objects(gc_context);
     }
@@ -849,6 +858,12 @@ impl<'gc> BitmapRawData<'gc> {
                 panic!("Attempted to modify CPU dirty state while GPU sync is in progress!")
             }
         };
+        if region.width() == self.width
+            && region.height() == self.height
+            && let Some(handle) = &self.bitmap_handle
+        {
+            handle.set_gpu_authoritative(false);
+        }
         if inform_changes {
             self.inform_display_objects(gc_context);
         }
@@ -910,7 +925,7 @@ impl<'gc> BitmapRawData<'gc> {
 
     // Updates the data stored with our `BitmapHandle` if this `BitmapRawData`
     // is dirty
-    pub fn update_dirty_texture(&mut self, renderer: &mut dyn RenderBackend) {
+    pub fn update_dirty_texture(&mut self, renderer: &mut dyn RenderBackend) -> BitmapHandle {
         let handle = self.bitmap_handle(renderer);
         match &self.dirty_state {
             DirtyState::CpuModified(region) => {
@@ -930,6 +945,7 @@ impl<'gc> BitmapRawData<'gc> {
             }
             DirtyState::Clean | DirtyState::GpuModified(_, _) => {}
         }
+        handle
     }
 
     fn inform_display_objects(&self, gc_context: &Mutation<'gc>) {

@@ -14,6 +14,7 @@ pub trait CommandHandler {
         pixel_snapping: PixelSnapping,
         region: PixelRegion,
     );
+    fn render_textured_mesh(&mut self, _mesh: TexturedMesh) {}
     fn render_stage3d(&mut self, bitmap: BitmapHandle, transform: Transform);
     fn render_shape(&mut self, shape: ShapeHandle, transform: Transform);
     fn render_alpha_mask(&mut self, maskee_commands: CommandList, mask_commands: CommandList);
@@ -26,6 +27,24 @@ pub trait CommandHandler {
     fn pop_mask(&mut self);
 
     fn blend(&mut self, commands: CommandList, blend_mode: RenderBlendMode);
+}
+
+/// One ordered batch of indexed, non-repeating textured triangles.
+#[derive(Debug, Clone)]
+pub struct TexturedMesh {
+    pub bitmap: BitmapHandle,
+    pub vertices: Vec<[f32; 4]>,
+    pub indices: Vec<u32>,
+    pub bounds: [f32; 4],
+    pub transform: Transform,
+    pub blend_mode: BlendMode,
+}
+
+/// Limits for a single batch, in elements of the backend's actual vertex layout.
+#[derive(Debug, Clone, Copy)]
+pub struct TexturedMeshLimits {
+    pub vertices: usize,
+    pub indices: usize,
 }
 
 /// Holds either a normal BlendMode, or the shader for BlendMode.SHADER.
@@ -69,6 +88,7 @@ impl CommandList {
                     pixel_snapping,
                     region,
                 } => handler.render_bitmap(bitmap, transform, smoothing, pixel_snapping, region),
+                Command::RenderTexturedMesh(mesh) => handler.render_textured_mesh(mesh),
                 Command::RenderShape { shape, transform } => handler.render_shape(shape, transform),
                 Command::RenderStage3D { bitmap, transform } => {
                     handler.render_stage3d(bitmap, transform)
@@ -95,6 +115,12 @@ impl CommandList {
 }
 
 impl CommandHandler for CommandList {
+    fn render_textured_mesh(&mut self, mesh: TexturedMesh) {
+        if self.maskers_in_progress <= 1 {
+            self.commands.push(Command::RenderTexturedMesh(mesh));
+        }
+    }
+
     #[inline]
     fn render_bitmap(
         &mut self,
@@ -203,6 +229,7 @@ impl CommandHandler for CommandList {
 
 #[derive(Debug, Clone)]
 pub enum Command {
+    RenderTexturedMesh(TexturedMesh),
     RenderBitmap {
         bitmap: BitmapHandle,
         transform: Transform,

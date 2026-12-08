@@ -29,6 +29,7 @@ use crate::context_menu::{
     BuiltInItemFlags, ContextMenuCallback, ContextMenuItem, ContextMenuState,
 };
 use crate::display_object::Avm2MousePick;
+use crate::display_object::BitmapWeak;
 use crate::display_object::{
     EditText, GotoInfo, InteractiveObject, Stage, StageAlign, StageDisplayState, StageScaleMode,
     StopOrPlay, TInteractiveObject, WindowMode,
@@ -193,6 +194,7 @@ struct GcRootData<'gc> {
     /// It's children are the `level`s of AVM1, it may also be directly
     /// accessed in AVM2.
     stage: Stage<'gc>,
+    native_spine_hosts: Vec<BitmapWeak<'gc>>,
 
     mouse_data: MouseData<'gc>,
 
@@ -416,6 +418,7 @@ pub struct Player {
 
     run_state: RunState,
     needs_render: bool,
+    native_spine: crate::aola_spine::NativeSpineManager,
 
     renderer: Box<dyn RenderBackend>,
     _after_renderer_drop: DropBoundary,
@@ -1241,6 +1244,18 @@ impl Player {
 
     pub fn needs_render(&self) -> bool {
         self.needs_render
+    }
+
+    pub fn request_aola_spine_redraw(&mut self) {
+        self.needs_render = true;
+    }
+
+    pub fn native_spine_stats(&self) -> crate::aola_spine::NativeSpineStats {
+        self.native_spine.stats
+    }
+
+    pub fn native_spine_presented(&mut self, gap_ns: u64) {
+        self.native_spine.presented(gap_ns);
     }
 
     pub fn background_color(&mut self) -> Option<Color> {
@@ -2405,6 +2420,8 @@ impl Player {
     #[instrument(level = "debug", skip_all)]
     pub fn render(&mut self) {
         let render_started = Instant::now();
+        crate::aola_bitmap_gpu_cache::begin_frame();
+        let spine_changed = self.native_spine.begin_render(self.navigator.as_mut(), self.renderer.as_mut());
         self.frame_profile.pet_switch.in_render = crate::pet_switch_frame::enabled();
         let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
 
@@ -2423,6 +2440,66 @@ impl Player {
             gc_arena::arena::CollectionPhase::Sleeping | gc_arena::arena::CollectionPhase::Sweeping);
         let (cache_draws, commands) = self.enter_arena_mut(|gc_context, gc_root, this| {
             let stage = gc_root.stage;
+            let spine_enabled = this.native_spine.stats.enabled;
+            let spine_profile = this.native_spine.profiles_switches();
+            let spine_hosts = &mut gc_root.native_spine_hosts;
+            let mut spine_ancestors: Vec<DisplayObject<'_>> = Vec::new();
+            if spine_changed && spine_enabled {
+                let mut nodes = vec![DisplayObject::Stage(stage)];
+                while let Some(node) = nodes.pop() {
+                    if let Some(bitmap) = node.as_bitmap()
+                        && bitmap.resolve_spine_binding(&gc_root.library).is_some()
+                        && !spine_hosts.iter().any(|weak| weak.as_ptr() == bitmap.as_ptr())
+                    {
+                        spine_hosts.push(bitmap.downgrade());
+                    }
+                    if let Some(container) = node.as_container() {
+                        nodes.extend(container.iter_render_list());
+                    }
+                }
+            }
+            if spine_enabled || spine_changed || spine_profile {
+                spine_hosts.retain(|weak| {
+                    let Some(bitmap) = weak.upgrade(gc_context) else { return false };
+                    if bitmap.parent().is_none() {
+                        return false;
+                    }
+                    let mut node = Some(DisplayObject::Bitmap(bitmap));
+                    let mut on_stage = false;
+                    while let Some(ancestor) = node {
+                        if !ancestor.visible() { break; }
+                        if matches!(ancestor, DisplayObject::Stage(_)) {
+                            on_stage = true;
+                            break;
+                        }
+                        node = ancestor.parent();
+                    }
+                    let visible = on_stage && bitmap.world_bounds(crate::display_object::BoundsMode::Engine)
+                        .intersects(&stage.view_bounds());
+                    let binding = bitmap.resolve_spine_binding(&gc_root.library);
+                    let native = visible && spine_enabled && binding.as_ref().is_some_and(|(url, req, _)| {
+                        this.native_spine.active(url, req)
+                    });
+                    if native || spine_changed {
+                        bitmap.invalidate_cached_bitmap();
+                    }
+                    if native {
+                        let mut node = Some(DisplayObject::Bitmap(bitmap));
+                        while let Some(ancestor) = node {
+                            if ancestor.is_bitmap_cached()
+                                && !spine_ancestors.iter().any(|item| item.as_ptr() == ancestor.as_ptr())
+                            {
+                                spine_ancestors.push(ancestor);
+                            }
+                            node = ancestor.parent();
+                        }
+                    }
+                    if visible && spine_profile && let Some((_, req, _)) = &binding {
+                        this.native_spine.observe_draw(&req.key);
+                    }
+                    binding.is_some() && (spine_enabled || spine_profile)
+                });
+            }
 
             let mut cache_draws = vec![];
             let mut render_context = RenderContext {
@@ -2430,6 +2507,9 @@ impl Player {
                 commands: CommandList::new(),
                 cache_draws: &mut cache_draws,
                 glow_cache_stats: crate::pet_switch_frame::enabled().then_some(&mut this.performance.glow_cache),
+                native_spine: this.native_spine.records_draws().then_some(&mut this.native_spine),
+                native_spine_hosts: Some(spine_hosts),
+                native_spine_ancestors: &spine_ancestors,
                 gc_context,
                 library: &mut gc_root.library,
                 ui: this.ui.deref(),
@@ -2471,6 +2551,7 @@ impl Player {
         self.renderer
             .submit_frame(background_color, commands, cache_draws);
         self.performance.render_submit_ns += submit_started.elapsed().as_nanos() as u64;
+        self.native_spine.end_render();
 
         self.needs_render = false;
         let ns = render_started.elapsed().as_nanos() as u64;
@@ -3410,6 +3491,7 @@ impl PlayerBuilder {
             avm1_shared_objects: HashMap::new(),
             avm2_shared_objects: HashMap::new(),
             stage: Stage::empty(gc_context, fullscreen, fake_movie),
+            native_spine_hosts: Vec::new(),
             root_swf: fake_movie,
             timers: Timers::new(),
             unbound_text_fields: Vec::new(),
@@ -3523,6 +3605,7 @@ impl PlayerBuilder {
                     RunState::Suspended
                 },
                 needs_render: true,
+                native_spine: Default::default(),
                 self_reference: self_ref.clone(),
                 load_behavior: self.load_behavior,
                 spoofed_url: self.spoofed_url.clone(),
@@ -3750,6 +3833,23 @@ pub enum PlayerMode {
 mod aoqi_frame_rate_tests {
     use super::*;
     use crate::avm2::{activation::Activation, FunctionArgs, Value};
+
+    #[test]
+    fn aola_live_frame_rate_replaces_timeline_period_and_ignores_game_writes() {
+        let player = PlayerBuilder::new().with_frame_rate(Some(60.0)).build();
+        let mut player = player.lock().unwrap();
+        for rate in [120, 90, 60] {
+            player.set_forced_frame_rate(rate);
+            player.mutate_with_update_context(|context| {
+                let mut activation = Activation::from_nothing(context);
+                crate::avm2::globals::flash::display::stage::set_frame_rate(
+                    &mut activation, Value::Undefined, FunctionArgs::from_slice(&[Value::Number(25.0)]),
+                ).unwrap();
+            });
+            assert_eq!(player.frame_rate(), f64::from(rate));
+            assert!((player.frame_duration().as_millis() - 1000.0 / f64::from(rate)).abs() < 0.001);
+        }
+    }
 
     #[test]
     fn aola_battle_input_rate_preserves_manual_target_and_resets_on_battle_exit() {

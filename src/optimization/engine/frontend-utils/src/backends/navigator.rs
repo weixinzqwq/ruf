@@ -11,6 +11,7 @@ mod aola_battle_edits;
 mod aola_notice_edits;
 mod aola_morph_intercept;
 mod aola_morph_transform;
+mod aola_spine;
 
 use crate::backends::navigator::fetch::{Response, ResponseBody};
 use crate::backends::aoqi_cache::{AoqiCache, CachingResponse};
@@ -25,6 +26,7 @@ use ruffle_core::backend::navigator::{
     SuccessResponse, async_return, create_fetch_error, get_encoding,
 };
 use ruffle_core::indexmap::IndexMap;
+use ruffle_core::aola_spine::{Source, SpineRequest, SpineEvent, parse_spine_request};
 use ruffle_core::loader::Error;
 use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
 use ruffle_core::socket_tap::{self, SocketDirection};
@@ -106,6 +108,7 @@ pub struct ExternalNavigatorBackend<F: FutureSpawner<Error>, I: NavigatorInterfa
     aola_custom_models: Option<aola_morph_intercept::CustomModels>,
     morph_catalog: Option<aola_morph_intercept::Catalog>,
     morph_client: Option<reqwest::Client>,
+    native_spine: Option<aola_spine::SpineSource>,
     aola_pet_patch: Option<aola_pet_patch::PetPatch>,
     aola_lifecycle: Option<aola_lifecycle::Trial>,
     display_patches: Vec<Arc<aola_display_patch::DisplayPatch>>,
@@ -177,6 +180,7 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
             aola_custom_models: None,
             morph_catalog: None,
             morph_client: None,
+            native_spine: None,
             aola_pet_patch: None,
             aola_lifecycle: None,
             display_patches: Vec::new(),
@@ -199,6 +203,11 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
 
     pub fn with_aola_cache(mut self, root: PathBuf) -> io::Result<Self> {
         self.aola_custom_models = aola_morph_intercept::CustomModels::for_aola(&root);
+        let data = root.parent().unwrap_or(&root);
+        let mut spine_client = reqwest::Client::builder().user_agent(USER_AGENT)
+            .cookie_store(false).redirect(reqwest::redirect::Policy::none());
+        if let Some(proxy) = &self.proxy { spine_client = spine_client.proxy(proxy.clone()); }
+        self.native_spine = Some(aola_spine::SpineSource::new(data.join("h5-spine-cache"), spine_client.build().ok()));
         self.aoqi_cache = Some(AoqiCache::for_aola(root)?);
         self.morph_catalog = Some(Default::default());
         let mut builder = reqwest::Client::builder().user_agent(USER_AGENT).cookie_store(false);
@@ -394,6 +403,9 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 .map(|selection| (selection, catalog.clone()))
         });
         let custom_models = self.aola_custom_models.as_ref().filter(|_| cache.is_some()).cloned();
+        let spine_source = self.native_spine.as_ref().filter(|_| cache.is_some())
+            .and_then(|spine| parse_spine_request(&processed_url)
+                .map(|req| spine.observer(processed_url.to_string(),req.is_battle)));
         let catalog_request = self.morph_catalog.as_ref().filter(|_| {
             aola_morph_intercept::is_catalog_request(&request, &processed_url)
         }).map(|catalog| (catalog.clone(), processed_url.clone()));
@@ -455,10 +467,16 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 if let Some(models) = custom_models
                     && let Some(response) = models.replace(&processed_url, morph.as_ref().map(|(selection, _)| *selection)).await
                 {
+                    if let Some(source) = &spine_source {
+                        source.record(Source::Custom);
+                    }
                     return Ok(response);
                 }
                 if let (Some((selection, catalog)), Some(cache)) = (morph, &cache)
                     && let Some(response) = selection.replace(&processed_url, cache, &catalog, morph_client.as_ref()).await {
+                    if let Some(source) = &spine_source {
+                        source.record(Source::Official);
+                    }
                     return Ok(response);
                 }
                 let no_session_cookie = cache.is_some() && cookie_store.cookies(&processed_url).is_none();
@@ -478,6 +496,9 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                                 url: hit.response_url, response_body: ResponseBody::File(Ok(hit.bytes)),
                                 text_encoding, status: 200, redirected,
                             });
+                            if !redirected && let Some(source) = &spine_source {
+                                source.record(Source::Official);
+                            }
                             return Ok(wrap_aola_movie(response, "cache", weekly_patch, lifecycle, display_patch, game_ui));
                         }
                         Ok(_) => {}
@@ -540,6 +561,9 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                     );
                     return Err(ErrorResponse { url, error });
                 }
+                if !redirected && let Some(source) = &spine_source {
+                    source.record(Source::Official);
+                }
 
                 let response: Box<dyn SuccessResponse> = Box::new(Response {
                     url,
@@ -564,6 +588,14 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
         }
         fetch
     }
+
+    fn request_aola_spine(&mut self, request: SpineRequest, epochs: ruffle_core::aola_h5_pet::Epochs) {
+        if let Some(spine) = &mut self.native_spine && let Some(job) = spine.job(request, epochs) {
+            self.future_spawner.spawn(job);
+        }
+    }
+
+    fn poll_aola_spine_results(&mut self) -> Option<SpineEvent> { self.native_spine.as_mut()?.poll() }
 
     fn resolve_url(&self, url: &str) -> Result<Url, ParseError> {
         match self.base_url.join(url) {

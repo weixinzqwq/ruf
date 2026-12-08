@@ -6,6 +6,7 @@ use crate::avm2::{
     ClassObject as Avm2ClassObject, FunctionArgs as Avm2FunctionArgs,
     StageObject as Avm2StageObject,
 };
+use crate::avm2::TObject;
 use crate::bitmap::bitmap_data::BitmapData;
 use crate::context::{RenderContext, UpdateContext};
 use crate::display_object::{BoundsMode, DisplayObjectBase, DisplayObjectPtr, DisplayObjectWeak};
@@ -130,6 +131,24 @@ pub struct BitmapGraphicData<'gc> {
 }
 
 impl<'gc> Bitmap<'gc> {
+    pub(crate) fn resolve_spine_binding(
+        self,
+        library: &crate::library::Library<'gc>,
+    ) -> Option<(String, crate::aola_spine::SpineRequest, crate::aola_spine::ClassBinding)> {
+        let class = self.bitmap_data().object2()?.instance_class();
+        let name = class.name().local_name();
+        if !name.starts_with(ruffle_wstr::WStr::from_units(b"PetMovie"))
+            && !name.starts_with(ruffle_wstr::WStr::from_units(b"pet"))
+        {
+            return None;
+        }
+        let binding = crate::aola_spine::resolve_class_binding(&name.to_utf8_lossy())?;
+        let (movie, _) = library.avm2_class_registry().class_symbol(class)?;
+        let url = movie.url();
+        let request = crate::aola_spine::parse_spine_request(&url.parse().ok()?)?;
+        (binding.spine_key == request.key.spine_key).then(|| (url.to_owned(), request, binding))
+    }
+
     /// Create a `Bitmap` with dynamic bitmap data.
     ///
     /// If `bitmap_data` is provided, the associated `bitmap_handle` must match
@@ -396,6 +415,36 @@ impl<'gc> TDisplayObject<'gc> for Bitmap<'gc> {
         {
             // Off-screen; culled
             return;
+        }
+
+        if let Some(spine) = context.native_spine.as_deref_mut()
+            && let Some(parent) = self.parent()
+            && let Some((url, request, binding)) = self.resolve_spine_binding(context.library)
+        {
+            let profile = spine.profiles_switches();
+            if profile {
+                spine.observe_draw(&request.key);
+            }
+            let data = self.bitmap_data();
+            let native = spine.stats.enabled && spine.draw(
+                &url, &request, &binding, (data.width(), data.height()),
+                || {
+                    let area = ruffle_render::bitmap::PixelRegion::for_whole_size(data.width(), data.height());
+                    if !data.can_read(area) { return None; }
+                    let pixels = data.read_area(area, context.renderer);
+                    crate::aola_spine::bitmap_bounds(data.width(), pixels.pixels_rgba())
+                },
+                parent.as_ptr() as usize, self.base().matrix(),
+                &mut context.commands, context.transform_stack.transform(),
+            );
+            if (profile || native) && let Some(hosts) = context.native_spine_hosts.as_deref_mut()
+                && !hosts.iter().any(|weak| weak.as_ptr() == self.as_ptr())
+            {
+                hosts.push(self.downgrade());
+            }
+            if native {
+                return;
+            }
         }
 
         self.0.bitmap_data.get().render(

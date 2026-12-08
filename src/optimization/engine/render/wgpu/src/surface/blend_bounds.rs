@@ -68,6 +68,7 @@ impl Bounds {
                     self.rect(matrix, [0.0, 0.0, region.width() as f32, region.height() as f32])?;
                 }
                 Command::RenderShape { shape, transform } => self.rect(matrix(transform)?, as_mesh(shape).bounds?)?,
+                Command::RenderTexturedMesh(mesh) => self.rect(matrix(&mesh.transform)?, mesh.bounds)?,
                 Command::DrawRect { matrix, .. } | Command::DrawLine { matrix, .. } | Command::DrawLineRect { matrix, .. } => {
                     self.rect(*matrix, [0.0, 0.0, 1.0, 1.0])?;
                 }
@@ -110,6 +111,7 @@ pub(super) fn translate(commands: &mut CommandList, region: BlendRegion) {
     for command in &mut commands.commands {
         let matrix = match command {
             Command::RenderBitmap { transform, .. } | Command::RenderShape { transform, .. } => &mut transform.matrix,
+            Command::RenderTexturedMesh(mesh) => &mut mesh.transform.matrix,
             Command::DrawRect { matrix, .. } | Command::DrawLine { matrix, .. } | Command::DrawLineRect { matrix, .. } => matrix,
             Command::Blend(inner, _) => { translate(inner, region); continue; }
             _ => continue,

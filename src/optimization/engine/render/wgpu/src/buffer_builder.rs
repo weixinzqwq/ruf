@@ -30,26 +30,27 @@ impl BufferBuilder {
         self.limit = limit;
     }
 
+    fn next_offset(&self) -> usize {
+        (self.inner.len() + self.align_mask) & !self.align_mask
+    }
+
+    pub fn can_add(&self, bytes: usize) -> bool {
+        self.next_offset().saturating_add(bytes) as u64 <= self.limit
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
     pub fn add<T: NoUninit + AnyBitPattern>(
         &mut self,
         value: &[T],
     ) -> Result<Range<wgpu::BufferAddress>, BufferFull> {
-        let start_pos = if !self.inner.is_empty() {
-            if self.align_mask > 0 {
-                // Pad the internal buffer to match alignment requirements
-                // Pad on creation so that we don't wastefully pad the end of the buffer
-                (self.inner.len() + self.align_mask) & !self.align_mask
-            } else {
-                self.inner.len()
-            }
-        } else {
-            0
-        };
-
         let slice = bytemuck::cast_slice(value);
-        if (start_pos + slice.len()) as u64 > self.limit {
+        if !self.can_add(slice.len()) {
             return Err(BufferFull);
         }
+        let start_pos = self.next_offset();
 
         if start_pos > 0 && self.align_mask > 0 {
             self.inner.resize(start_pos, 0);

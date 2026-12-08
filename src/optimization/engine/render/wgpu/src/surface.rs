@@ -154,6 +154,8 @@ impl Surface {
                     needs_stencil,
                     transforms,
                     vertices,
+                    mesh_vertices,
+                    mesh_indices,
                 } => {
                     transforms.copy_to(staging_belt, draw_encoder, &dynamic_transforms.buffer);
                     vertices.copy_to(
@@ -161,6 +163,11 @@ impl Surface {
                         draw_encoder,
                         &dynamic_transforms.vertex_buffer,
                     );
+                    if !mesh_vertices.is_empty() || !mesh_indices.is_empty() {
+                        let mesh = dynamic_transforms.mesh_buffers(descriptors);
+                        mesh_vertices.copy_to(staging_belt, draw_encoder, &mesh.vertices);
+                        mesh_indices.copy_to(staging_belt, draw_encoder, &mesh.indices);
+                    }
                     let mut render_pass = draw_encoder.scoped_render_pass(
                         format!(
                             "Chunked draw calls {}",
@@ -185,7 +192,7 @@ impl Surface {
                     let mut renderer = CommandRenderer::new(
                         &self.pipelines,
                         descriptors,
-                        &dynamic_transforms.vertex_buffer,
+                        dynamic_transforms,
                         num_masks,
                         mask_state,
                         needs_stencil,

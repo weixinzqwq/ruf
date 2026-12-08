@@ -617,7 +617,12 @@ impl GuiController {
         let ns = presented.duration_since(presentation_started).as_nanos() as u64;
         let gap = self.track_present_gaps.then(|| self.previous_present.replace(presented)).flatten()
             .map(|last| presented.duration_since(last));
-        if let Some(gap) = gap { self.presentation_stats.record_gap(gap); }
+        if let Some(gap) = gap {
+            self.presentation_stats.record_gap(gap);
+            if let Some(player) = player.as_deref_mut() {
+                player.native_spine_presented(gap.as_nanos() as u64);
+            }
+        }
         self.presentation_stats.frames += 1;
         if ruffle_core::pet_switch_frame::enabled() && let Some(player) = player.as_deref_mut() {
             player.pet_switch_presented(self.presentation_stats.frames, gap.map(|d| d.as_nanos() as u64));
