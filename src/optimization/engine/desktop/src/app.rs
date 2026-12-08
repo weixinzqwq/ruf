@@ -1007,6 +1007,7 @@ impl ApplicationHandler<RuffleEvent> for App {
             && std::env::var_os("AOLA_FAST_EXIT").as_deref() != Some(std::ffi::OsStr::new("0"));
         #[cfg(windows)]
         {
+            crate::aola_memory_governor::stop();
             crate::aola_close_phases::start();
             if let Some(browser) = self.aola_browser.take() {
                 let _phase = crate::aola_close_phases::phase("webview-drop");

@@ -273,6 +273,12 @@ impl<'gc> DispatchList<'gc> {
         });
     }
 
+    pub(crate) fn retention_listeners(&self) -> impl Iterator<Item = (AvmString<'gc>, FunctionObject<'gc>)> + '_ {
+        self.0.iter().flat_map(|(&event, priorities)| {
+            priorities.values().flatten().map(move |handler| (event, handler.handler))
+        })
+    }
+
     /// Determine if there are any event listeners in this dispatch list.
     pub fn has_event_listener(&self, event: AvmString<'gc>) -> bool {
         if let Some(event_sheaf) = self.get_event(event) {

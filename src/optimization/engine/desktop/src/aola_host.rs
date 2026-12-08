@@ -296,6 +296,7 @@ impl<S: Subscriber> Layer<S> for DiagnosticLayer {
         }
         if event.metadata().target() == "aola_swf_operation" {
             if let Some(row) = swf_operation_event(event) {
+                crate::aola_memory_governor::battle_event(&row);
                 crate::wx_services::game_event(&row);
                 write_event(row);
             }

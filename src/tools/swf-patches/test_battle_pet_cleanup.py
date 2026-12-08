@@ -12,6 +12,7 @@ if __name__ == "__main__":
         "disposed 4",
         "missing-domain 4",
         "missing-callback 4",
+        "retired-preload 1 true true true true",
     ]
     run_sites(args.candidate.resolve(strict=True), args.runner.resolve(strict=True), args.work.resolve(),
               "retired_pet_cleanup", "PetCleanupProbe", expected)

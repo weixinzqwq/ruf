@@ -240,13 +240,20 @@ impl<'gc> LoadManager<'gc> {
         let handle = self.0.insert(loader);
         let loader = self.get_loader_mut(handle).unwrap();
         loader.self_handle = Some(handle);
+        if let MovieLoaderVMData::Avm2 { loader_info, .. } = loader.vm_data {
+            loader_info.set_active_load(Some(handle));
+        }
         handle
     }
 
     /// Remove a completed loader.
     /// This is used to remove a loader after the loading or unloading process has completed.
     pub fn remove_loader(&mut self, handle: LoaderHandle) {
-        self.0.remove(handle);
+        if let Some(MovieLoader { vm_data: MovieLoaderVMData::Avm2 { loader_info, .. }, .. }) = self.0.remove(handle)
+            && loader_info.active_load() == Some(handle)
+        {
+            loader_info.set_active_load(None);
+        }
     }
 
     /// Retrieve a loader by handle.
@@ -443,7 +450,7 @@ impl<'gc> LoadManager<'gc> {
 
         // Cleaning up the loaders that are done.
         for index in loaders {
-            self.0.remove(index);
+            self.remove_loader(index);
         }
     }
 
@@ -636,7 +643,7 @@ fn aola_loaded_image_does_not_create_movie_library_and_preserves_domain() {
     let player = PlayerBuilder::new()
         .with_navigator(NullNavigatorBackend::with_base_path(Path::new("."), &executor).unwrap())
         .build();
-    let (roots, registered_before) = player
+    let (roots, registered_before, handle) = player
         .lock()
         .unwrap()
         .mutate_with_update_context(|context| {
@@ -691,7 +698,7 @@ fn aola_loaded_image_does_not_create_movie_library_and_preserves_domain() {
             let roots = activation.context.dynamic_root.stash::<
                 Rootable![(LoaderInfoObject<'_>, Avm2Domain<'_>)]
             >(activation.gc(), Gc::new(activation.gc(), (info, domain)));
-            (roots, registered_before)
+            (roots, registered_before, info.active_load().unwrap())
         });
 
     // loadBytes publishes image content through end-of-frame callbacks.
@@ -717,6 +724,8 @@ fn aola_loaded_image_does_not_create_movie_library_and_preserves_domain() {
             LoaderStream::Swf(_, content) if content.as_bitmap().is_some()
         ));
         assert!(info.avm2_domain() == Some(domain));
+        assert!(info.active_load().is_none());
+        assert!(context.load_manager.get_loader(handle).is_none());
         let mut activation = Avm2Activation::from_nothing(context);
         let from_getter = get_application_domain(&mut activation, info.into(), FunctionArgs::empty())
             .unwrap()
@@ -727,6 +736,83 @@ fn aola_loaded_image_does_not_create_movie_library_and_preserves_domain() {
             activation.context.library.registered_movie_count(),
             registered_before
         );
+    });
+}
+
+#[test]
+fn aola_unload_and_stop_cancels_late_avm2_load_completion() {
+    use crate::avm2::globals::{
+        flash::{
+            display::loader,
+            events::event_dispatcher::{add_event_listener, remove_event_listener},
+        },
+        slots::flash_display_loader,
+    };
+    use crate::avm2::FunctionArgs;
+
+    fn enqueue<'gc>(context: &mut UpdateContext<'gc>, info: LoaderInfoObject<'gc>, url: &str) -> LoaderHandle {
+        let swf = include_bytes!("../../tests/tests/swfs/avm2/loader_reuse/loaded.swf");
+        let target = MovieClip::new(*context.root_swf, context.gc());
+        let handle = context.load_manager.add_loader(MovieLoader {
+            self_handle: None,
+            target_clip: target.into(),
+            vm_data: MovieLoaderVMData::Avm2 {
+                loader_info: info,
+                context: None,
+                default_domain: context.avm2.stage_domain(),
+                load_bytes_info: Some(LoadBytesInfo {
+                    loader_sandbox_type: context.root_swf.sandbox_type(),
+                }),
+            },
+            loader_status: LoaderStatus::Pending,
+            movie: None,
+        });
+        MovieLoader::movie_loader_data(handle, context, swf, url.into(), 0, false, None, None).unwrap();
+        handle
+    }
+
+    let player = crate::PlayerBuilder::new().build();
+    let mut player = player.lock().unwrap();
+    player.mutate_with_update_context(|context| {
+        // The blank test player has no main SWF to set the public API version.
+        context.avm2.root_api_version = crate::avm2::api_version::ApiVersion::SWF_17;
+        let domain = context.avm2.stage_domain();
+        let mut activation = Avm2Activation::from_domain(context, domain);
+        let loader = activation.avm2().classes().loader.construct(&mut activation, &[]).unwrap();
+        let object = loader.as_object().unwrap();
+        let info = object.get_slot(flash_display_loader::_CONTENT_LOADER_INFO)
+            .as_object().unwrap().as_loader_info_object().unwrap();
+        let display = object.as_display_object().unwrap().as_container().unwrap();
+        let stale = enqueue(activation.context, info, "file:///stale.swf");
+        assert_eq!(info.active_load(), Some(stale));
+        loader::unload_and_stop(&mut activation, loader, FunctionArgs::empty()).unwrap();
+        assert!(activation.context.load_manager.get_loader(stale).is_none());
+        assert!(info.active_load().is_none());
+
+        let progress = AvmString::new_utf8(activation.gc(), "progress");
+        let stop = AvmString::new_utf8(activation.gc(), "unloadAndStop");
+        let stop = loader.get_public_property(stop, &mut activation).unwrap();
+        add_event_listener(&mut activation, info.into(), FunctionArgs::from_slice(&[
+            progress.into(), stop, false.into(), 0.into(), false.into(),
+        ])).unwrap();
+        let aborted = enqueue(activation.context, info, "file:///aborted-during-progress.swf");
+        assert!(activation.context.load_manager.get_loader(aborted).is_none());
+        assert!(matches!(info.loader_stream(), LoaderStream::NotYetLoaded(_, None, false)));
+        remove_event_listener(&mut activation, info.into(), FunctionArgs::from_slice(&[
+            progress.into(), stop, false.into(),
+        ])).unwrap();
+
+        let replacement = enqueue(activation.context, info, "file:///replacement.swf");
+        let current_movie = info.loader_stream().movie();
+        assert_eq!(info.active_load(), Some(replacement));
+        for callback in std::mem::take(activation.context.post_frame_callbacks) {
+            (callback.callback)(activation.context, callback.data);
+        }
+        let content = display.child_by_index(0).unwrap();
+        assert!(display.child_by_index(1).is_none());
+        assert!(matches!(info.loader_stream(), LoaderStream::Swf(movie, _)
+            if SwfMovie::ptr_eq(&movie, &current_movie)));
+        assert!(SwfMovie::ptr_eq(&content.movie(), &current_movie));
     });
 }
 
@@ -871,10 +957,10 @@ impl<'gc> MovieLoader<'gc> {
             let fetch = player.lock().unwrap().fetch(request, FetchReason::LoadSwf);
 
             let mut replacing_root_movie = false;
-            player.lock().unwrap().update(|uc| -> Result<(), Error> {
+            let started = player.lock().unwrap().update(|uc| -> Result<bool, Error> {
                 let clip = match uc.load_manager.get_loader(handle) {
                     Some(MovieLoader { target_clip, .. }) => *target_clip,
-                    None => return Err(Error::Cancelled),
+                    None => return Ok(false),
                 };
 
                 if uc.load_manager.load_cancelled_avm1(handle) {
@@ -915,8 +1001,12 @@ impl<'gc> MovieLoader<'gc> {
                     MovieLoader::load_initial_loading_swf(mc, uc, &request_url, resolved_url);
                 }
 
-                MovieLoader::movie_loader_start(handle, uc)
+                MovieLoader::movie_loader_start(handle, uc)?;
+                Ok(uc.load_manager.get_loader(handle).is_some())
             })?;
+            if !started {
+                return Ok(());
+            }
 
             let response = wait_for_full_response(fetch).await;
             let (response, prepared) = match response {
@@ -1870,7 +1960,7 @@ impl<'gc> MovieLoader<'gc> {
                 vm_data,
                 ..
             }) => (*target_clip, *vm_data),
-            None => return Err(Error::Cancelled),
+            None => return Ok(()),
         };
 
         let load_bytes_info = vm_data.load_bytes_info();
@@ -1965,6 +2055,9 @@ impl<'gc> MovieLoader<'gc> {
             // bytesLoaded=0 and bytesTotal set to the proper value.
             // This only seems to happen for an AVM2 event handler
             MovieLoader::movie_loader_progress(handle, uc, 0, length)?;
+            if uc.load_manager.get_loader(handle).is_none() {
+                return Ok(());
+            }
 
             // Update the LoaderStream - we now have a real SWF movie and a real target clip
             // This is intentionally set *after* the first 'progress' event, to match Flash's behavior
@@ -1982,13 +2075,14 @@ impl<'gc> MovieLoader<'gc> {
                 library.set_avm2_domain(domain);
                 drop(library);
 
-                if let Some(mc) = clip.as_movie_clip() {
-                    let loader_info = if let MovieLoaderVMData::Avm2 { loader_info, .. } = vm_data {
+                let loader_info = match vm_data {
+                    MovieLoaderVMData::Avm2 { loader_info, .. } => {
+                        uc.library.track_movie_loader(movie, loader_info);
                         Some(loader_info)
-                    } else {
-                        None
-                    };
-
+                    }
+                    MovieLoaderVMData::Avm1 { .. } => None,
+                };
+                if let Some(mc) = clip.as_movie_clip() {
                     // Store our downloaded `SwfMovie` into our target `MovieClip`,
                     // and initialize it.
 
@@ -2037,6 +2131,9 @@ impl<'gc> MovieLoader<'gc> {
                             mc.compressed_loaded_bytes() as usize,
                             mc.compressed_total_bytes() as usize,
                         )?;
+                        if uc.load_manager.get_loader(handle).is_none() {
+                            return Ok(());
+                        }
                         uc.post_frame_callbacks.push(PostFrameCallback {
                             callback: Box::new(move |uc, dobj: DisplayObject<'_>| {
                                 if let Err(e) =
@@ -2114,6 +2211,9 @@ impl<'gc> MovieLoader<'gc> {
                 }
 
                 MovieLoader::movie_loader_progress(handle, activation.context, length, length)?;
+                if activation.context.load_manager.get_loader(handle).is_none() {
+                    return Ok(());
+                }
 
                 if let MovieLoaderVMData::Avm2 { loader_info, .. } = vm_data {
                     let fake_movie = SwfMovie::new(
@@ -2279,7 +2379,7 @@ impl<'gc> MovieLoader<'gc> {
                 vm_data,
                 ..
             }) => (*target_clip, *vm_data, *movie),
-            None => return Err(Error::Cancelled),
+            None => return Ok(()),
         };
 
         let loader_info = if let MovieLoaderVMData::Avm2 { loader_info, .. } = vm_data {
@@ -2336,6 +2436,11 @@ impl<'gc> MovieLoader<'gc> {
         if let MovieLoaderVMData::Avm2 { loader_info, .. } = vm_data {
             let dobj = dobj.unwrap();
 
+            // The root constructor may unload this Loader or start a replacement.
+            if uc.load_manager.get_loader(handle).is_none() {
+                return Ok(());
+            }
+
             let mut loader = loader_info
                 .loader()
                 .expect("Loader should be Some")
@@ -2372,6 +2477,9 @@ impl<'gc> MovieLoader<'gc> {
                 // an 'addedToStage' event *after* the constructor finishes
                 // when we add the movie as a child of the loader.
                 loader.insert_at_index(uc, dobj, 0);
+                if uc.load_manager.get_loader(handle).is_none() {
+                    return Ok(());
+                }
 
                 if !movie.unwrap().is_action_script_3() {
                     loader.insert_child_into_depth_list(uc, LOADER_INSERTED_AVM1_DEPTH, dobj);
@@ -2422,6 +2530,15 @@ impl<'gc> MovieLoader<'gc> {
                     && dobj.as_movie_clip().is_none()
                 {
                     loader_info.fire_init_and_complete_events(uc, status, redirected);
+                    // Bitmap events are already complete. Their dummy target clip
+                    // will never consume this record in run_exit_frame.
+                    uc.load_manager.remove_loader(handle);
+                    return Ok(());
+                }
+                if dobj.and_then(|object| object.as_movie_clip()).is_some_and(|clip| clip.avm2_constructor_failed()) {
+                    // Failed root constructors never dispatch INIT or COMPLETE.
+                    uc.load_manager.remove_loader(handle);
+                    return Ok(());
                 }
             }
         }
@@ -2455,7 +2572,7 @@ impl<'gc> MovieLoader<'gc> {
                 vm_data,
                 ..
             }) => (*target_clip, *vm_data),
-            None => return Err(Error::Cancelled),
+            None => return Ok(()),
         };
 
         // If the SWF can't be loaded, the MovieClip enters the error state
@@ -2491,6 +2608,9 @@ impl<'gc> MovieLoader<'gc> {
                     Avm2EventObject::http_status_event(&mut activation, status, redirected);
 
                 Avm2::dispatch_event(activation.context, http_status_evt, loader_info.into());
+                if activation.context.load_manager.get_loader(handle).is_none() {
+                    return Ok(());
+                }
 
                 // FIXME - Match the exact error message and code generated by Flash
                 let io_error_evt = Avm2EventObject::io_error_event(&mut activation, msg, 0);
@@ -2499,8 +2619,9 @@ impl<'gc> MovieLoader<'gc> {
             }
         }
 
-        let loader = uc.load_manager.get_loader_mut(handle).unwrap();
-        loader.loader_status = LoaderStatus::Failed;
+        if let Some(loader) = uc.load_manager.get_loader_mut(handle) {
+            loader.loader_status = LoaderStatus::Failed;
+        }
 
         Ok(())
     }

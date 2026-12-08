@@ -1,9 +1,12 @@
 use crate::avm1::{PropertyMap as Avm1PropertyMap, PropertyMap};
 use crate::avm2::{Class as Avm2Class, Domain as Avm2Domain};
+use crate::avm2::globals::slots::flash_events_event_dispatcher as dispatcher_slots;
+use crate::avm2::object::{DispatchObject, FunctionObject, LoaderInfoObject, LoaderInfoObjectWeak, Object, TObject};
 use crate::backend::audio::SoundHandle;
 use crate::character::Character;
 
 use crate::display_object::{Bitmap, Graphic, MorphShape, Text};
+use crate::external::ExternalInterface;
 use crate::font::{Font, FontDescriptor, FontLike, FontQuery, FontType};
 use crate::prelude::*;
 use crate::string::AvmString;
@@ -186,6 +189,24 @@ mod aola_lifetime_tests {
             root.library.after_collection(mc, 3, None);
             assert_eq!(root.library.movie_inventory().movies, 2);
             assert_eq!(root.library.known_movies_breakdown().unwrap().completed_cycle, 2);
+            for version in 3..=5 {
+                root.add_movie(mc, &format!("https://aola.100bt.com/play/pet100_1_0~v{version}.swf"));
+            }
+        });
+        arena.finish_cycle();
+        arena.mutate_root(|mc, root| {
+            let rooted = HashSet::from([root.movies[0].as_ptr() as usize]);
+            let external = ExternalInterface::new(None, Box::new(crate::external::NullFsCommandProvider));
+            root.library.after_collection(mc, 13, Some(&rooted));
+            root.library.sample_retained_movie_loaders(mc, &rooted, None, &external);
+            assert!(root.library.known_movies_breakdown().unwrap().loader_retention.is_empty());
+            root.library.after_collection(mc, 14, Some(&rooted));
+            root.library.sample_retained_movie_loaders(mc, &rooted, None, &external);
+            let probes = root.library.known_movies_breakdown().unwrap().loader_retention;
+            assert_eq!(probes.len(), 2);
+            assert!(probes.iter().all(|probe| probe.age_cycles == 11
+                && probe.url_key == "https://aola.100bt.com/play/pet100_1_0.swf"
+                && probe.loader_info_state == "unobserved" && !probe.active_load));
         });
     }
 
@@ -560,6 +581,7 @@ impl ruffle_render::bitmap::BitmapSource for MovieLibrarySource<'_, '_> {
 #[collect(no_drop)]
 struct MovieLibraryEntry<'gc> {
     movie: SwfMovieWeak<'gc>,
+    loader_info: Option<LoaderInfoObjectWeak<'gc>>,
     // This handle is anchored in movie.library_roots(), not in the player root.
     #[collect(require_static)]
     library: DynamicRoot<Rootable![RefLock<MovieLibrary<'_>>]>,
@@ -590,6 +612,27 @@ pub struct MovieRetentionGroup {
     pub max_age_cycles: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct MovieRetentionListener {
+    pub name: String,
+    pub method: String,
+    pub receiver_class: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MovieLoaderRetention {
+    pub url_key: String,
+    pub age_cycles: u64,
+    pub domain_group: Option<usize>,
+    pub loader_info_state: &'static str,
+    pub loader_class: Option<String>,
+    pub loader_has_parent: bool,
+    pub active_load: bool,
+    pub loader_info_listeners: Vec<MovieRetentionListener>,
+    pub stage_listeners: Vec<MovieRetentionListener>,
+    pub external_callbacks: Vec<MovieRetentionListener>,
+}
+
 /// A post-collection inventory grouped by resource URL. Contains no GC handles.
 #[derive(Clone, Debug, Default)]
 pub struct KnownMoviesBreakdown {
@@ -603,6 +646,34 @@ pub struct KnownMoviesBreakdown {
     pub non_domain_rooted_bytes: usize,
     pub top_by_instances: Vec<MovieRetentionGroup>,
     pub top_by_bytes: Vec<MovieRetentionGroup>,
+    pub loader_retention: Vec<MovieLoaderRetention>,
+}
+
+pub(crate) fn movie_retain_diag_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AOLA_MOVIE_RETAIN_DIAG").as_deref() == Ok("1"))
+}
+
+fn retention_dispatch<'gc>(object: Object<'gc>) -> Option<DispatchObject<'gc>> {
+    object.get_slot(dispatcher_slots::DISPATCH_LIST).as_object()?.as_dispatch_object()
+}
+
+fn describes_movie<'gc>(function: FunctionObject<'gc>, movie: SwfMovie<'gc>) -> bool {
+    let executable = function.executable();
+    SwfMovie::ptr_eq(&executable.as_method().owner_movie(), &movie)
+        || executable.bound_receiver().and_then(|receiver| receiver.as_object())
+            .and_then(Object::as_display_object)
+            .is_some_and(|display| SwfMovie::ptr_eq(&display.movie(), &movie))
+}
+
+fn retention_listener<'gc>(mc: &Mutation<'gc>, name: &str, function: FunctionObject<'gc>) -> MovieRetentionListener {
+    let executable = function.executable();
+    MovieRetentionListener {
+        name: name.chars().take(96).collect(),
+        method: executable.as_method().profile_name().to_owned(),
+        receiver_class: executable.bound_receiver().and_then(|receiver| receiver.as_object())
+            .map(|receiver| receiver.instance_class().name().to_qualified_name(mc).to_utf8_lossy().chars().take(128).collect()),
+    }
 }
 
 fn movie_url_key(url: &str) -> String {
@@ -656,6 +727,7 @@ impl<'gc> MovieLibraries<'gc> {
             let library = Gc::new(mc, RefLock::new(MovieLibrary::new(movie)));
             MovieLibraryEntry {
                 movie: movie.downgrade(),
+                loader_info: None,
                 library: movie.library_roots().stash(mc, library),
                 created_cycle: self.current_cycle,
             }
@@ -852,6 +924,77 @@ impl<'gc> Library<'gc> {
 
     pub fn known_movies_breakdown(&self) -> Option<KnownMoviesBreakdown> {
         self.movie_libraries.last_breakdown.clone()
+    }
+
+    pub(crate) fn track_movie_loader(&mut self, movie: SwfMovie<'gc>, info: LoaderInfoObject<'gc>) {
+        if movie_retain_diag_enabled()
+            && let Some(entry) = self.movie_libraries.entries.get_mut(&(movie.as_ptr() as usize))
+        {
+            entry.loader_info = Some(LoaderInfoObjectWeak(Gc::downgrade(info.0)));
+        }
+    }
+
+    /// Inspect known edges after GC, without keeping a LoaderInfo or callback alive.
+    pub(crate) fn sample_retained_movie_loaders(
+        &mut self,
+        mc: &'gc Mutation<'gc>,
+        rooted: &HashSet<usize>,
+        stage: Option<Object<'gc>>,
+        external: &ExternalInterface<'gc>,
+    ) {
+        let libraries = &mut self.movie_libraries;
+        let Some(snapshot) = &mut libraries.last_breakdown else { return };
+        let mut remaining: HashMap<_, _> = snapshot.top_by_bytes.iter().chain(&snapshot.top_by_instances)
+            .filter(|group| group.stage_domain_rooted < group.instances
+                && (snapshot.non_domain_rooted_movies > 100 || (group.instances >= 3 && group.max_age_cycles > 10)))
+            .map(|group| (group.url_key.as_str(), 2))
+            .collect();
+        if remaining.is_empty() { return; }
+        let stage = stage.and_then(retention_dispatch).map(DispatchObject::dispatch);
+        let callbacks: Vec<_> = external.avm2_callbacks().take(256).collect();
+        let mut domains = HashMap::new();
+        for key in &libraries.order {
+            let entry = &libraries.entries[key];
+            let age_cycles = snapshot.completed_cycle.saturating_sub(entry.created_cycle);
+            if rooted.contains(key) || (snapshot.non_domain_rooted_movies <= 100 && age_cycles <= 10) { continue; }
+            let Some(movie) = entry.movie.upgrade(mc) else { continue };
+            let library = movie.library_roots().fetch(&entry.library).borrow();
+            let url_key = library.retention_url_key();
+            let Some(limit) = remaining.get_mut(url_key.as_str()) else { continue };
+            if *limit == 0 { continue; }
+            *limit -= 1;
+            let domain_group = library.try_avm2_domain().map(|domain| {
+                let next = domains.len() + 1;
+                *domains.entry(domain.as_ptr()).or_insert(next)
+            });
+            let (loader_info_state, info) = match entry.loader_info {
+                None => ("unobserved", None),
+                Some(weak) => match weak.0.upgrade(mc).map(LoaderInfoObject) {
+                    None => ("collected", None),
+                    Some(info) if SwfMovie::ptr_eq(&info.loader_stream().movie(), &movie) => ("current", Some(info)),
+                    Some(_) => ("reused-or-unloaded", None),
+                },
+            };
+            let loader = info.and_then(LoaderInfoObject::loader);
+            let loader_info_listeners = info.and_then(|info| retention_dispatch(info.into()))
+                .map(|dispatch| dispatch.dispatch().retention_listeners().take(8)
+                    .map(|(event, function)| retention_listener(mc, &event.to_utf8_lossy(), function)).collect())
+                .unwrap_or_default();
+            let stage_listeners = stage.as_ref().map(|dispatch| dispatch.retention_listeners().take(256)
+                .filter(|&(_, function)| describes_movie(function, movie)).take(8)
+                .map(|(event, function)| retention_listener(mc, &event.to_utf8_lossy(), function)).collect())
+                .unwrap_or_default();
+            let external_callbacks = callbacks.iter().filter(|&&(_, function)| describes_movie(function, movie)).take(8)
+                .map(|&(name, function)| retention_listener(mc, name, function)).collect();
+            snapshot.loader_retention.push(MovieLoaderRetention {
+                url_key, age_cycles, domain_group, loader_info_state,
+                loader_class: loader.map(|loader| loader.instance_class().name().to_qualified_name(mc).to_utf8_lossy().into_owned()),
+                loader_has_parent: loader.is_some_and(|loader| loader.display_object().parent().is_some()),
+                active_load: info.is_some_and(|info| info.active_load().is_some()),
+                loader_info_listeners, stage_listeners, external_callbacks,
+            });
+            if snapshot.loader_retention.len() == 32 { break; }
+        }
     }
 
     /// Count current registrations without upgrading the weak movie handles.

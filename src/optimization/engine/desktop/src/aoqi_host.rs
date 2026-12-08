@@ -525,14 +525,22 @@ fn string(args: &[Value], index: usize) -> Result<&str, String> {
     args.get(index).and_then(Value::as_str).ok_or_else(|| format!("Argument {index} must be a string"))
 }
 
-pub(crate) fn process_memory() -> Result<Value, String> {
+pub(crate) fn process_memory_counters() -> std::io::Result<windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX> {
     use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
     counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
     let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast(), counters.cb) };
-    if ok == 0 { return Err(std::io::Error::last_os_error().to_string()); }
-    Ok(json!({"available":true,"workingSet":counters.WorkingSetSize,"privateBytes":counters.PrivateUsage,"peakWorkingSet":counters.PeakWorkingSetSize,"pagefileUsage":counters.PagefileUsage}))
+    if ok == 0 { return Err(std::io::Error::last_os_error()); }
+    Ok(counters)
+}
+
+pub(crate) fn process_memory_record(counters: &windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX) -> Value {
+    json!({"available":true,"workingSet":counters.WorkingSetSize,"privateBytes":counters.PrivateUsage,"peakWorkingSet":counters.PeakWorkingSetSize,"pagefileUsage":counters.PagefileUsage})
+}
+
+pub(crate) fn process_memory() -> Result<Value, String> {
+    process_memory_counters().map(|counters| process_memory_record(&counters)).map_err(|e| e.to_string())
 }
 
 fn set_alpha(window:&Window,alpha:u8)->Result<(),String>{

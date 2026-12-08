@@ -7,7 +7,7 @@ use crate::avm2::object::{EventObject, Object, StageObject, TObject};
 use crate::avm2::{Avm2, Domain, Error};
 use crate::context::UpdateContext;
 use crate::display_object::{DisplayObject, TDisplayObject, TDisplayObjectContainer};
-use crate::loader::ContentType;
+use crate::loader::{ContentType, LoaderHandle};
 use crate::tag_utils::{SwfMovie, SwfMovieData};
 use core::fmt;
 use fnv::FnvHashSet;
@@ -84,6 +84,9 @@ pub struct LoaderInfoObjectData<'gc> {
 
     loader: Option<StageObject<'gc>>,
 
+    #[collect(require_static)]
+    active_load: Cell<Option<LoaderHandle>>,
+
     unloading: Cell<bool>,
 
     /// Whether or not we've fired our 'init' event
@@ -128,6 +131,7 @@ impl<'gc> LoaderInfoObject<'gc> {
                 loaded_stream: Lock::new(LoaderStream::NotYetLoaded(movie, root_clip, is_stage)),
                 avm2_domain: Lock::new(None),
                 loader,
+                active_load: Cell::new(None),
                 unloading: Cell::new(false),
                 init_event_fired: Cell::new(false),
                 complete_event_fired: Cell::new(false),
@@ -205,6 +209,7 @@ impl<'gc> LoaderInfoObject<'gc> {
         status: u16,
         redirected: bool,
     ) -> bool {
+        let movie = self.loader_stream().movie();
         self.0.expose_content.set(true);
         if !self.0.init_event_fired.get() {
             self.0.init_event_fired.set(true);
@@ -213,6 +218,9 @@ impl<'gc> LoaderInfoObject<'gc> {
             // Right now, we fire it when downloading is fully completed.
             let init_evt = EventObject::bare_default_event(context, "init");
             Avm2::dispatch_event(context, init_evt, self.into());
+            if !SwfMovie::ptr_eq(&movie, &self.loader_stream().movie()) {
+                return true;
+            }
         }
 
         if !self.0.complete_event_fired.get() {
@@ -235,6 +243,9 @@ impl<'gc> LoaderInfoObject<'gc> {
                         EventObject::http_status_event(&mut activation, status, redirected);
 
                     Avm2::dispatch_event(context, http_status_evt, self.into());
+                    if !SwfMovie::ptr_eq(&movie, &self.loader_stream().movie()) {
+                        return true;
+                    }
                 }
 
                 self.0.complete_event_fired.set(true);
@@ -279,6 +290,14 @@ impl<'gc> LoaderInfoObject<'gc> {
         self.0.content_type.set(content_type);
     }
 
+    pub(crate) fn active_load(self) -> Option<LoaderHandle> {
+        self.0.active_load.get()
+    }
+
+    pub(crate) fn set_active_load(self, handle: Option<LoaderHandle>) {
+        self.0.active_load.set(handle);
+    }
+
     pub fn unload(self, context: &mut UpdateContext<'gc>) {
         self.unload_impl(context, false);
     }
@@ -289,7 +308,10 @@ impl<'gc> LoaderInfoObject<'gc> {
 
     pub(crate) fn prepare_for_load(self, context: &mut UpdateContext<'gc>) {
         self.unload(context);
-        // An unload listener may have started a different load.
+        // This load supersedes any replacement started by an unload listener.
+        if let Some(handle) = self.active_load() {
+            context.load_manager.remove_loader(handle);
+        }
         self.reset_load_properties(context.gc());
     }
 
@@ -298,6 +320,8 @@ impl<'gc> LoaderInfoObject<'gc> {
             self.set_avm2_domain(None, mc);
         }
         self.set_errored(false);
+        self.0.expose_content.set(false);
+        self.set_content_type(ContentType::Unknown);
         self.reset_init_and_complete_events();
     }
 
@@ -305,6 +329,10 @@ impl<'gc> LoaderInfoObject<'gc> {
         // An unload listener can call back into the same Loader, including via loadBytes.
         if self.0.unloading.replace(true) {
             return;
+        }
+
+        if let Some(handle) = self.active_load() {
+            context.load_manager.remove_loader(handle);
         }
 
         let mut loader = self

@@ -21,6 +21,7 @@ pub struct PerformanceLog {
     previous: Option<(Instant, PerformanceSnapshot, ruffle_core::HotMethodStats)>,
     movie_generation: u64,
     last_breakdown_cycle: Option<u64>,
+    memory_governor: Option<crate::aola_memory_governor::MemoryGovernor>,
 }
 
 impl PerformanceLog {
@@ -30,7 +31,9 @@ impl PerformanceLog {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let file = OpenOptions::new().write(true).create_new(true)
             .open(directory.join(format!("performance-{stamp}-{}.jsonl", std::process::id())))?;
-        Ok(Self { file, previous: None, movie_generation: 0, last_breakdown_cycle: None })
+        let memory_governor = (crate::aola_host::enabled() && ruffle_render::backend::aola_long_run_maintenance())
+            .then(crate::aola_memory_governor::MemoryGovernor::new);
+        Ok(Self { file, previous: None, movie_generation: 0, last_breakdown_cycle: None, memory_governor })
     }
 
     pub fn begin_movie(&mut self) {
@@ -39,6 +42,7 @@ impl PerformanceLog {
         self.previous = None;
         self.movie_generation += 1;
         self.last_breakdown_cycle = None;
+        if let Some(governor) = &mut self.memory_governor { governor.begin_movie(); }
     }
 
     pub fn due(&self) -> bool {
@@ -49,6 +53,10 @@ impl PerformanceLog {
         let final_sample = kind == SampleKind::ProcessEnd;
         let now = Instant::now();
         let gc = player.gc_memory_stats();
+        let memory = crate::aoqi_host::process_memory_counters().ok();
+        let memory_governor = self.memory_governor.as_mut().map(|governor| governor.snapshot(
+            now, gc.battle_exits, kind == SampleKind::Interval && !gc.battle_followup_pending, memory.as_ref(),
+        ));
         let ordinary_sample = player.take_ordinary_orphan_sample(
             !final_sample && std::env::var_os("AOLA_ORDINARY_ORPHANS").is_some(),
         );
@@ -109,7 +117,8 @@ impl PerformanceLog {
                 "policy":gc.battle_cleanup_policy, "mainCycles":gc.battle_main_cycles,
                 "fullFollowupCycles":gc.battle_full_followup_cycles,
                 "followupSlices":gc.battle_followup_slices, "pending":gc.battle_followup_pending},
-            "processMemory":crate::aoqi_host::process_memory().unwrap_or_else(|_| json!({"available":false})),
+            "processMemory":memory.as_ref().map(crate::aoqi_host::process_memory_record).unwrap_or_else(|| json!({"available":false})),
+            "memoryGovernor":memory_governor,
             "audioDefinitions":player.audio().sound_definition_stats().map(|s| json!({
                 "registered":s.registered, "tracked":s.tracked, "activeInstances":s.active_instances,
                 "encodedBytes":s.encoded_bytes, "retired":s.retired,
@@ -194,6 +203,21 @@ impl PerformanceLog {
                     "nonDomainRootedBytes":snapshot.non_domain_rooted_bytes,
                     "topByInstances":by_instances, "topByBytes":by_bytes,
                 });
+                if !snapshot.loader_retention.is_empty() {
+                    let listeners = |items: &[ruffle_core::MovieRetentionListener]| {
+                        items.iter().map(|listener| json!({
+                            "name":listener.name, "method":listener.method, "receiverClass":listener.receiver_class,
+                        })).collect::<Vec<_>>()
+                    };
+                    row["knownMoviesBreakdown"]["loaderRetention"] = json!(snapshot.loader_retention.iter().map(|movie| json!({
+                        "urlKey":movie.url_key, "ageCycles":movie.age_cycles, "domainGroup":movie.domain_group,
+                        "loaderInfoState":movie.loader_info_state, "loaderClass":movie.loader_class,
+                        "loaderHasParent":movie.loader_has_parent, "activeLoad":movie.active_load,
+                        "loaderInfoListeners":listeners(&movie.loader_info_listeners),
+                        "stageListeners":listeners(&movie.stage_listeners),
+                        "externalCallbacks":listeners(&movie.external_callbacks),
+                    })).collect::<Vec<_>>());
+                }
                 snapshot.completed_cycle
             });
         let _write_phase = final_sample.then(|| crate::aola_close_phases::phase("final-log-write"));

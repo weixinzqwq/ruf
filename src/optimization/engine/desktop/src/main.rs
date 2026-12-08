@@ -18,6 +18,8 @@ mod wx_features;
 #[cfg(windows)]
 mod aola_diagnostics;
 #[cfg(windows)]
+mod aola_memory_governor;
+#[cfg(windows)]
 mod aola_close_phases;
 #[cfg(windows)]
 mod aoqi_host;

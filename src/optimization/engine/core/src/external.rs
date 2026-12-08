@@ -403,6 +403,13 @@ impl<'gc> ExternalInterface<'gc> {
         self.callbacks.get(name).cloned()
     }
 
+    pub(crate) fn avm2_callbacks(&self) -> impl Iterator<Item = (&str, Avm2FunctionObject<'gc>)> {
+        self.callbacks.iter().filter_map(|(name, callback)| match callback {
+            Callback::Avm2 { method } => Some((name.as_str(), *method)),
+            Callback::Avm1 { .. } => None,
+        })
+    }
+
     pub fn call_method(context: &mut UpdateContext<'gc>, name: &str, args: &[Value]) -> Value {
         let provider = context.external_interface.provider.clone();
         if let Some(provider) = &provider {

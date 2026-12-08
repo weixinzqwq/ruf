@@ -342,7 +342,7 @@ def build_candidate(resource, official, work):
 
 REGRESSIONS = {
     "battle": ("test_wx_battle_effects.py", "test_wx_battle_burst.py",
-               "test_wx_battle_background.py", "test_wx_battle_auto.py"),
+                "test_wx_battle_background.py", "test_wx_battle_auto.py", "test_battle_pet_cleanup.py"),
     "backpack": ("test_wx_backpack.py", "test_wx_lineup.py"),
     "notice": ("test_notice_patch.py",),
 }

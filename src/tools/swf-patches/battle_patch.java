@@ -28,6 +28,8 @@ class BattlePatch {
         }
         try (var output = Files.newOutputStream(Path.of(args[1]))) { abc.saveToStream(output); }
         patchWanyu(abc);
+        patchPetCleanup(abc);
+        patchPreloadCleanup(abc);
         patchPortrait(abc, "showJuexingAppearMovie", "juexing",
                 "gqpet/juexing/effect/juexingeffect_");
         patchPortrait(abc, "showJiuRiShenAppearMovie", "jiuri",
@@ -43,6 +45,20 @@ class BattlePatch {
         try (var output = Files.newOutputStream(Path.of(args[2]))) { abc.saveToStream(output); }
     }
 
+    static int trait(ABC abc, String owner, String name) {
+        var traits = abc.instance_info.get(abc.findClassByName("mmo.petfightnew.common." + owner)).instance_traits.traits;
+        var found = traits.stream().filter(t -> name.equals(abc.constants.getString(t.getName(abc).name_index))).toList();
+        if (found.size() != 1) throw new IllegalArgumentException("Missing or ambiguous " + owner + "." + name);
+        return found.getFirst().name_index;
+    }
+
+    static MethodBody method(ABC abc, String owner, String name) {
+        int key = trait(abc, owner, name);
+        var traits = abc.instance_info.get(abc.findClassByName("mmo.petfightnew.common." + owner)).instance_traits.traits;
+        var target = (TraitMethodGetterSetter) traits.stream().filter(t -> t.name_index == key).findFirst().orElseThrow();
+        return abc.findBody(target.method_info);
+    }
+
     static MethodBody namedMethod(ABC abc, String owner, String name, boolean isStatic) {
         int id = abc.findClassByName(owner);
         if (id < 0) throw new IllegalArgumentException("Missing class " + owner + " for " + name);
@@ -53,6 +69,144 @@ class BattlePatch {
         var body = abc.findBody(((TraitMethodGetterSetter) matches.getFirst()).method_info);
         if (body == null) throw new IllegalArgumentException("Missing method body " + owner + "." + name);
         return body;
+    }
+
+    // Branches already targeting the insertion point should enter the new cleanup.
+    static void splice(MethodBody body, int at, Code add) throws Exception {
+        if (body.exceptions.length != 0) throw new IllegalArgumentException("Unexpected exception handler");
+        var code = body.getCode();
+        var before = body.getCodeBytes();
+        for (var i : code.code) {
+            if (i.definition.instructionCode == LookupSwitch ||
+                    (i.isBranch() || i.isJump()) && (i.getAddress() < at && i.getTargetAddress() > at
+                    || i.getAddress() >= at && i.getTargetAddress() <= at))
+                throw new IllegalArgumentException("Unexpected jump across cleanup in " + body.method_info);
+        }
+        var out = new Code();
+        out.write(before, 0, at);
+        out.writeBytes(add.toByteArray());
+        out.write(before, at, before.length - at);
+        body.setCodeBytes(out.toByteArray());
+        body.getCode().checkValidOffsets(body);
+    }
+
+    static void patchPetCleanup(ABC abc) throws Exception {
+        var c = abc.constants;
+        String pet = "MCPetContainer", loader = "manager.GQKillBigMovieLoader";
+        int movie = trait(abc, pet, "_currentActionMovie"), big = trait(abc, pet, "_gqKillBigMovieLoader");
+        var dispose = method(abc, pet, "dispose");
+        String disposeLabel = "mmo.petfightnew.common.MCPetContainer.dispose";
+        var stop = new Code();
+        stop.op(GetLex, c.getQnameId("FightMovieManager", Namespace.KIND_PACKAGE, "mmo.petfightnew.common.manager", false));
+        stop.op(GetProperty, c.getPublicQnameId("instance", false));
+        stop.op(GetLocal0); stop.op(GetProperty, movie);
+        stop.op(CallPropVoid, c.getPublicQnameId("removeMovie", false), 1);
+        stop.op(GetLex, c.getQnameId("DisplayUtil", Namespace.KIND_PACKAGE, "mmo.common", false));
+        stop.op(GetLocal0); stop.op(GetProperty, movie);
+        stop.op(CallPropVoid, c.getPublicQnameId("stopAndRemove", false), 1);
+        var release = new Code();
+        release.op(GetLocal0); release.op(GetProperty, big);
+        release.op(CallPropVoid, c.getPublicQnameId("dispose", false), 0);
+        release.op(GetLocal0); release.op(PushNull); release.op(SetProperty, big);
+        byte[] disposeBytes = dispose.getCodeBytes();
+        int nativeStop = findAnchor(dispose, disposeBytes, stop, disposeLabel + " unregister ordinary movie");
+        int nativeRelease = findAnchor(dispose, disposeBytes, release, disposeLabel + " dispose big movie loader");
+        if (nativeStop < 0 && nativeRelease < 0) {
+            // The existing bitmap path has already disposed and cleared its movie here.
+            var cleared = new Code();
+            cleared.op(GetLocal0); cleared.op(PushNull); cleared.op(InitProperty, movie);
+            var disposePattern = new Code();
+            disposePattern.writeBytes(cleared.toByteArray());
+            disposePattern.op(GetLocal0);
+            disposePattern.op(GetProperty, trait(abc, pet, "talkable"));
+            int cleanupAt = anchor(dispose, disposeBytes, disposePattern,
+                    disposeLabel + " _currentActionMovie reset before talkable") + cleared.size();
+            stop.op(GetLocal0); stop.op(PushNull); stop.op(SetProperty, movie);
+            var both = new Code();
+            both.op(GetLocal0); both.op(GetProperty, movie); both.op(IfFalse, stop.size()); both.writeBytes(stop.toByteArray());
+            both.op(GetLocal0); both.op(GetProperty, big); both.op(IfFalse, release.size()); both.writeBytes(release.toByteArray());
+            splice(dispose, cleanupAt, both);
+        } else if (nativeStop < 0 || nativeRelease <= nativeStop) {
+            throw new IllegalArgumentException(disposeLabel + " expected ordinary movie and big loader cleanup in order");
+        }
+
+        int disposed = trait(abc, loader, "_isDisposed"), domain = trait(abc, loader, "_domain");
+        int callback = trait(abc, loader, "_onLoaded");
+        for (String name : new String[]{"createCommonMovie", "parseBitmapMovie"}) {
+            var body = method(abc, loader, name);
+            byte[] original = body.getCodeBytes();
+            expectBytes(original, 0, new byte[]{(byte)GetLocal0, (byte)PushScope});
+            var guard = new Code();
+            guard.op(GetLocal0); guard.op(GetProperty, disposed);
+            if (name.equals("parseBitmapMovie")) {
+                var checkDomain = new Code();
+                checkDomain.op(GetLocal0); checkDomain.op(GetProperty, domain);
+                if (matchesBytes(original, 2, nativeNullGuard(guard, checkDomain))) continue;
+                guard.op(IfFalse, 1); guard.op(ReturnVoid);
+                guard.op(GetLocal0); guard.op(GetProperty, domain); guard.op(IfTrue, 1); guard.op(ReturnVoid);
+            } else {
+                guard.op(IfFalse, 1); guard.op(ReturnVoid);
+                if (findAnchor(body, original, guard,
+                        "mmo.petfightnew.common.manager.GQKillBigMovieLoader.createCommonMovie disposed check") >= 0) continue;
+            }
+            splice(body, 2, guard);
+        }
+        var callbacks = method(abc, loader, "loadJumpTipsOnMovie").getCode().code.stream()
+                .filter(i -> i.definition.instructionCode == NewFunction).toList();
+        if (callbacks.size() != 2) throw new IllegalArgumentException("Expected success and failure callbacks");
+        for (var callbackSite : callbacks) {
+            var body = abc.findBody(callbackSite.operands[0]);
+            byte[] original = body.getCodeBytes();
+            var guard = new Code();
+            guard.op(GetLex, disposed);
+            var checkCallback = new Code();
+            checkCallback.op(GetLex, callback);
+            if (matchesBytes(original, 0, nativeNullGuard(guard, checkCallback))) continue;
+            expectBytes(original, 0, instruction(GetLex, callback).getBytes());
+            guard.op(IfFalse, 1); guard.op(ReturnVoid);
+            guard.op(GetLex, callback); guard.op(IfTrue, 1); guard.op(ReturnVoid);
+            splice(body, 0, guard);
+        }
+        System.out.println("Verified retired pet movie, loader and both late jump-tip callback paths");
+    }
+
+    static void patchPreloadCleanup(ABC abc) throws Exception {
+        String owner = "util.PreLoadAssetsUtil", label = "mmo.petfightnew.common." + owner;
+        int queue = trait(abc, owner, "loadQueue");
+        // The scheduler can still invoke onLoadEnd. Its loadNext must return
+        // immediately once dispose has cleared the queue.
+        var guard = new Code();
+        guard.op(GetLocal0); guard.op(PushScope);
+        guard.op(GetLocal0); guard.op(GetProperty, queue); guard.op(PushNull);
+        guard.op(IfNe, 1); guard.op(ReturnVoid);
+        if (!matchesBytes(method(abc, owner, "loadNext").getCodeBytes(), 0, guard.toByteArray()))
+            throw new IllegalArgumentException(label + ".loadNext expected a null-queue return");
+
+        var dispose = method(abc, owner, "dispose");
+        byte[] original = dispose.getCodeBytes();
+        var release = new Code();
+        release.op(GetLocal0); release.op(PushNull); release.op(SetProperty, trait(abc, owner, "callBack"));
+        if (findAnchor(dispose, original, release, label + ".dispose callback clear") < 0) {
+            var queues = new Code();
+            queues.op(GetLocal0); queues.op(PushNull); queues.op(InitProperty, queue);
+            queues.op(GetLocal0); queues.op(PushNull);
+            queues.op(InitProperty, trait(abc, owner, "_preloadQueue"));
+            splice(dispose, anchor(dispose, original, queues, label + ".dispose queue clear") + queues.size(), release);
+        }
+        System.out.println("Verified battle preload callback release and late queue guard");
+    }
+
+    static byte[] nativeNullGuard(Code checkDisposed, Code loadValue) {
+        var checkMissing = new Code();
+        checkMissing.op(Pop);
+        checkMissing.writeBytes(loadValue.toByteArray());
+        checkMissing.op(PushNull); checkMissing.op(Equals);
+        var guard = new Code();
+        guard.writeBytes(checkDisposed.toByteArray());
+        guard.op(ConvertB); guard.op(Dup); guard.op(IfTrue, checkMissing.size());
+        guard.writeBytes(checkMissing.toByteArray());
+        guard.op(IfFalse, 1); guard.op(ReturnVoid);
+        return guard.toByteArray();
     }
 
     static void patchWanyu(ABC abc) {
@@ -95,6 +249,11 @@ class BattlePatch {
     static boolean matchesBytes(byte[] code, int offset, byte[] expected) {
         return offset >= 0 && offset + expected.length <= code.length &&
                 Arrays.equals(code, offset, offset + expected.length, expected, 0, expected.length);
+    }
+
+    static void expectBytes(byte[] code, int offset, byte[] expected) {
+        if (!matchesBytes(code, offset, expected))
+            throw new IllegalArgumentException("Unexpected pet cleanup instructions at " + offset);
     }
 
     static int findAnchor(MethodBody body, byte[] original, Code pattern, String label) {

@@ -100,6 +100,13 @@ class WxEffectsProbeSites {
         throw new IllegalStateException("Missing pet field " + field);
     }
 
+    static int afterGuardReturn(AVM2Code code, int start) {
+        for (int i = start; i < code.code.size() - 1; i++) {
+            if (code.code.get(i).definition.instructionCode == ReturnVoid) return i + 1;
+        }
+        throw new IllegalStateException("Missing early return in retired loader guard");
+    }
+
     static void cleanup(ABC game, ABC probe) throws Exception {
         String base = "mmo.petfightnew.common.", fixture = "probe.State";
         var dispose = method(game, base + "MCPetContainer", "dispose").getCode();
@@ -110,13 +117,14 @@ class WxEffectsProbeSites {
         for (String[] pair : new String[][]{{"createCommonMovie", "common"}, {"parseBitmapMovie", "parse"}}) {
             var code = method(game, loader, pair[0]).getCode();
             var ops = code.code;
-            if (ops.get(0).definition.instructionCode != GetLocal0 || ops.get(1).definition.instructionCode != PushScope)
-                throw new IllegalStateException("Unexpected loader scope " + pair[0]);
-            int end = 2;
-            while (end + 3 < ops.size() && ops.get(end).definition.instructionCode == GetLocal0 &&
-                    ops.get(end + 1).definition.instructionCode == GetProperty && ops.get(end + 2).isBranch() &&
-                    ops.get(end + 3).definition.instructionCode == ReturnVoid) end += 4;
-            copyRange(game, probe, code, 2, end, fixture, pair[1]);
+            // The native guard can follow closure setup and combine both
+            // checks before one return. The older patch emits two returns.
+            int start = beforeField(game, code, "_isDisposed");
+            int end = afterGuardReturn(code, start);
+            if (pair[1].equals("parse") && beforeField(game, code, "_domain") == end &&
+                    ops.get(end + 2).isBranch() && ops.get(end + 3).definition.instructionCode == ReturnVoid)
+                end += 4;
+            copyRange(game, probe, code, start, end, fixture, pair[1]);
         }
         var sites = method(game, loader, "loadJumpTipsOnMovie").getCode().code.stream()
                 .filter(i -> i.definition.instructionCode == NewFunction).toList();
@@ -124,11 +132,20 @@ class WxEffectsProbeSites {
         for (int i = 0; i < sites.size(); i++) {
             var code = game.findBody(sites.get(i).operands[0]).getCode();
             var ops = code.code;
-            int end = 0;
-            while (end + 2 < ops.size() && ops.get(end).definition.instructionCode == GetLex &&
-                    ops.get(end + 1).isBranch() && ops.get(end + 2).definition.instructionCode == ReturnVoid) end += 3;
+            int end = afterGuardReturn(code, 0);
+            if (ops.get(end).definition.instructionCode == GetLex && ops.get(end + 1).isBranch() &&
+                    ops.get(end + 2).definition.instructionCode == ReturnVoid) end += 3;
             copyRange(game, probe, code, 0, end, fixture, i == 0 ? "success" : "failure");
         }
+
+        String preload = base + "util.PreLoadAssetsUtil";
+        var release = method(game, preload, "dispose").getCode();
+        var tail = release.code.stream().filter(i -> i.definition.instructionCode == FindProperty)
+                .findFirst().orElseThrow();
+        copyRange(game, probe, release, 2, release.code.indexOf(tail), fixture, "releasePreload");
+        var next = method(game, preload, "loadNext").getCode();
+        var firstBranch = next.code.stream().filter(AVM2Instruction::isBranch).findFirst().orElseThrow();
+        copyRange(game, probe, next, 2, next.adr2pos(firstBranch.getTargetAddress()), fixture, "resumePreload");
     }
 
     public static void main(String[] args) throws Exception {

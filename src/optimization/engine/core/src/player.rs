@@ -669,6 +669,11 @@ impl Player {
                     movies
                 });
                 root.library.after_collection(mc, completed_cycle, stage_domain_movies.as_ref());
+                if let Some(rooted) = &stage_domain_movies
+                    && crate::library::movie_retain_diag_enabled()
+                {
+                    root.library.sample_retained_movie_loaders(mc, rooted, root.stage.object2().map(Into::into), &root.external_interface);
+                }
             });
             self.audio.maintain_sound_definitions();
         }

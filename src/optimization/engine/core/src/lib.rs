@@ -69,6 +69,7 @@ pub use events::PlayerEvent;
 pub use indexmap;
 pub use loader::LoadBehavior;
 pub use player::{PerformanceStats, Player, PlayerBuilder, PlayerMode, PlayerRuntime, StaticCallstack};
+pub use library::MovieRetentionListener;
 pub use ruffle_common::duration::FloatDuration;
 pub use ruffle_common::aoqi_work;
 pub use ruffle_render::backend::ViewportDimensions;
