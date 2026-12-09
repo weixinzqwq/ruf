@@ -134,7 +134,12 @@ impl<'gc> Bitmap<'gc> {
     pub(crate) fn resolve_spine_binding(
         self,
         library: &crate::library::Library<'gc>,
+        allow_pet: bool,
     ) -> Option<(String, crate::aola_spine::SpineRequest, crate::aola_spine::ClassBinding)> {
+        if let Some(name) = self.name() && name.starts_with(*b"__aola_wx_poster__") {
+            return crate::aola_spine::resolve_custom_poster_request(&name.to_utf8_lossy());
+        }
+        if !allow_pet { return None; }
         let class = self.bitmap_data().object2()?.instance_class();
         let name = class.name().local_name();
         if !name.starts_with(ruffle_wstr::WStr::from_units(b"PetMovie"))
@@ -145,8 +150,13 @@ impl<'gc> Bitmap<'gc> {
         let binding = crate::aola_spine::resolve_class_binding(&name.to_utf8_lossy())?;
         let (movie, _) = library.avm2_class_registry().class_symbol(class)?;
         let url = movie.url();
-        let request = crate::aola_spine::parse_spine_request(&url.parse().ok()?)?;
-        (binding.spine_key == request.key.spine_key).then(|| (url.to_owned(), request, binding))
+        let request = url
+            .parse()
+            .ok()
+            .and_then(|parsed| crate::aola_spine::parse_spine_request(&parsed))
+            .filter(|request| binding.spine_key == request.key.spine_key)
+            .or_else(|| crate::aola_spine::spine_request_for_dynamic_movie(url, &binding))?;
+        Some((url.to_owned(), request, binding))
     }
 
     /// Create a `Bitmap` with dynamic bitmap data.
@@ -419,16 +429,17 @@ impl<'gc> TDisplayObject<'gc> for Bitmap<'gc> {
 
         if let Some(spine) = context.native_spine.as_deref_mut()
             && let Some(parent) = self.parent()
-            && let Some((url, request, binding)) = self.resolve_spine_binding(context.library)
+            && let Some((url, request, binding)) = self.resolve_spine_binding(context.library, spine.stats.enabled || spine.profiles_switches())
         {
             let profile = spine.profiles_switches();
             if profile {
                 spine.observe_draw(&request.key);
             }
             let data = self.bitmap_data();
-            let native = spine.stats.enabled && spine.draw(
+            let native = (spine.stats.enabled || binding.is_poster) && spine.draw(
                 &url, &request, &binding, (data.width(), data.height()),
                 || {
+                    if binding.is_poster { return None; }
                     let area = ruffle_render::bitmap::PixelRegion::for_whole_size(data.width(), data.height());
                     if !data.can_read(area) { return None; }
                     let pixels = data.read_area(area, context.renderer);
@@ -437,7 +448,7 @@ impl<'gc> TDisplayObject<'gc> for Bitmap<'gc> {
                 parent.as_ptr() as usize, self.base().matrix(),
                 &mut context.commands, context.transform_stack.transform(),
             );
-            if (profile || native) && let Some(hosts) = context.native_spine_hosts.as_deref_mut()
+            if (profile || native || binding.is_poster) && let Some(hosts) = context.native_spine_hosts.as_deref_mut()
                 && !hosts.iter().any(|weak| weak.as_ptr() == self.as_ptr())
             {
                 hosts.push(self.downgrade());

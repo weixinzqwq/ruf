@@ -158,6 +158,7 @@ impl Features {
             "workshop.validate":{"available":true,"reason":""},
             "background.read":{"available":true},"background.choose":{"available":true},"background.clear":{"available":true},
             "morph.rules.read":{"available":true,"reason":""},"morph.rules.replace":{"available":true,"reason":""},
+            "morph.models.list":{"available":true,"reason":""},"morph.models.importPoster":{"available":true,"reason":""},"morph.models.openDir":{"available":true,"reason":""},
             "morph.restore":{"available":true,"reason":""}})
     }
     pub fn set_session(&mut self,_session:&str) {morph::session();}

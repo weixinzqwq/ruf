@@ -1,4 +1,4 @@
-use super::{DecodedAsset, LoadError, SpineAsset};
+use super::{DecodedAsset, ModelTransformMeta, LoadError, SpineAsset};
 use crate::aola_h5_pet::{self, CpuReservation};
 use image::{ColorType, DynamicImage, ImageDecoder, codecs::png::PngDecoder};
 use std::collections::VecDeque;
@@ -57,6 +57,10 @@ fn invalid(error: impl std::fmt::Display) -> LoadError {
 
 fn decode_page(png: &[u8], pma: bool, edge: u32) -> Result<((u32, u32), DecodedPage), LoadError> {
     let decoder = PngDecoder::new(Cursor::new(png)).map_err(invalid)?;
+    decode_pixels(decoder, pma, edge)
+}
+
+fn decode_pixels(decoder: impl ImageDecoder, pma: bool, edge: u32) -> Result<((u32, u32), DecodedPage), LoadError> {
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 {
         return Err(invalid("Empty PNG"));
@@ -131,7 +135,22 @@ fn decode_page(png: &[u8], pma: bool, edge: u32) -> Result<((u32, u32), DecodedP
     ))
 }
 
+pub fn decode_static_poster_with_meta(bytes: &[u8], meta: ModelTransformMeta) -> Result<DecodedAsset, LoadError> {
+    let edge = aola_h5_pet::texture_edge();
+    let ((w, h), page) = match image::guess_format(bytes).map_err(invalid)? {
+        image::ImageFormat::Png => decode_page(bytes, false, edge)?,
+        image::ImageFormat::Jpeg => decode_pixels(image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes)).map_err(invalid)?, false, edge)?,
+        _ => return Err(invalid("Expected PNG or JPEG poster")),
+    };
+    let model = SpineAsset::static_poster(w, h)?;
+    Ok(DecodedAsset { model, pages: VecDeque::from([page]), meta: meta.clamped() })
+}
+
 pub fn decode_spine(json: &[u8], atlas: &str, pngs: &[Vec<u8>]) -> Result<DecodedAsset, LoadError> {
+    decode_spine_with_meta(json, atlas, pngs, ModelTransformMeta::default())
+}
+
+pub fn decode_spine_with_meta(json: &[u8], atlas: &str, pngs: &[Vec<u8>], meta: ModelTransformMeta) -> Result<DecodedAsset, LoadError> {
     let flags = page_pma(atlas);
     if flags.is_empty() || flags.len() != pngs.len() {
         return Err(invalid("Atlas page count mismatch"));
@@ -144,6 +163,7 @@ pub fn decode_spine(json: &[u8], atlas: &str, pngs: &[Vec<u8>]) -> Result<Decode
         pages.push_back(page);
     }
     Ok(DecodedAsset {
+        meta: meta.clamped(),
         model: SpineAsset::parse_with_pages(json, atlas, &dims, Some(&pages))?,
         pages,
     })

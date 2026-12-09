@@ -120,6 +120,59 @@ mod tests {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ModelRef {
+    Aola(u32),
+    External { source: String, id: String, variant: Option<String> },
+}
+
+impl ModelRef {
+    fn token(s: &str, max: usize) -> bool {
+        let lower = s.to_ascii_lowercase();
+        !s.is_empty() && s.len() <= max
+            && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            && !matches!(lower.as_str(), "con" | "prn" | "aux" | "nul")
+            && !matches!(lower.as_bytes(), [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9'])
+    }
+
+    pub fn external(source: &str, id: &str, variant: Option<&str>) -> Result<Self, String> {
+        if !Self::token(source, 16) || source.len() < 2 || !source.as_bytes()[0].is_ascii_lowercase()
+            || source.bytes().any(|c| c.is_ascii_uppercase()) || source == "aola"
+            || !Self::token(id, 64) || variant.is_some_and(|v| !Self::token(v, 32)) {
+            return Err("Invalid external model reference".into());
+        }
+        Ok(Self::External { source: source.into(), id: id.into(), variant: variant.map(str::to_owned) })
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let raw = raw.trim_ascii();
+        let numeric = |s: &str| {
+            s.parse::<u32>().ok().filter(|n| (1..=i32::MAX as u32).contains(n)
+                && s.bytes().all(|c| c.is_ascii_digit())).map(Self::Aola)
+                .ok_or_else(|| "Invalid Aola model ID".to_owned())
+        };
+        let Some((source, value)) = raw.split_once(':') else { return numeric(raw) };
+        if source == "aola" { return numeric(value); }
+        let (id, variant) = value.split_once('@').map_or((value, None), |(id, v)| (id, Some(v)));
+        Self::external(source, id, variant)
+    }
+
+    pub fn canonical(&self) -> String {
+        match self {
+            Self::Aola(n) => n.to_string(),
+            Self::External { source, id, variant: None } => format!("{source}:{id}"),
+            Self::External { source, id, variant: Some(v) } => format!("{source}:{id}@{v}"),
+        }
+    }
+
+    pub fn aola_id(&self) -> Option<u32> {
+        match self { Self::Aola(n) => Some(*n), _ => None }
+    }
+
+    pub fn is_aola(&self) -> bool { matches!(self, Self::Aola(_)) }
+}
+
+#[cfg_attr(test, derive(Clone))]
 #[derive(Default)]
 pub struct MorphRuleSnapshot {
     pub enabled: bool,
@@ -129,15 +182,18 @@ pub struct MorphRuleSnapshot {
     // An empty map means battle replacement is disabled at the last boundary.
     pub battle_map: HashMap<u32, u32>,
     pub head_icon_map: HashMap<u32, u32>,
+    pub spine_backpack_map: HashMap<u32, ModelRef>,
+    pub spine_battle_map: HashMap<u32, ModelRef>,
     pub poster_map: HashMap<u32, u32>,
+    pub custom_poster_map: HashMap<u32, ModelRef>,
 }
 
 static MORPH_RULES: LazyLock<RwLock<Arc<MorphRuleSnapshot>>> = LazyLock::new(Default::default);
 
 pub fn publish_morph_rules(rules: MorphRuleSnapshot) {
     let mut current = MORPH_RULES.write().unwrap();
-    let changed = current.backpack_map != rules.backpack_map || current.enabled != rules.enabled;
-    let battle_changed = current.battle_map != rules.battle_map || current.enemy_enabled != rules.enemy_enabled;
+    let changed = current.backpack_map != rules.backpack_map || current.spine_backpack_map != rules.spine_backpack_map || current.custom_poster_map != rules.custom_poster_map || current.enabled != rules.enabled;
+    let battle_changed = current.battle_map != rules.battle_map || current.spine_battle_map != rules.spine_battle_map || current.enemy_enabled != rules.enemy_enabled;
     *current = Arc::new(rules);
     drop(current);
     if changed {
@@ -149,4 +205,21 @@ pub fn publish_morph_rules(rules: MorphRuleSnapshot) {
 
 pub fn morph_rule_snapshot() -> Arc<MorphRuleSnapshot> {
     MORPH_RULES.read().unwrap().clone()
+}
+
+#[cfg(test)]
+mod model_ref_tests {
+    use super::ModelRef;
+
+    #[test]
+    fn model_names_are_canonical_and_safe_path_components() {
+        for (raw, expected) in [(" 6044 ", "6044"), ("aola:0006044", "6044"),
+            ("aoqi:6592@scene", "aoqi:6592@scene"), ("custom:My_pet", "custom:My_pet")] {
+            assert_eq!(ModelRef::parse(raw).unwrap().canonical(), expected);
+        }
+        for raw in ["", "/", "0", "2147483648", "../bad", "cu:../bad", "con:foo", "cu:COM9",
+            "cu:X@lPt1", "aola:1@a", "aoqi:a@b@c", "cu:a:b", "Aoqi:1", "a:x", "cu:@a", "cu:a@"] {
+            assert!(ModelRef::parse(raw).is_err(), "{raw}");
+        }
+    }
 }

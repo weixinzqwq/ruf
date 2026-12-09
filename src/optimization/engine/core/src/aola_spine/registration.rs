@@ -125,6 +125,12 @@ pub(super) fn pose_bounds(
     (bounds.0 < bounds.2 && bounds.1 < bounds.3).then_some(bounds)
 }
 
+pub(super) fn fit_poster((x0, y0, x1, y1): Bounds, (l, t, r, b): Bounds, cover: bool) -> (f32, f32, f32) {
+    let (sx, sy) = ((r-l)/(x1-x0), (b-t)/(y1-y0));
+    let scale = if cover { sx.max(sy) } else { sx.min(sy) };
+    (scale, (l+r-(x0+x1)*scale)*0.5, (t+b-(y0+y1)*scale)*0.5)
+}
+
 pub(super) fn fit(source: Bounds, target: Bounds, battle: bool) -> (f32, f32, f32) {
     let (x0, y0, x1, y1) = source;
     let (left, top, right, bottom) = target;

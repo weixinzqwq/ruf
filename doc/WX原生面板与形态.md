@@ -198,7 +198,7 @@ WX 的规则文件为 `aola-data/wx/morph.json`，修订和旧版字段保持原
 
 ### 背包展示皮肤映射
 
-`aolaWxVisualSkinId` 优先返回规则的海报目标。海报留空时，背包用原生 `PetSkinDataService.getPetSkinInfoBySkinId` 查背包目标，宿主复核已确认的 ID 是否仍为当前背包目标。表中没有对应目标、规则未命中或已关闭时使用游戏原皮肤 ID。映射用于展示，原亚比的个体 ID、穿戴状态和原生操作参数沿用真实数据。[宿主查询](../src/optimization/engine/desktop/src/aola_host.rs) · [背包展示补丁](../src/tools/swf-patches/WxBackpackVisualPatch.java)
+`aolaWxVisualSkinId` 优先返回规则中的官方数字海报目标。外部海报由 `aolaWxCustomPosterTarget` 返回模型引用，此时数字皮肤查询返回 0。海报留空时，背包用原生 `PetSkinDataService.getPetSkinInfoBySkinId` 查背包目标，宿主复核已确认的 ID 是否仍为当前背包目标。表中没有对应目标、规则未命中或已关闭时使用游戏原皮肤 ID。映射用于展示，原亚比的个体 ID、穿戴状态和原生操作参数沿用真实数据。[宿主查询](../src/optimization/engine/desktop/src/aola_host.rs) · [背包展示补丁](../src/tools/swf-patches/WxBackpackVisualPatch.java)
 
 非战斗状态收到新修订时，宿主通知打开的背包清理 `PET_VIEW_DOMAIN` 并刷新当前详情和已有头像。切换亚比和关闭面板时回收上一展示的背景、粒子及语音，过期加载回调按展示代数丢弃。战斗使用进入时冻结的头像映射，退场后背包应用待处理修订。
 
@@ -238,16 +238,20 @@ Windows `ci` 编译通过，Python 7 项测试包含真实 6044 产物对照。�
 
 ### 通用背包与战斗原生 Spine
 
-在「功能面板 → 表现」开启「启用 H5 原生高清模型 (Spine)」。设置默认关闭，`AOLA_NO_H5_PET=1` 强制关闭。官方背包位图类 `PetMovie<ID>_*` 播放动画 `0`，战斗类 `pet<ID>_<act>_<dir>[_<frame>]` 绑定动作 `<act>_<dir>`，按零起始的 Flash 帧号与素材帧率取样。没有帧号的战斗类在容器切换动作时重新计时。位图类、导出它的影片 URL 和该次 SWF 加载结果共同决定接管资格。本地 `custom-models` 命中时继续绘制该 SWF。背包跟随当前幻化映射，战斗读取会话冻结的映射及敌方朝向开关。[位图入口](../src/optimization/engine/core/src/display_object/bitmap.rs) · [战斗规则发布](../src/optimization/engine/desktop/src/wx_features/morph.rs)
+在「功能面板 → 表现」开启「启用 H5 原生高清模型 (Spine)」。设置默认关闭，`AOLA_NO_H5_PET=1` 强制关闭。官方背包位图类 `PetMovie<ID>_*` 播放动画 `0`，战斗类 `pet<ID>_<act>_<dir>[_<frame>]` 绑定动作 `<act>_<dir>`，按零起始的 Flash 帧号与素材帧率取样。没有帧号的战斗类在容器切换动作时重新计时。位图类、导出它的影片 URL（兼容直接加载的资源 URL 与实机 `URLLoader` + `Loader.loadBytes` 生成的 `aola.100bt.com/.../[[DYNAMIC]]/...` URL，按 `(spine_key, face)` 分组核对最近一次 SWF 来源）和该次 SWF 加载结果共同决定接管资格。本地 `custom-models` 命中时继续绘制该 SWF。背包跟随当前幻化映射，战斗读取会话冻结的映射及敌方朝向开关。[位图入口](../src/optimization/engine/core/src/display_object/bitmap.rs) · [战斗规则发布](../src/optimization/engine/desktop/src/wx_features/morph.rs)
 
 素材组按来源键和幻化目标隔离。例：`h5-spine-cache/petmovie-5336/petmovie6044/` 保存 5336 幻化到 6044 的背包资源，`h5-spine-cache/fight-5336/pet6044/` 保存对应战斗资源。缓存不完整时匿名读取官方 HTTPS 下同名 JSON、atlas 和 atlas 指定的各页 PNG。后台解码保留原图的 UV 坐标空间，逐页预乘并按比例缩图。渲染线程复核开关与对应的幻化或战斗代际，通过后才接纳模型。[导航与磁盘缓存](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_spine.rs) · [图集解码](../src/optimization/engine/core/src/aola_spine/decode.rs)
 
 | 环境变量 | 默认值 | 作用 |
 | --- | ---: | --- |
-| `AOLA_SPINE_GPU_BUDGET_MIB` | 256 | 接纳时预留整组，逐页上传成功后把对应字节转入驻留量。空间不足时淘汰近期未绘制且已完成上传的模型 |
-| `AOLA_SPINE_CPU_PENDING_BUDGET_MIB` | 128 | 所有解码任务共享的原子字节预算，丢弃过期任务、上传或取消时释放 |
-| `AOLA_SPINE_MAX_TEX_DIM` | 2048 | 约束贴图长边；可设为 4096，较小贴图沿用原始大小 |
+| `AOLA_SPINE_GPU_BUDGET_MIB` | 512 | 接纳时预留整组，逐页上传成功后把对应字节转入驻留量。空间不足时淘汰近期未绘制且已完成上传的模型 |
+| `AOLA_SPINE_CPU_PENDING_BUDGET_MIB` | 256 | 所有解码任务共享的原子字节预算，丢弃过期任务、上传或取消时释放 |
+| `AOLA_SPINE_MAX_TEX_DIM` | 4096 | 贴图长边上限。4096 × 4096 RGBA 页占 64 MiB，可按需调低 |
 | `AOLA_SPINE_UPLOADS_PER_FRAME` | 1 | 每个渲染帧所有模型合计可上传的页数 |
+
+稀疏的 4096 图集即使大部分透明，缩到 2048 时脸部每个方向的像素仍会减半。新默认值保留原始细节，三个环境变量均可覆盖。战斗 URL 现在同时接受 `pet5681_2~20210513.swf` 和带分片号的 `pet5681_2_0~1210.swf`，可省略版本号，也可置于同名 `pet5681/` 子目录。两者均保留朝向以匹配素材来源。[预算默认值](../src/optimization/engine/core/src/aola_h5_pet.rs) · [URL 解析](../src/optimization/engine/core/src/aola_spine.rs)
+
+战斗或 UI 设置染色、淡出时，每一批网格使用父级累计的 `ColorTransform × 槽位颜色`。Alpha 乘数为零且加数不大于零时，记一次原生接管并跳过求姿和绘制命令。正 Alpha 加数仍进入绘制。绘制遮罩或存在透视投影时仍回退。Release 测试检查实际提交的网格颜色、透明时的空命令列表和接管计数。[绘制与回退](../src/optimization/engine/core/src/aola_spine.rs) · [回归测试](../src/optimization/engine/core/src/aola_spine/tests.rs)
 
 解码线程利用图集 Alpha 和首帧网格求可见范围。播放器首次绑定容器时读取可直接访问的 Flash 像素，去掉透明留白；需要 GPU 回读时使用位图尺寸。背包在目标范围内居中等比缩放，战斗以同侧基础姿态和目标底部为基准。相邻同页、同混合模式、同量化颜色的槽位合批。引擎在提交前检查所有批次的顶点和索引数，并在透明 `Layer` 内合成 Multiply。整组上传完成前、找不到战斗动作或批次超限时绘制 Flash。关闭功能释放全部原生贴图，退战单独清理战斗组。桌面诊断 `gpu.nativeSpine` 提供驻留与预留字节、模型与页数、整体回退原因、滤镜缓存重画次数，以及切换后两秒的呈现间隔。[模型与 GPU 缓存](../src/optimization/engine/core/src/aola_spine.rs) · [控制与预算](../src/optimization/engine/core/src/aola_h5_pet.rs) · [桌面诊断](../src/optimization/engine/desktop/src/aola_diagnostics.rs)
 
@@ -261,7 +265,7 @@ Windows `ci` 编译通过，Python 7 项测试包含真实 6044 产物对照。�
 
 播放器由版本化官方背包 SWF 的 `PetMovie6044_*` 位图类和导出来源识别显示目标。它保留 Flash 帧和 `MovieConfig`，优先采用已挂载的完整本地 SWF。默认读取 `aola-data/h5-spine-cache/6044` 中同名 JSON、atlas 和 PNG，缺失时通过匿名客户端请求官方 H5 静态资源。校验、预乘 Alpha 和缩图在后台完成。渲染线程在一次提交内接纳和上传唯一一页，开关、素材来源和渲染情况决定接管或回退。[素材加载与接管](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_spine.rs) · [渲染线程实现](../src/optimization/engine/core/src/aola_spine.rs)
 
-`AOLA_SPINE_MAX_TEX_DIM` 默认 `2048`，单页占 16 MiB，设置 `4096` 时占 64 MiB。`AOLA_SPINE_GPU_BUDGET_MIB` 默认 256，`AOLA_SPINE_CPU_PENDING_BUDGET_MIB` 默认 128。CPU 预算覆盖解码像素和缩图缓冲的峰值，缩图后只为待上传像素保留额度。终止、切换来源和失败时回收对应资源。网格超限会整模回退。诊断字段 `gpu.backpackSpine6044` 记录上传页数、接管、回退和 CPU 耗时。[预算与开关代际](../src/optimization/engine/core/src/aola_h5_pet.rs) · [日志字段](../src/optimization/engine/desktop/src/aola_diagnostics.rs)
+此原型测量时的默认长边为 2048，GPU／CPU 预算为 256／128 MiB。2048 方页占 16 MiB，4096 方页占 64 MiB。CPU 预算覆盖解码像素和缩图缓冲的峰值，缩图后只为待上传像素保留额度。终止、切换来源和失败时回收对应资源。网格超限会整模回退。诊断字段 `gpu.backpackSpine6044` 记录上传页数、接管、回退和 CPU 耗时。[当前默认值](#通用背包与战斗原生-spine) · [日志字段](../src/optimization/engine/desktop/src/aola_diagnostics.rs)
 
 Rust 在每个渲染帧求值 502 根骨骼及加权网格，按槽位顺序拼接相邻同混合状态的网格，继承背包容器变换并应用已有 6044 标定。相邻网格用 WGPU 池化缓冲提交。`Add` 的颜色和 Alpha 按 Spine 3.7 规则相加，`Multiply` 使用保持目标 Alpha 的预乘合成，整个模型在一个可裁剪的透明层中合成。原生接管时绕过无滤镜且无不透明背景的 `cacheAsBitmap`，带滤镜的父级保留缓存流程并单独统计重画。[骨骼求值](../src/optimization/engine/core/src/aola_spine/pose.rs) · [WGPU 绘制](../src/optimization/engine/render/wgpu/src/surface/commands.rs)
 
@@ -414,3 +418,169 @@ PID 59964 使用两个可区分的本地示例素材，从游戏子窗读取到�
 | P2 只读记录 | 记录资源请求、已识别面板调用及战斗与背包事件；有分页、缺口提示和本地导出／只读导入。没有已验证来源的战斗数据不填充 |
 | P3 亚比形态 | 背包大图、普通战斗主体和战斗头像接入真实显示函数。保留海报字段，供旧规则往返 |
 | 指南其余功能 | 工坊演练、阵容应用、背包海报、主题和固定面板入口见 [T4](#t4-工坊阵容和外观)。活动目录、H5／Spine 和 FSR 属后续功能 |
+
+
+## action6592 背身部件与双页组装
+
+2026-12-09 在 `build/spine-backview/6592/` 生成 5512 离线结构样包。正面沿用源动画，背面在原有 root 上镜像，保留 267 根骨骼、64 个加权网格及原始骨骼索引。待机图按每模型单位 1 px 生成，原点位于图中 (102, 193)，图像大小为 198 × 195。逐槽报告给出像素外框、独立覆盖面积和遮挡后的可见面积。未激活的特效槽面积为 0。[部件报告](../build/spine-backview/6592/parts_report.json) · [待机结构对照](../build/spine-backview/6592/structural_preview.png)
+
+源动画 3 的 0.1667 秒和 0.2333 秒分别切换至官方 `texiao/dz/dz0003`、`dz0004`，两图均为 214 × 212。眼睛在 `nsk_30`，鼻口画在脸底 `nsk_91`。背面初稿隐藏这两个槽和胸前红饰 `nsk_41/42/43`，当时胸衣沿用正面画法。15 组分类和 10 个候选的实际图集名、原图尺寸与重绘部位均列在配方中。[配方](../src/tools/spine-backview/recipe_6592.json) · [头部与衣装图册](../build/spine-backview/6592/contact_head_torso.png) · [源动作参照](../build/spine-backview/6592/source_action_frames.png)
+
+从仓库根目录运行以下命令，需要 Python、Pillow、NumPy 和 SciPy。
+
+```powershell
+$src6592 = 'D:\game\aoqi_test\models\action6592'
+$tools6592 = 'src/tools/spine-backview'
+$out6592 = 'build/spine-backview/6592'
+python "$tools6592/inspect_parts.py" --src $src6592 --out $out6592
+python "$tools6592/prepare_repaints.py"
+python "$tools6592/build_backview_spine.py" --src $src6592 --recipe "$tools6592/recipe_6592.json" --out "$out6592/fight-5512/pet5512" --stem pet5512 --preview "$out6592/final_preview.png"
+python "$tools6592/build_backview_spine.py" --src $src6592 --recipe "$tools6592/recipe_6592.json" --out "$out6592/fight-5512/pet5547" --stem pet5547
+python "$tools6592/test_backview_pipeline.py"
+```
+
+重绘模板位于 `extracted/`。将同原尺寸的重绘 PNG 填入 `replace_slots`，其路径相对配方文件解析，例如 `"nsk_112": "paint/nsk1_112.png"`。启用脸底替换时，将 `nsk_91` 从 `hide_slots` 移出。编译器保留原网格、UV、绑定和裁边信息，复制附件并显式设置 `path` 指向第二页，用附件时间线保留技能中途隐藏和恢复的时机。空替换表生成单页模型。动作后缀共用一张映射表，按两个朝向展开；0–15 中的复用项属于原型映射。
+
+原生 `asset.rs` 按 setup 索引读 offsets，把移动项放进绝对目标位置，再以原顺序回填余项。工具对每个源关键帧独立解码，在未改变特效槽位置的前提下按背身层排序，层内保留该帧的相对顺序。动作 2 的 0.0333 秒含 17 个移动项，背身层级优先，近臂组中的 `nsk_110` 和 `nsk_111` 仍会换序。动作 4 的 6.3 秒复位到背身层序，该帧已无可见附件。
+
+验收时 8 项 Python 测试通过，结构包 JSON 为 2,842,040 字节。使用已有 Release 核心库调用 `decode_spine`，单页结构包与装入全部 10 个候选模板的双页测试包均解码成功。对两包各取 10 个时刻，与仓库 `asset.rs`、`pose.rs` 实际解析、求姿所得槽序和顶点逐项对照，槽序完全一致，最大坐标偏差小于 0.00006 模型单位。本轮验收范围为离线资产、解码和求姿。软件渲染器适用默认皮肤、普通继承及 region/mesh；本模型无 IK、路径约束或 FFD 时间线。
+
+### 第二阶段重绘与部署
+
+上背 `nsk_112`、腰带 `nsk_113`、金发 `nsk_146` 和后脑 `nsk_91` 使用第二页重绘，各自保留模板的逐像素透明度。深底检查中，四片的半透明边缘和透明区均无白底残色。背身隐藏眼睛、胸前红饰及叠在肩背和腰带上的三处金饰，最终隐藏槽为 `30/41/42/43/52/54/55`。后脑位于金发下层，沿用第一阶段的背身绘制顺序。[部件深底对照](../build/spine-backview/6592/repainted_check.png) · [待机与接缝放大](../build/spine-backview/6592/final_preview.png) · [受击、技能与必杀](../build/spine-backview/6592/final_preview_actions.png)
+
+两份暂存包均通过 11 项 Python 测试。Release 核心库成功解码两页，验证程序直接编译仓库的私有求姿模块，检查了三角索引和有限顶点。待机 0.00 秒、受击 0.10 秒、技能 0.50 秒、必杀 0.10 秒的背身批次数（第一页 / 第二页）依次为 6/3、4/3、7/3、6/3。正面四帧均只使用第一页。每套 JSON 为 2,854,172 字节，图集描述为 15,401 字节，两个 PNG 分别为 1,461,442 和 10,937 字节。[原生验收日志](../build/spine-backview/6592/release_check.log)
+
+已验证的八个文件已从 `build/spine-backview/6592/fight-5512/{pet5512,pet5547}/` 复制部署至 `dist/aola-wx/aola-data/h5-spine-cache/fight-5512/{pet5512,pet5547}/`，并在运行包目标目录完成 Release 原生双页解码与求姿回读验收。如需重新部署并复验，可运行以下 PowerShell：
+
+```powershell
+$stage = 'build/spine-backview/6592'
+$cache = 'dist/aola-wx/aola-data/h5-spine-cache/fight-5512'
+foreach ($stem in 'pet5512', 'pet5547') {
+    foreach ($suffix in '.png', '_back.png', '.atlas', '.json') {
+        $name = "$stem$suffix"
+        Copy-Item -LiteralPath "$stage/fight-5512/$stem/$name" -Destination "$cache/$stem/$name" -ErrorAction Stop
+    }
+    $env:ACTION6592_BUNDLE = "$cache/$stem/$stem.json"
+    try {
+        python src/tools/spine-backview/test_backview_pipeline.py
+        if ($LASTEXITCODE) { throw "Python checks failed for $stem" }
+        & "$stage/release_check.exe" $env:ACTION6592_BUNDLE
+        if ($LASTEXITCODE) { throw "Release checks failed for $stem" }
+    } finally {
+        Remove-Item Env:ACTION6592_BUNDLE
+    }
+}
+```
+
+### Plan A 单页原画侧背
+
+Plan A 使用 action6592 原图，双侧共用一张 PNG。`1_*` 完整沿用源动画。`2_*` 镜像原有 root，并在每个绘制顺序关键帧把裙摆、袖带、浮球及其光效排在胸衣、脸底和眼睛后。原作的表情、发饰、动作换图以及必杀消失时机均保留。两侧继续用后缀 1、2、4、11 分别绑定源动作 1 待机、2 受击、3 技能、4 必杀。`side_transform` 可按侧设置原点等比缩放及镜像后的水平、垂直位移，当前取 1、0、0，保留原站位。[Plan A 配方](../src/tools/spine-backview/recipe_6592_plan_a.json) · [双侧待机](../build/spine-backview/6592/plan_a_preview.png) · [双侧动作](../build/spine-backview/6592/plan_a_preview_actions.png)
+
+`plan_a/fight-5512/` 和 `fight-5512/` 分别暂存 Plan A 和 Plan B，各含 `pet5512`、`pet5547`。从仓库根目录运行以下命令选择 Plan A，恢复双页重绘版时将参数改为 `plan-b`。脚本先检查两套源文件，再安装到 WX 战斗缓存。切回单页时清理两个模型各自的 `_back.png`。[切换脚本](../src/tools/spine-backview/switch_5512_mode.ps1)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\spine-backview\switch_5512_mode.ps1 -Mode plan-a
+```
+
+两份 Plan A JSON 各 2,828,093 字节。Release 检查器对每套解码一页，并在两个朝向各验证四个动作的顶点、三角索引和非空绘制批次。Python 13 项通过，覆盖已有 11 项及新增的原画槽序、按侧变换。已由宿主机将 Release 播放器部署为 `dist/aola-wx/aola-native-test.exe`，同步更新 `run-game.cmd`、`run-120fps.cmd`、`run-120fps-no-jit.cmd` 与 `run-player-only.cmd` 的默认值，并通过 `switch_5512_mode.ps1 -Mode plan-a` 将 Plan A 安装到 `dist/aola-wx/aola-data/h5-spine-cache/fight-5512/`（自动清理旧 `_back.png`），目标目录两份文件均已通过 `plan_a_release_check.exe` 原生回读验收，待登录实机体验。[原生检查记录](../build/spine-backview/6592/plan_a_release_check.log) · [Release 播放器](../build/optimization-target/release/ruffle_desktop.exe)
+
+四个启动脚本均已写入以下默认值（外层环境变量仍可覆盖）：
+
+```bat
+if not defined AOLA_SPINE_MAX_TEX_DIM set "AOLA_SPINE_MAX_TEX_DIM=4096"
+if not defined AOLA_SPINE_GPU_BUDGET_MIB set "AOLA_SPINE_GPU_BUDGET_MIB=512"
+if not defined AOLA_SPINE_CPU_PENDING_BUDGET_MIB set "AOLA_SPINE_CPU_PENDING_BUDGET_MIB=256"
+```
+
+### Plan A 完整场景与高清回填
+
+`build_scene_battle_spine.py` 将 `peticon6592` 的 55 个场景槽位（金龙、三折屏风、水波与飞燕）与 87 根新骨骼合并进 `action6592`（共 355 根骨骼、196 个槽位）。两者在 `all` 骨骼下共享完全一致的局部坐标系和 2.667 秒待机周期；脚本创建静态同级锚点 `scene_all` 挂接景物，使受击击退（动作 2）时场景保持原地稳定。由于 `peticon6592.png`（`4048 × 3106`）已作为第二页 `<stem>_scene.png` 加载且 131 个人物网格的 UV 误差为 `0.000000`，人物本体拆件同步改指第二页 `nsk_*` 区域获得约 2.8× 清晰度提升。默认 `--fit-mode full-scene` 在 `1_0`／`2_0` 保留完整场景，使 `registration::pose_bounds` 按完整场景外框（`313.9 × 323.7`、`314.9 × 323.7`）缩放进战斗站位框，与官方 `5507` 保持一致（如需人物满框溢出可改传 `--fit-mode character-only`）；普攻期间场景按透明度平滑淡出再淡入，必杀在 `0.1667` 秒随人物同步隐藏。[合并脚本](../src/tools/spine-backview/build_scene_battle_spine.py) · [完整场景待机预览](../build/spine-backview/6592/plan_a_scene_preview.png) · [动作与淡出预览](../build/spine-backview/6592/plan_a_scene_preview_actions.png)
+
+两份成品 `pet5512` 与 `pet5547` 各 3,402,702 字节，暂存于 `build/spine-backview/6592/plan_a_scene/fight-5512/`，已通过 `switch_5512_mode.ps1 -Mode plan-a-scene` 部署到 `dist/aola-wx/aola-data/h5-spine-cache/fight-5512/`。目标目录经 Release 检查器完成双页原生解码（`2596×524` + `4048×3106`，约 53.2 MiB 显存）与全部动作求姿回读，最大单批顶点数 2,911、索引数 10,065。可在 `plan-a`（纯人物单页）、`plan-a-scene`（完整场景 + 2.8× 高清）与 `plan-b`（双页重绘背身）之间一键切换。[原生检查日志](../build/spine-backview/6592/plan_a_scene_release_check.log) · [切换脚本](../src/tools/spine-backview/switch_5512_mode.ps1)
+
+## 本地 Spine 模型库
+
+在「播放」开启 H5 原生高清模型，然后在「形态」通过「打开模型目录」进入 `aola-data/models/`。例如，把 5512 的背包目标填为 `aoqi:6592`、战斗目标填为 `aoqi:6592@scene`。刷新模型库后，两栏各自列出可用目标。海报栏继续填写数字或 `/`。
+
+```text
+models/aoqi/6592/
+  meta.json
+  backpack/model.json
+  backpack/model.atlas
+  backpack/model.png
+  battle@scene/model.json
+  battle@scene/model.atlas
+  battle@scene/model.png
+  battle@scene/model-2.png
+```
+
+裸引用优先读取对应的 `backpack/` 或 `battle/`。缺少该目录时，使用根 `meta.json` 的 `defaultBackpackVariant` 或 `defaultBattleVariant`。显式 `@scene` 直接选择对应目录。图集引用的所有 PNG 都放在同一层。文件可以保留原名，只要加载器能定位唯一的骨架 JSON 和配对图集。单个 JSON、图集、PNG 的大小上限分别为 8 MiB、512 KiB 和 32 MiB，本地整组上限为 128 MiB。
+
+```json
+{"name":"逆时空女皮","defaultBattleVariant":"scene","backpackAnimation":"1","battleScale":1.0}
+```
+
+槽位目录也可以放 `meta.json`。同一属性优先使用槽位文件中的值。在每层文件中，`backpackScale`、`battleOffsetX` 等槽位专用字段优先于 `scale`、`offsetX`、`offsetY`。背包依次尝试有效的指定动画、绑定动画和默认动画。默认动画按 `0`、`animation`、`1`、`idle`、其余名称字典序选择。背包围绕中心缩放，战斗围绕底边中点缩放，最后加上目标坐标系的偏移。
+
+以下 PowerShell 示例使用独立的暂存目录。换成实际模型库路径即可安装。重复执行会替换目标槽位内的模型文件，并保留该槽位的 `meta.json`。未指定的根元数据沿用已有值。
+
+```powershell
+$tool = 'src/tools/spine-backview/stage_model_library.py'
+$library = 'build/model-library-example/models'
+python $tool --models-root $library --source aoqi --id 6592 --slot backpack --input D:/game/aoqi_test/models/peticon6592 --name 逆时空女皮
+python $tool --models-root $library --source aoqi --id 6592 --slot battle --variant scene --default --input build/spine-backview/6592/plan_a_scene/fight-5512/pet5512
+python $tool --models-root $library --source aoqi --id 7600 --slot battle --input D:/game/aoqi_test/models/action7600 --hd-peticon D:/game/aoqi_test/models/peticon7600
+```
+
+暂存工具给图集重写页名。高清模式从 peticon 图集匹配 `2_N ↔ jd_N` 和 `nsk1_N ↔ nsk_N`，保留战斗骨架的顶点和时间线。对于奥奇原始四动作骨架，沿用现有 Plan A 的动作对照表和第二侧镜像方法生成 32 个战斗动作。已制作的双侧动作与场景变体直接沿用。
+
+实现入口为 `core/src/wx_observer.rs` 的模型引用和快照、`desktop/src/wx_features/morph.rs` 的规则持久化和发现、`frontend-utils/src/backends/navigator/aola_spine.rs` 的本地加载，以及 `core/src/aola_spine.rs` 的绘制。以上路径均相对于 `src/optimization/engine/`。旧版 v1 文件可直接读取，下一次保存写入 v2。数字与 `aola:数字` 均保存为十进制数字字符串。外部引用只进入原生 Spine 映射，战斗沿用进战时的规则快照。
+
+离线验收使用仓库工具链、锁定依赖和 Release Rust 测试。核心引用测试通过 2 项，核心 Spine 通过 16 项，加载器通过 4 项，桌面形态通过 4 项。另用磁盘缓存中的官方 SWF 样例验证目标改写、缓存读取和恢复原型，1 项通过。Edge 面板回归验证了命名空间规则的保存、非法输入、模型库按钮，以及 800 × 1000 窗口的表格与表单宽度。Python 背身和暂存管线通过 14 项。宿主机已将 Release 播放器部署为 `dist/aola-wx/aola-native-test.exe`，将真实 `aoqi:6592`（`backpack`、`battle@scene`［默认］、`battle@plan-a`、`battle@back`）与 `aoqi:7600`（`backpack`、`battle@hd`［默认，114 个高清附件］、`battle@orig`）共 7 个槽位安装至 `dist/aola-wx/aola-data/models/aoqi/`，并清理了旧的 `h5-spine-cache/{fight-5512,petmovie-5512}` 手工覆写。全部 7 个已安装槽位均通过原生 Release 解码与全动作求姿回读（6592 背包自动命中 `"1"`、7600 背包自动命中 `"animation"`，7600 `@hd` 双页外框 `186.6×200.9` 与 `@orig` 一致），待登录实机核验。[已部署 7 槽原生回读日志](../build/spine-backview/step1_models_check.log)
+
+[Release 播放器](../build/optimization-target/release/ruffle_desktop.exe) · [Release 构建](../build/step1-release.log) · [快速编译](../build/step1-fast.log) · [引用解析](../build/step1-core-observer.log) · [核心 Spine](../build/step1-core-spine.log) · [加载器](../build/step1-navigator.log) · [官方 SWF 回归](../build/step1-official-swf.log) · [桌面规则](../build/step1-desktop.log) · [面板](../build/step1-panel.log) · [Python 管线](../build/step1-backview.log)
+
+## 背包自定义海报
+
+在「亚比形态」中启用规则，把原型序号填为要换海报的宠物，把「目标序号（海报）」填为模型引用，加入列表后保存。海报字段仍叫 `spskiId`。`6045` 与 `aola:6045` 均保存为 `6045`，继续使用官方皮肤表。`aoqi:7600` 或 `custom:my_bg` 只从本机模型目录加载；先匹配宠物的 `viewId`，其次匹配其皮肤 ID。原宠物没有官方海报时同样可以显示自定义海报。首次默认打开，同次打开背包期间保留对应映射的按钮状态。
+
+| 模型库中的路径示例 | 海报字段 | 用途 |
+| --- | --- | --- |
+| `models/aoqi/7600/poster/model.json`、`model.atlas` 及图集 PNG | `aoqi:7600` | 动态海报 |
+| `models/aoqi/7600/poster@static.png` | `aoqi:7600@static` | 静态变体 |
+| `models/custom/my_bg/poster.jpg` | `custom:my_bg` | 只有海报的模型条目 |
+
+同名槽位依次查找 Spine 目录、模型根目录下的 PNG／JPG／JPEG、槽位目录中的图片。目录中的标准名为 `poster.png`、`poster.jpg` 或 `poster.jpeg`，也可以放一张名称不同的图片。裸引用优先选择裸槽位，缺失时读取根 `meta.json` 的 `defaultPosterVariant`。目录槽的 `meta.json` 或同名图片的 `poster[@变体].meta.json` 可覆盖根设置，例如：
+
+```json
+{"posterFit":"contain","posterScale":1,"posterOffsetX":0,"posterOffsetY":0,"posterAnimation":"animation"}
+```
+
+默认 `cover` 居中铺满 960 × 560 的海报区域，`contain` 居中显示全图。缩放围绕目标中心，随后应用偏移。动态海报依次尝试有效的指定动作、`0` 和骨架的默认背包动作，后者支持 `animation`、`1` 等。海报独立于「H5 原生高清模型」开关，仍服从环境变量 `AOLA_NO_H5_PET=1` 和渲染后端网格能力。
+
+「导入海报图」可选择 PNG、JPEG 或 WebP。WebView2 将解码后的像素输出为 PNG，宿主检查 PNG 数据、每边 8192 像素和 24 MiB 上限，然后安装并刷新下拉列表。相同引用若已有 Spine 海报，可给新图片指定单独变体。暂存工具同样支持图片和 Spine 目录，例如：
+
+```powershell
+python src/tools/spine-backview/stage_model_library.py --models-root <模型库目录> --source aoqi --id 7600 --slot poster --input <Spine目录>
+python src/tools/spine-backview/stage_model_library.py --models-root <模型库目录> --source aoqi --id 7600 --slot poster --variant static --input <图片.webp> --poster-fit contain
+```
+
+**背包 SWF 改动。** 两份原件的 `SimpleViewController.isHasBg/isOpenHaiBao/needShowBtn/changeLabel/changeBg/clearBg` 与 `PetBigIconDetail.updatePetIcon/afterOtherOperate` 已对照 FFDec 字节码。真正的海报开关在 `PackageControlBar.updateHaiBaoState/tryOpenHaibao/tryCloseHaibao`，布局按钮由 `SimpleViewController.setButtonsState` 控制。补丁由 `src/tools/swf-patches/WxBackpackVisualPatch.java` 注入。外部目标用原按钮发出本地开关事件，`changeBg` 清理原背景后在 `_bg` 挂载透明 Bitmap 并提前返回，跳过官方皮肤背景、入场动画与粒子加载。关闭海报通过原生 `updatePetIcon` 恢复模型；切换和销毁时 `WxBackpackMorph` 移除占位对象并释放 BitmapData。
+
+周更脚本的背包标记包含 `aolaWxCustomPosterTarget`。同一官方版本的旧候选文件缺少该钩子时，常规同步会重新构建背包。
+
+**引擎改动。** 相对于 `src/optimization/engine/`，`core/src/wx_observer.rs` 单独发布外部海报映射；`core/src/aola_h5_pet.rs` 与 `core/src/aola_spine.rs` 用规则版本淘汰过时的海报请求。`core/src/display_object/bitmap.rs` 按实例名绑定海报，`core/src/player.rs` 跟踪位图和缓存祖先以刷新动画。`core/src/aola_spine/{decode,asset,registration}.rs` 让静态图使用单四边形、图集预乘与同一纹理预算。磁盘解析和桌面导入分别位于 `frontend-utils/src/backends/navigator/aola_spine.rs` 与 `desktop/src/wx_features/morph.rs`。
+
+**验收范围。** 工作区以两份 SWF 校验注入位置和差分表重建，以离线 AVM2 探针检查按钮帧、开关事件、模型显隐、占位图挂载与像素释放。Rust 测试覆盖关闭全局 H5 开关时的海报绘制、PNG/JPEG 解码、配准、无 HTTP 客户端的加载、规则优先级和图片安装。Edge 使用模拟 IPC 验证 800 × 1000 工具面板及真实 WebP 转 PNG，桌面 Rust 测试独立验证落盘。宿主机已完成独立回归复测，将 Release 播放器部署为 `dist/aola-wx/aola-native-test.exe`，通过 `sync-weekly-swfs.ps1` 自动重打并发布最新背包周更补丁，同时将真实 `aoqi:7600` 动态 Spine 海报（`poster/` ← `peticon7600_3`）与静态海报（`poster@static.png` ← `peticon7600~20211126.webp`）安装到 `dist/aola-wx/aola-data/models/aoqi/7600/` 并通过 Release 原生解码回读，待登录实机核验构图、声音与切换效果。[周更同步报告](../build/weekly-sync-report.json) · [真实 7600 海报解码回读](../build/spine-backview/step2_posters_check.log)
+
+| 工作区检查 | 结果与记录 |
+| --- | --- |
+| FFDec 校验原件对应的两份候选、重放差分表 | [双版本构建日志](../build/step2-backpack.log) |
+| AVM2 背包回归 | supplied、archived 各 1 项。[supplied](../build/step2-avm2.log) · [archived](../build/step2-archived-avm2.log) |
+| Cargo 快速检查 | [check -Fast](../build/step2-check-final.log) |
+| Cargo Release 定向回归 | 规则快照 2 项、核心 Spine 17 项、加载器 4 项、桌面形态 5 项、宿主接口 11 项。[快照](../build/step2-verified-observer.log) · [Spine](../build/step2-verified-spine.log) · [加载器](../build/step2-verified-navigator.log) · [形态](../build/step2-default-morph.log) · [宿主](../build/step2-default-host.log) |
+| 工具面板与素材暂存 | [Edge 离线面板](../build/step2-panel.log) · [Python 管线 15 项](../build/step2-staging.log) |
+| 交付用 Release EXE | [播放器](../build/step2-release/aola-native-test.exe) · [构建日志](../build/step2-release-exe-final.log) · [改动文件清单](../build/step2-project-files.txt) |
+
+当前工作区缺少构建脚本的旧启动脚本模板 `dist/aola-subtree-scripts-test-20261109`。Release EXE 使用 `build.ps1 -Action build -Jobs 6 -UpdateDist <工作区内的 build/step2-release>` 输出到独立目录。

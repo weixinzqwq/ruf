@@ -2440,15 +2440,16 @@ impl Player {
             gc_arena::arena::CollectionPhase::Sleeping | gc_arena::arena::CollectionPhase::Sweeping);
         let (cache_draws, commands) = self.enter_arena_mut(|gc_context, gc_root, this| {
             let stage = gc_root.stage;
-            let spine_enabled = this.native_spine.stats.enabled;
+            let spine_enabled = this.native_spine.records_draws();
             let spine_profile = this.native_spine.profiles_switches();
+            let allow_pet = this.native_spine.stats.enabled || spine_profile;
             let spine_hosts = &mut gc_root.native_spine_hosts;
             let mut spine_ancestors: Vec<DisplayObject<'_>> = Vec::new();
             if spine_changed && spine_enabled {
                 let mut nodes = vec![DisplayObject::Stage(stage)];
                 while let Some(node) = nodes.pop() {
                     if let Some(bitmap) = node.as_bitmap()
-                        && bitmap.resolve_spine_binding(&gc_root.library).is_some()
+                        && bitmap.resolve_spine_binding(&gc_root.library, allow_pet).is_some()
                         && !spine_hosts.iter().any(|weak| weak.as_ptr() == bitmap.as_ptr())
                     {
                         spine_hosts.push(bitmap.downgrade());
@@ -2476,9 +2477,9 @@ impl Player {
                     }
                     let visible = on_stage && bitmap.world_bounds(crate::display_object::BoundsMode::Engine)
                         .intersects(&stage.view_bounds());
-                    let binding = bitmap.resolve_spine_binding(&gc_root.library);
-                    let native = visible && spine_enabled && binding.as_ref().is_some_and(|(url, req, _)| {
-                        this.native_spine.active(url, req)
+                    let binding = bitmap.resolve_spine_binding(&gc_root.library, allow_pet);
+                    let native = visible && spine_enabled && binding.as_ref().is_some_and(|(url, req, class_binding)| {
+                        this.native_spine.active(url, req, class_binding)
                     });
                     if native || spine_changed {
                         bitmap.invalidate_cached_bitmap();

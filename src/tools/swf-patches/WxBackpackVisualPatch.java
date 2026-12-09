@@ -47,6 +47,19 @@ final class WxBackpackVisualPatch {
             PANEL + "inclusion.petdetailinfo:PetDetailBase", false);
         var pet = field(pdi);
         var mapped = visualId(service, pet);
+        var custom = call("customPosterTarget", 1, CallProperty, pet);
+        inject(VIEW, "isHasBg", opcode(PushScope), true, 1,
+            join(custom, List.of(op(IfFalse, 2), op(PushTrue), op(ReturnValue))));
+        var open = call("posterOpen", 1, CallProperty, pet);
+        int returnOpenSize = open.stream().mapToInt(i -> i.getBytes().length).sum() + 1;
+        inject(VIEW, "isOpenHaiBao", opcode(PushScope), true, 1,
+            join(custom, List.of(op(IfFalse, returnOpenSize)), open, List.of(op(ReturnValue))));
+        inject(VIEW, "changeLabel", named(CallPropVoid, member(VIEW, "clearLabel")), true, 1,
+            handled(custom));
+        inject(VIEW, "changeBg", named(CallPropVoid, member(VIEW, "clearBg")), true, 2,
+            handled(call("mountPoster", 2, CallProperty, pet, field(bg))), null);
+        inject(VIEW, "showPreMovie", opcode(PushScope), true, 2,
+            handled(call("skipPosterIntro", 2, CallProperty, pet, List.of(op(GetLocal1)))), null);
 
         for (String name : List.of("isHuandong", "refreshSkin", "isHasBg", "isOpenHaiBao", "changeLabel")) {
             int count = name.equals("changeLabel") ? 3 : name.equals("isOpenHaiBao") ? 2 : 1;
@@ -54,7 +67,10 @@ final class WxBackpackVisualPatch {
         }
         // The first skinId in needShowBtn is a PMData lookup. Only the
         // later skin-service metadata query can accept a special skin ID.
-        inject(VIEW, "needShowBtn", named(GetProperty, skin), true, 2, null, mapped);
+        // A custom poster in NORMAL layout has no need for skin metadata or isGQPM.
+        // Discard the pending skin service receiver and its numeric argument on that exit.
+        inject(VIEW, "needShowBtn", named(GetProperty, skin), true, 2, null,
+            join(custom, List.of(op(IfFalse, 4), op(Pop), op(Pop), op(PushTrue), op(ReturnValue)), mapped));
         inject(VIEW, "changeBg", named(GetProperty, skin), true, 5, mapped);
         var particle = body(VIEW, "changeBg").getCode().code.stream()
             .filter(opcode(NewFunction)).findFirst().orElseThrow();
@@ -126,7 +142,9 @@ final class WxBackpackVisualPatch {
             callVoid("registerIcon", 2, field(member(DETAIL, "tryDisposePetIcon")),
                 field(member(DETAIL, "onUpdateHaibao"))), null, null, null);
         inject(DETAIL, "updatePetIcon", named(CallProperty, "isOpenPetPackageState"), true, 1,
-            state(service, pet, false));
+            decorate("posterIconOpen", 4, field(service), pet, field(member(DETAIL, "_mcPetIconContainer"))));
+        inject(DETAIL, "updatePetIcon", named(CallProperty, "getPetSkinInfoBySkinId"), true, 1,
+            decorate("posterIntroInfo", 2, pet));
         inject(DETAIL, "updatePetIcon", named(CallProperty, "needShowPetView"), true, 1,
             decorate("showPetModel", 3, field(service), pet));
         inject(DETAIL, "updatePetIcon", named(GetProperty, diyId), true, 1,
@@ -146,6 +164,14 @@ final class WxBackpackVisualPatch {
         int service = member(CONTROLS, "_skindataservice");
         var pet = field(member(CONTROLS, "pbi"));
         var mapped = visualId(service, pet);
+        inject(CONTROLS, "updateHaiBaoState", opcode(PushScope), true, 1,
+            join(call("posterButton", 2, CallProperty, pet, field(member(CONTROLS, "mchaibao"))),
+                List.of(op(IfFalse, 2), op(PushUndefined), op(ReturnValue))));
+        for (String method : List.of("tryOpenHaibao", "tryCloseHaibao")) {
+            inject(CONTROLS, method, opcode(PushScope), true, 1,
+                handled(call("clickPoster", 2, CallProperty, pet,
+                    List.of(op(method.equals("tryOpenHaibao") ? PushTrue : PushFalse)))));
+        }
         for (String name : List.of("updateTalkBtn", "isHuanDongSkin", "isCaiDanSkin", "isInterSkin")) {
             inject(CONTROLS, name, named(GetProperty, skin), true, name.equals("updateTalkBtn") ? 2 : 1, mapped);
         }
@@ -172,6 +198,10 @@ final class WxBackpackVisualPatch {
         inject(HEAD, "updateUI", named(CallPropVoid, member(HEAD, "loadYabiFightHead")), true, 1,
             callVoid("registerHead", 3, List.of(op(GetLocal0)), field(member(HEAD, "loadYabiFightHead")),
                 field(member(HEAD, "_actPetLoader"))));
+    }
+
+    private static List<AVM2Instruction> handled(List<AVM2Instruction> test) {
+        return join(test, List.of(op(IfFalse, 1), op(ReturnVoid)));
     }
 
     private List<AVM2Instruction> visualId(int service, List<AVM2Instruction> pet) {

@@ -7,7 +7,7 @@ RECIPES = Path(__file__).resolve().parents[2] / "optimization/engine/frontend-ut
 BACKPACK_HELPER_TAG_NAME = b"aola/tools/WxBackpackMorph/smooth-v1"
 
 
-def contract(baseline, candidate):
+def contract(baseline, candidate, edit_window=512):
     def tags(movie):
         return list(iter_tags(movie[8:]))
 
@@ -32,7 +32,14 @@ def contract(baseline, candidate):
         if raw != old_raw:
             if kind != 82 or old_payload[4:old_payload.index(0, 4)] != payload[4:payload.index(0, 4)]:
                 raise ValueError("Unexpected change outside existing game ABC")
-            changes.extend((at + pos, before, after) for pos, before, after in recipe_edits(old_raw, raw))
+            try:
+                edits = recipe_edits(old_raw, raw)
+            except ValueError:
+                if edit_window == 512:
+                    raise
+                # A series of adjacent poster hooks can outgrow the legacy 512-byte search window.
+                edits = recipe_edits(old_raw, raw, window=edit_window)
+            changes.extend((at + pos, before, after) for pos, before, after in edits)
     if old != len(base_tags):
         raise ValueError("Missing original SWF tag")
     rebuilt = bytearray()
@@ -47,8 +54,8 @@ def contract(baseline, candidate):
     return changes
 
 
-def model_table(baseline, candidate):
-    changes=contract(baseline,candidate)
+def model_table(baseline, candidate, edit_window=512):
+    changes=contract(baseline,candidate,edit_window)
     lines=["// Generated from the checked model overlay; offsets refer to the optimized FWS.",
            "#[rustfmt::skip]", "pub(super) const EDITS: &[(usize, usize, &[u8])] = &["]
     for position,before,after in changes:

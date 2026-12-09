@@ -1,4 +1,4 @@
-use super::{MAX_QUEUED_REQUESTS, MAX_REQUEST_BYTES, PANEL_ORIGIN_URL, PANEL_URL, panel_response};
+use super::{MAX_QUEUED_REQUESTS, MAX_REQUEST_BYTES, MAX_POSTER_REQUEST_BYTES, PANEL_ORIGIN_URL, PANEL_URL, panel_response};
 use crate::custom_event::RuffleEvent;
 use std::io;
 use std::num::NonZeroIsize;
@@ -35,6 +35,7 @@ pub(super) enum Command {
 struct Requests {
     generation: AtomicU64,
     queued: AtomicUsize,
+    queued_bytes: AtomicUsize,
 }
 
 // Winit 0.30 rejects a second EventLoop even with with_any_thread.
@@ -113,7 +114,8 @@ impl PanelUi {
         self.requests.generation.load(Ordering::Acquire)
     }
 
-    pub(super) fn request_received(&self) {
+    pub(super) fn request_received(&self, size: usize) {
+        self.requests.queued_bytes.fetch_sub(size, Ordering::Relaxed);
         self.requests.queued.fetch_sub(1, Ordering::Relaxed);
     }
 
@@ -253,12 +255,16 @@ impl PanelWindow {
                 }
             })
             .with_ipc_handler(move |request| {
-                if request.uri().to_string() == PANEL_ORIGIN_URL && request.body().len() <= MAX_REQUEST_BYTES
+                let size = request.body().len();
+                if request.uri().to_string() == PANEL_ORIGIN_URL && size <= MAX_POSTER_REQUEST_BYTES
+                    && requests.queued_bytes.load(Ordering::Relaxed) + size <= MAX_POSTER_REQUEST_BYTES + MAX_REQUEST_BYTES * MAX_QUEUED_REQUESTS
                     && requests.queued.load(Ordering::Relaxed) < MAX_QUEUED_REQUESTS
                 {
+                    requests.queued_bytes.fetch_add(size, Ordering::Relaxed);
                     requests.queued.fetch_add(1, Ordering::Relaxed);
                     let generation = requests.generation.load(Ordering::Acquire);
                     if proxy.send_event(RuffleEvent::WxRequest(generation, request.into_body())).is_err() {
+                        requests.queued_bytes.fetch_sub(size, Ordering::Relaxed);
                         requests.queued.fetch_sub(1, Ordering::Relaxed);
                     }
                 }

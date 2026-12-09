@@ -388,11 +388,18 @@ fn battle_target(args: &[Value], rules: &ruffle_core::wx_observer::MorphRuleSnap
         .unwrap_or_default()
 }
 
+fn custom_poster_target<'a>(args: &[Value], rules: &'a ruffle_core::wx_observer::MorphRuleSnapshot) -> Option<&'a ruffle_core::wx_observer::ModelRef> {
+    let [view, skin, ..] = arguments(args) else { return None };
+    if !rules.enabled || ruffle_core::aola_h5_pet::forced_off() { return None; }
+    rules.custom_poster_map.get(&asset_id(view)?).or_else(|| rules.custom_poster_map.get(&asset_id(skin)?))
+}
+
 fn visual_skin_id(args: &[Value], rules: &ruffle_core::wx_observer::MorphRuleSnapshot) -> u32 {
     let [view, skin @ Value::Number(_), confirmed @ ..] = arguments(args) else { return 0 };
     let Some(view) = asset_id(view).filter(|_| rules.enabled && confirmed.len() <= 1) else {
         return 0;
     };
+    if custom_poster_target(args, rules).is_some() { return 0; }
     rules.poster_map.get(&view)
         .or_else(|| asset_id(skin).and_then(|id| rules.poster_map.get(&id)))
         .copied()
@@ -511,6 +518,11 @@ impl ExternalInterfaceProvider for AolaInterface {
                 args,
                 &ruffle_core::wx_observer::morph_rule_snapshot(),
             ));
+        }
+        if name == "aolaWxCustomPosterTarget" {
+            let rules = ruffle_core::wx_observer::morph_rule_snapshot();
+            let target = crate::wx_host::enabled().then(|| custom_poster_target(args, &rules)).flatten();
+            return Value::String(target.map(|m| m.canonical()).unwrap_or_default());
         }
         if name == "aolaWxVisualSkinId" {
             if !crate::wx_host::enabled() { return Value::from(0u32); }
@@ -904,6 +916,9 @@ mod tests {
             args.extend(confirmed.map(Value::from));
             visual_skin_id(&args, rules)
         };
+        rules.custom_poster_map.insert(222, ruffle_core::wx_observer::ModelRef::parse("custom:sky").unwrap());
+        assert_eq!(custom_poster_target(&[Value::from(5336),Value::from(222)], &rules).unwrap().canonical(),"custom:sky");
+        assert_eq!(query(&rules, 5336, 222, Some(6044)), 0);
         assert_eq!(query(&rules, 5336, 1030, Some(6044)), 1029);
         assert_eq!(query(&rules, 5337, 1030, Some(5999)), 1100);
         assert_eq!(query(&rules, 5337, 0, None), 0);

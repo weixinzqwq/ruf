@@ -38,6 +38,7 @@ const PANEL_URL: &str = "wx://localhost/index.html";
 // The locked Wry Windows backend maps the custom scheme to this local origin.
 const PANEL_ORIGIN_URL: &str = "http://wx.localhost/index.html";
 const TOOLBAR_HEIGHT: f64 = 36.0;
+const MAX_POSTER_REQUEST_BYTES: usize = 32 * 1024 * 1024 + 16 * 1024;
 const MAX_REQUEST_BYTES: usize = 512 * 1024;
 const MAX_QUEUED_REQUESTS: usize = 16;
 
@@ -534,7 +535,7 @@ impl ToolsHost {
     }
 
     pub fn request(&mut self, generation: u64, body: &str, player: &PlayerController, game: &Window) {
-        self.panel_ui.request_received();
+        self.panel_ui.request_received(body.len());
         if generation == 0 || generation != self.ready || generation != self.panel_ui.generation() { return; }
         let Ok(input) = serde_json::from_str::<Value>(body) else { return };
         let Some(req) = Request::parse(&input) else { return };
@@ -546,7 +547,7 @@ impl ToolsHost {
         let session = Self::session_name(player.session_id());
         let result = if req.protocol_version != 1 {
             Err("UnsupportedProtocolVersion".into())
-        } else if !req.payload.is_object() {
+        } else if (body.len() > MAX_REQUEST_BYTES && req.command != "morph.models.importPoster") || !req.payload.is_object() {
             Err("InvalidArguments".into())
         } else if req.command != "app.snapshot" && req.session_id != Some(session.as_str()) {
             Err("StaleContext".into())

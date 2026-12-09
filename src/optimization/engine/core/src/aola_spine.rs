@@ -8,9 +8,10 @@ mod tests;
 
 use crate::aola_h5_pet::{self, Epochs};
 use crate::backend::navigator::NavigatorBackend;
+use crate::wx_observer::ModelRef;
 use asset::{EvalScratch, SpineAsset};
 use decode::DecodedPage;
-pub use decode::{decode_spine, parse_atlas_page_filenames};
+pub use decode::{decode_spine, decode_spine_with_meta, decode_static_poster_with_meta, parse_atlas_page_filenames};
 use ruffle_render::backend::RenderBackend;
 use ruffle_render::bitmap::{Bitmap, BitmapFormat, BitmapHandle};
 use ruffle_render::commands::{
@@ -22,7 +23,7 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use swf::{BlendMode, Color, ColorTransform};
+use swf::{BlendMode, Color, ColorTransform, Fixed8};
 use web_time::Instant;
 
 #[derive(Debug)]
@@ -80,14 +81,28 @@ pub struct NativeSpineStats {
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
 pub struct AssetKey {
     pub spine_key: String,
-    pub target_id: u32,
+    pub target: ModelRef,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum LocalModelSlot { Backpack, Battle, Poster }
+
+impl LocalModelSlot {
+    pub fn name(self) -> &'static str {
+        match self { Self::Backpack => "backpack", Self::Battle => "battle", Self::Poster => "poster" }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SpineSourceSpec {
+    OfficialAola { target_id: u32, base_url: String, stem: String },
+    LocalModel { source: String, id: String, variant: Option<String>, slot: LocalModelSlot },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpineRequest {
     pub key: AssetKey,
-    pub base_url: String,
-    pub stem: String,
+    pub source: SpineSourceSpec,
     pub is_battle: bool,
 }
 
@@ -95,7 +110,46 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
 }
 
-pub fn parse_spine_request(url: &url::Url) -> Option<SpineRequest> {
+fn build_spine_request(battle: bool, source: u32, face: Option<&str>) -> SpineRequest {
+    let rules = crate::wx_observer::morph_rule_snapshot();
+    request_from_rules(battle, source, face, &rules)
+}
+
+fn request_from_rules(battle: bool, source: u32, face: Option<&str>, rules: &crate::wx_observer::MorphRuleSnapshot) -> SpineRequest {
+    let target = if !battle {
+        rules.spine_backpack_map.get(&source).filter(|_| rules.enabled)
+    } else if face == Some("2") || rules.enemy_enabled {
+        rules.spine_battle_map.get(&source)
+    } else {
+        None
+    };
+    let target = target.cloned().unwrap_or(ModelRef::Aola(source));
+    let (prefix, folder, group) = if battle {
+        ("pet", "petfightassets/spine", "fight")
+    } else {
+        ("petmovie", "peticon/newbreath", "petmovie")
+    };
+    let spec = match &target {
+        ModelRef::Aola(target_id) => {
+            let stem = format!("{prefix}{target_id}");
+            SpineSourceSpec::OfficialAola { target_id: *target_id, base_url: format!("https://aola.100bt.com/h5/{folder}/{stem}"), stem }
+        }
+        ModelRef::External { source, id, variant } => SpineSourceSpec::LocalModel {
+            source: source.clone(), id: id.clone(), variant: variant.clone(),
+            slot: if battle { LocalModelSlot::Battle } else { LocalModelSlot::Backpack },
+        },
+    };
+    SpineRequest {
+        key: AssetKey {
+            spine_key: format!("{group}:{source}"),
+            target,
+        },
+        source: spec,
+        is_battle: battle,
+    }
+}
+
+fn parse_spine_request_with_face(url: &url::Url) -> Option<(SpineRequest, Option<u8>)> {
     if url.scheme() != "https"
         || url.host_str() != Some("aola.100bt.com")
         || url.port().is_some()
@@ -123,8 +177,12 @@ pub fn parse_spine_request(url: &url::Url) -> Option<SpineRequest> {
         if !rest.is_empty() && rest.strip_prefix('/') != Some(stem) {
             return None;
         }
-        let (face, part) = suffix.split_once('_')?;
-        if !digits(face) || !digits(part) {
+        let face = match suffix.split_once('_') {
+            Some((face, part)) if digits(part) => face,
+            Some(_) => return None,
+            None => suffix,
+        };
+        if !digits(face) {
             return None;
         }
         (true, stem.strip_prefix("pet")?, Some(face))
@@ -133,30 +191,37 @@ pub fn parse_spine_request(url: &url::Url) -> Option<SpineRequest> {
         return None;
     }
     let source = id.parse::<u32>().ok()?;
-    let rules = crate::wx_observer::morph_rule_snapshot();
-    let target = if !battle {
-        rules.backpack_map.get(&source).filter(|_| rules.enabled)
-    } else if face == Some("2") || rules.enemy_enabled {
-        rules.battle_map.get(&source)
+    let face_num = face.map(str::parse::<u8>).transpose().ok()?;
+    Some((build_spine_request(battle, source, face), face_num))
+}
+
+pub fn parse_spine_request(url: &url::Url) -> Option<SpineRequest> {
+    parse_spine_request_with_face(url).map(|(req, _)| req)
+}
+
+/// Live game loads pet SWFs via `URLLoader` + `Loader.loadBytes`, so `SwfMovie::url()`
+/// becomes `https://aola.100bt.com/play/.../[[DYNAMIC]]/1` instead of the asset SWF URL.
+pub fn spine_request_for_dynamic_movie(url: &str, binding: &ClassBinding) -> Option<SpineRequest> {
+    if !url.contains("/[[DYNAMIC]]/") {
+        return None;
+    }
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "https" | "http")
+        || parsed.host_str() != Some("aola.100bt.com")
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    let (_, id) = binding.spine_key.split_once(':')?;
+    let source = id.parse::<u32>().ok()?;
+    let face = if binding.is_battle {
+        binding.animation.split('_').next()
     } else {
         None
     };
-    let target_id = target.copied().unwrap_or(source);
-    let (prefix, folder, group) = if battle {
-        ("pet", "petfightassets/spine", "fight")
-    } else {
-        ("petmovie", "peticon/newbreath", "petmovie")
-    };
-    let stem = format!("{prefix}{target_id}");
-    Some(SpineRequest {
-        key: AssetKey {
-            spine_key: format!("{group}:{source}"),
-            target_id,
-        },
-        base_url: format!("https://aola.100bt.com/h5/{folder}/{stem}"),
-        stem,
-        is_battle: battle,
-    })
+    Some(build_spine_request(binding.is_battle, source, face))
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -164,7 +229,42 @@ pub struct ClassBinding {
     pub spine_key: String,
     pub animation: String,
     pub is_battle: bool,
+    pub is_poster: bool,
     pub frame_idx: Option<u32>,
+}
+
+impl ClassBinding {
+    fn battle_face(&self) -> Option<u8> {
+        self.is_battle
+            .then(|| self.animation.split('_').next()?.parse::<u8>().ok())
+            .flatten()
+    }
+}
+
+pub fn resolve_custom_poster_request(name: &str) -> Option<(String, SpineRequest, ClassBinding)> {
+    let ids = name.strip_prefix("__aola_wx_poster__")?;
+    let (view, skin) = match ids.split_once("__") {
+        Some((v, s)) if digits(s) => (v, Some(s.parse::<u32>().ok()?)),
+        Some(_) => return None,
+        None => (ids, None),
+    };
+    if !digits(view) || aola_h5_pet::forced_off() { return None; }
+    let view: u32 = view.parse().ok()?;
+    let rules = crate::wx_observer::morph_rule_snapshot();
+    if !rules.enabled { return None; }
+    let target = rules.custom_poster_map.get(&view).or_else(|| rules.custom_poster_map.get(&skin?))?;
+    let ModelRef::External { source, id, variant } = target else { return None };
+    let spine_key = format!("poster:{view}");
+    let request = SpineRequest {
+        key: AssetKey { spine_key: spine_key.clone(), target: target.clone() },
+        source: SpineSourceSpec::LocalModel {
+            source: source.clone(), id: id.clone(), variant: variant.clone(), slot: LocalModelSlot::Poster,
+        },
+        is_battle: false,
+    };
+    Some((format!("aola-wx://custom-poster/{view}"), request, ClassBinding {
+        spine_key, animation: "0".into(), is_battle: false, is_poster: true, frame_idx: None,
+    }))
 }
 
 pub fn resolve_class_binding(name: &str) -> Option<ClassBinding> {
@@ -178,6 +278,7 @@ pub fn resolve_class_binding(name: &str) -> Option<ClassBinding> {
             spine_key: format!("petmovie:{id}"),
             animation: "0".into(),
             is_battle: false,
+            is_poster: false,
             frame_idx: None,
         });
     }
@@ -198,11 +299,49 @@ pub fn resolve_class_binding(name: &str) -> Option<ClassBinding> {
         spine_key: format!("fight:{id}"),
         animation: format!("{act}_{dir}"),
         is_battle: true,
+        is_poster: false,
         frame_idx,
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PosterFit { #[default] Cover, Contain }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelTransformMeta {
+    pub fit: PosterFit,
+    pub scale: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub animation: Option<String>,
+}
+
+impl Default for ModelTransformMeta {
+    fn default() -> Self {
+        Self { fit: PosterFit::Cover, scale: 1.0, offset_x: 0.0, offset_y: 0.0, animation: None }
+    }
+}
+
+impl ModelTransformMeta {
+    fn clamped(mut self) -> Self {
+        let bound = |n: f32, min, max, default| if n.is_finite() { n.clamp(min, max) } else { default };
+        self.scale = bound(self.scale, 0.1, 5.0, 1.0);
+        self.offset_x = bound(self.offset_x, -2000.0, 2000.0, 0.0);
+        self.offset_y = bound(self.offset_y, -2000.0, 2000.0, 0.0);
+        self
+    }
+
+    fn apply(&self, base: (f32, f32, f32), target: registration::Bounds, battle: bool) -> (f32, f32, f32) {
+        if self.scale == 1.0 && self.offset_x == 0.0 && self.offset_y == 0.0 { return base; }
+        let (left, top, right, bottom) = target;
+        let (x, y) = ((left+right)*0.5, if battle { bottom } else { (top+bottom)*0.5 });
+        let shift = |value, anchor| if self.scale == 1.0 { value } else { anchor + (value-anchor)*self.scale };
+        (base.0*self.scale, shift(base.1,x)+self.offset_x, shift(base.2,y)+self.offset_y)
+    }
+}
+
 pub struct DecodedAsset {
+    pub meta: ModelTransformMeta,
     model: SpineAsset,
     pages: VecDeque<DecodedPage>,
 }
@@ -226,9 +365,11 @@ pub enum SpineEvent {
 
 #[derive(Default)]
 pub(crate) struct NativeSpineManager {
+    posters_enabled: bool,
     frame: u64,
     visual_epoch: u64,
     sources: HashMap<String, (Source, u64)>,
+    group_sources: HashMap<(String, Option<u8>), (Source, u64)>,
     entries: HashMap<AssetKey, Entry>,
     wanted: HashMap<AssetKey, (SpineRequest, Epochs)>,
     scratch: EvalScratch,
@@ -241,6 +382,7 @@ pub(crate) struct NativeSpineManager {
 }
 
 struct Entry {
+    poster: bool,
     epochs: Epochs,
     battle: bool,
     state: State,
@@ -274,9 +416,24 @@ struct GpuModel {
     since: Instant,
 }
 
+impl Entry {
+    fn current_epochs(&self) -> Option<Epochs> {
+        if self.poster { Epochs::poster() } else { Epochs::current(self.battle) }
+    }
+}
+
+impl SpineRequest {
+    fn poster(&self) -> bool {
+        matches!(self.source, SpineSourceSpec::LocalModel { slot: LocalModelSlot::Poster, .. })
+    }
+    fn current_epochs(&self) -> Option<Epochs> {
+        if self.poster() { Epochs::poster() } else { Epochs::current(self.is_battle) }
+    }
+}
+
 impl NativeSpineManager {
     pub fn records_draws(&self) -> bool {
-        self.stats.enabled || self.profiling
+        self.stats.enabled || self.posters_enabled || self.profiling
     }
 
     pub fn profiles_switches(&self) -> bool {
@@ -322,7 +479,7 @@ impl NativeSpineManager {
             return;
         };
         if entry.epochs != pending.epochs
-            || Some(entry.epochs) != Epochs::current(entry.battle)
+            || Some(entry.epochs) != entry.current_epochs()
             || !matches!(entry.state, State::Loading)
         {
             return;
@@ -449,8 +606,19 @@ impl NativeSpineManager {
         changed
     }
 
-    fn official(&self, url: &str) -> bool {
-        matches!(self.sources.get(url), Some((Source::Official, _)))
+    fn source_for(&self, url: &str, binding: &ClassBinding) -> Source {
+        if binding.is_poster { return Source::Official; }
+        if let Some((source, _)) = self.sources.get(url) {
+            return *source;
+        }
+        if url.contains("/[[DYNAMIC]]/")
+            && let Some((source, _)) = self
+                .group_sources
+                .get(&(binding.spine_key.clone(), binding.battle_face()))
+        {
+            return *source;
+        }
+        Source::Unavailable
     }
 
     fn needed(&mut self, request: &SpineRequest) {
@@ -460,7 +628,7 @@ impl NativeSpineManager {
         }
         if !self.entries.contains_key(&request.key)
             && !self.wanted.contains_key(&request.key)
-            && let Some(epochs) = Epochs::current(request.is_battle)
+            && let Some(epochs) = request.current_epochs()
         {
             self.wanted
                 .insert(request.key.clone(), (request.clone(), epochs));
@@ -468,8 +636,11 @@ impl NativeSpineManager {
         }
     }
 
-    pub fn active(&mut self, url: &str, req: &SpineRequest) -> bool {
-        if !self.stats.enabled || self.limits.is_none() || !self.official(url) {
+    pub fn active(&mut self, url: &str, req: &SpineRequest, binding: &ClassBinding) -> bool {
+        if !(self.stats.enabled || binding.is_poster && self.posters_enabled)
+            || self.limits.is_none()
+            || self.source_for(url, binding) != Source::Official
+        {
             return false;
         }
         self.needed(req);
@@ -490,6 +661,8 @@ impl NativeSpineManager {
         self.frame += 1;
         self.limits = renderer.textured_mesh_limits();
         self.stats.enabled = aola_h5_pet::generation().is_some();
+        let rules = crate::wx_observer::morph_rule_snapshot();
+        self.posters_enabled = rules.enabled && !rules.custom_poster_map.is_empty() && !aola_h5_pet::forced_off();
         let clear = aola_h5_pet::PENDING_CLEAR_ALL_GPU.swap(false, Ordering::AcqRel);
         let trim = aola_h5_pet::PENDING_TRIM_BATTLE_GPU.swap(false, Ordering::AcqRel);
         let visual = aola_h5_pet::visual_epoch();
@@ -499,7 +672,7 @@ impl NativeSpineManager {
             .entries
             .iter()
             .filter(|(_, e)| {
-                clear || trim && e.battle || Some(e.epochs) != Epochs::current(e.battle)
+                (clear && !e.poster) || (trim && e.battle) || Some(e.epochs) != e.current_epochs()
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -509,7 +682,7 @@ impl NativeSpineManager {
         }
         if clear || trim {
             self.wanted
-                .retain(|_, (req, _)| !clear && !(trim && req.is_battle));
+                .retain(|_, (req, _)| (!clear || req.poster()) && !(trim && req.is_battle));
         }
         while let Some(event) = navigator.poll_aola_spine_results() {
             match event {
@@ -531,6 +704,20 @@ impl NativeSpineManager {
                         .insert(url.clone(), (source, serial))
                         .map(|x| x.0)
                         != Some(source);
+                    if let Some((req, face)) = url
+                        .parse()
+                        .ok()
+                        .and_then(|u| parse_spine_request_with_face(&u))
+                    {
+                        let group_key = (req.key.spine_key.clone(), face);
+                        if !self
+                            .group_sources
+                            .get(&group_key)
+                            .is_some_and(|(_, seen)| *seen > serial)
+                        {
+                            self.group_sources.insert(group_key, (source, serial));
+                        }
+                    }
                     if source_changed {
                         changed = true;
                         if source == Source::Custom
@@ -552,7 +739,7 @@ impl NativeSpineManager {
                         && self.stats.enabled
                         && self.limits.is_some()
                         && let Some(req) = url.parse().ok().and_then(|u| parse_spine_request(&u))
-                        && epochs == Epochs::current(req.is_battle)
+                        && epochs == req.current_epochs()
                     {
                         self.needed(&req);
                     }
@@ -563,12 +750,13 @@ impl NativeSpineManager {
             }
         }
         for (key, (req, epochs)) in self.wanted.drain() {
-            if Some(epochs) == Epochs::current(req.is_battle) && self.limits.is_some() {
+            if Some(epochs) == req.current_epochs() && self.limits.is_some() {
                 self.entries.insert(
                     key,
                     Entry {
                         epochs,
                         battle: req.is_battle,
+                        poster: req.poster(),
                         state: State::Loading,
                         last_used_frame: self.frame,
                     },
@@ -613,12 +801,13 @@ impl NativeSpineManager {
         commands: &mut CommandList,
         mut root: Transform,
     ) -> bool {
-        if matches!(self.sources.get(url), Some((Source::Custom, _))) {
+        let source = self.source_for(url, binding);
+        if source == Source::Custom {
             self.stats.fallback_custom_model += 1;
             return false;
         }
-        if !self.active(url, req) {
-            if self.official(url)
+        if !self.active(url, req, binding) {
+            if source == Source::Official
                 && self.entries.get(&req.key).is_none_or(|e| {
                     matches!(
                         &e.state,
@@ -631,22 +820,30 @@ impl NativeSpineManager {
             return false;
         }
         let entry = self.entries.get_mut(&req.key).unwrap();
-        if Some(entry.epochs) != Epochs::current(entry.battle) {
+        if Some(entry.epochs) != entry.current_epochs() {
             return false;
         }
         entry.last_used_frame = self.frame;
         let State::Admitted(gpu) = &mut entry.state else {
             return false;
         };
-        if commands.drawing_mask()
-            || root.perspective_projection.is_some()
-            || root.color_transform != ColorTransform::IDENTITY
-        {
+        if commands.drawing_mask() || root.perspective_projection.is_some() {
             self.stats.fallback_render_context += 1;
             return false;
         }
+        if root.color_transform.a_multiply == Fixed8::ZERO && root.color_transform.a_add <= 0 {
+            self.stats.takeover_draws += 1;
+            return true;
+        }
         let model = &gpu.asset.model;
-        let Some(duration) = model.duration(&binding.animation) else {
+        let animation = if binding.is_battle {
+            Some(binding.animation.as_str())
+        } else {
+            gpu.asset.meta.animation.as_deref().filter(|a| model.duration(a).is_some())
+                .or_else(|| model.duration(&binding.animation).map(|_| binding.animation.as_str()))
+                .or_else(|| model.default_backpack_animation())
+        };
+        let Some((animation, duration)) = animation.and_then(|a| model.duration(a).map(|d| (a, d))) else {
             return false;
         };
         if size.0 == 0 || size.1 == 0 {
@@ -679,11 +876,13 @@ impl NativeSpineManager {
                 ty: target.y,
                 ..local
             };
-        let (scale, dx, dy) = registration::fit(
-            model.registration_bounds(binding.is_battle, side),
-            target.bounds,
-            binding.is_battle,
-        );
+        let source_bounds = model.registration_bounds(binding.is_battle, side);
+        let base = if binding.is_poster {
+            registration::fit_poster(source_bounds, target.bounds, gpu.asset.meta.fit == PosterFit::Cover)
+        } else {
+            registration::fit(source_bounds, target.bounds, binding.is_battle)
+        };
+        let (scale, dx, dy) = gpu.asset.meta.apply(base, target.bounds, binding.is_battle);
         let time = if binding.is_battle {
             if target.action != binding.animation {
                 target.action.clone_from(&binding.animation);
@@ -697,7 +896,7 @@ impl NativeSpineManager {
             gpu.since.elapsed().as_secs_f32() % duration.max(0.001)
         };
         let started = Instant::now();
-        let batches = self.scratch.evaluate(model, &binding.animation, time);
+        let batches = self.scratch.evaluate(model, animation, time);
         self.stats.pose_ns += started.elapsed().as_nanos() as u64;
         if batches.is_empty() {
             return false;

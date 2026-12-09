@@ -42,6 +42,10 @@ pub struct Epochs {
 }
 
 impl Epochs {
+    pub(super) fn poster() -> Option<Self> {
+        (!forced_off()).then(|| Self { toggle: 0, rules: MORPH_RULE_EPOCH.load(Ordering::Acquire) })
+    }
+
     pub fn current(battle: bool) -> Option<Self> {
         Some(Self {
             toggle: generation()?,
@@ -68,8 +72,12 @@ pub fn wake() {
     }
 }
 
+pub fn forced_off() -> bool {
+    std::env::var("AOLA_NO_H5_PET").as_deref() == Ok("1")
+}
+
 pub fn set_enabled(enabled: bool) {
-    let enabled = u64::from(enabled && std::env::var("AOLA_NO_H5_PET").as_deref() != Ok("1"));
+    let enabled = u64::from(enabled && !forced_off());
     let changed = TOGGLE_EPOCH.try_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
         (previous & 1 != enabled).then(|| ((previous & !1).wrapping_add(2)) | enabled)
     });
@@ -88,7 +96,7 @@ pub fn generation() -> Option<u64> {
 
 pub(crate) fn gpu_budget() -> u64 {
     static BUDGET: OnceLock<u64> = OnceLock::new();
-    *BUDGET.get_or_init(|| mib_from_env("AOLA_SPINE_GPU_BUDGET_MIB", 256))
+    *BUDGET.get_or_init(|| mib_from_env("AOLA_SPINE_GPU_BUDGET_MIB", 512))
 }
 
 pub fn texture_edge() -> u32 {
@@ -98,7 +106,7 @@ pub fn texture_edge() -> u32 {
             .ok()
             .and_then(|v| v.parse().ok())
             .filter(|v| *v > 0)
-            .unwrap_or(2048)
+            .unwrap_or(4096)
     })
 }
 
@@ -130,7 +138,7 @@ pub(crate) struct CpuReservation {
 impl CpuReservation {
     pub fn acquire(bytes: u64) -> Option<Self> {
         static BUDGET: OnceLock<u64> = OnceLock::new();
-        let budget = *BUDGET.get_or_init(|| mib_from_env("AOLA_SPINE_CPU_PENDING_BUDGET_MIB", 128));
+        let budget = *BUDGET.get_or_init(|| mib_from_env("AOLA_SPINE_CPU_PENDING_BUDGET_MIB", 256));
         Self::from_pool(&CPU_RESERVED, bytes, budget)
     }
 

@@ -2,7 +2,7 @@
 from difflib import SequenceMatcher
 
 
-def recipe_edits(original, candidate):
+def recipe_edits(original, candidate, window=512):
     edits = []
     left = right = 0
     while left < len(original) and right < len(candidate):
@@ -12,8 +12,8 @@ def recipe_edits(original, candidate):
             continue
         # Limit the search to the next local edit. The movie's artwork and all
         # unchanged large ranges are scanned linearly.
-        a = original[left:left + 512]
-        b = candidate[right:right + 512]
+        a = original[left:left + window]
+        b = candidate[right:right + window]
         matcher = SequenceMatcher(None, a, b, autojunk=False)
         anchor = next((block for block in matcher.get_matching_blocks() if block.size >= 16), None)
         if anchor is None:

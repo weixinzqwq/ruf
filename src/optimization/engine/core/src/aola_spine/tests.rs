@@ -88,7 +88,7 @@ fn skeleton(version: &str) -> Vec<u8> {
         json!([{"name":"default","attachments":attachments}])
     };
     serde_json::to_vec(&json!({"skeleton":{"spine":version},"bones":[{"name":"root"}],
-        "slots":[{"name":"a","bone":"root","attachment":"body"},{"name":"b","bone":"root","attachment":"wing","blend":"multiply"}],
+        "slots":[{"name":"a","bone":"root","attachment":"body"},{"name":"b","bone":"root","attachment":"wing","blend":"multiply","color":"80ff40c0"}],
         "skins":skins,"animations":{"0":{},"1_2":{"bones":{"root":{"translate":[{"x":1},{"time":1,"x":3}]}}}}
     })).unwrap()
 }
@@ -167,10 +167,11 @@ fn backpack_and_fight_url_class_pairs() {
                 spine_key: key.into(),
                 animation: anim.into(),
                 is_battle: battle,
+                is_poster: false,
                 frame_idx: frame
             }
         );
-        assert!(req.base_url.ends_with(&req.stem));
+        assert!(matches!(&req.source, SpineSourceSpec::OfficialAola { base_url, stem, .. } if base_url.ends_with(stem)));
     }
     for url in [
         "http://aola.100bt.com",
@@ -189,6 +190,35 @@ fn backpack_and_fight_url_class_pairs() {
     }
     for name in ["pet1_1_", "pet1_2_3_extra", "PetMovie_1", "pet1_2_1_2_more"] {
         assert!(resolve_class_binding(name).is_none());
+    }
+}
+
+#[test]
+fn single_file_battle_urls_retain_face_and_reject_malformed_suffixes() {
+    let parse = |name: &str| {
+        let url = format!("https://aola.100bt.com/play/fightassets/bitmap/{name}.swf")
+            .parse()
+            .unwrap();
+        parse_spine_request_with_face(&url)
+    };
+    for (name, face) in [
+        ("pet5681_2~20210513", 2),
+        ("pet5681_1~1210", 1),
+        ("pet5681/pet5681_2~1210", 2),
+        ("pet5681_1", 1),
+        ("pet5681/pet5681_2_0", 2),
+    ] {
+        let (req, actual) = parse(name).unwrap();
+        assert!(req.is_battle);
+        assert_eq!(req.key.spine_key, "fight:5681");
+        assert_eq!(actual, Some(face));
+    }
+    for name in [
+        "pet5681_", "pet5681_x", "pet5681_256", "pet5681__2", "pet5681_2_",
+        "pet5681_1_x", "pet5681_2_1_0", "pet5681_2~", "pet5681_2~1x",
+        "pet5681_2~1~2", "pet999/pet5681_2",
+    ] {
+        assert!(parse(name).is_none(), "{name}");
     }
 }
 
@@ -231,6 +261,7 @@ fn waiting(manager: &mut NativeSpineManager, req: &SpineRequest, epochs: Epochs)
         Entry {
             epochs,
             battle: req.is_battle,
+            poster: req.poster(),
             state: State::Waiting(asset()),
             last_used_frame: 0,
         },
@@ -335,24 +366,81 @@ fn render_thread_checks_final_epochs_and_only_trims_battle() {
         vertices: 8,
         indices: 12,
     });
-    assert!(m.draw(
-        url,
-        &pet,
-        &host,
-        (32, 32),
-        || None,
-        1,
-        ruffle_render::matrix::Matrix::IDENTITY,
-        &mut commands,
-        Transform::default()
-    ));
-    assert!(
-        matches!(&commands.commands[..], [ruffle_render::commands::Command::Blend(group,RenderBlendMode::Builtin(BlendMode::Layer))] if group.commands.len()==2)
-    );
+    check_draw_color_transforms(&mut m, url, &pet, &host);
     aola_h5_pet::set_enabled(false);
     m.begin_render(&mut nav, &mut r);
     assert!(m.entries.is_empty());
     assert_eq!(m.stats.resident_bytes + m.stats.reserved_bytes, 0);
+    let previous = crate::wx_observer::morph_rule_snapshot();
+    let target = ModelRef::parse("aoqi:7600@static").unwrap();
+    crate::wx_observer::publish_morph_rules(crate::wx_observer::MorphRuleSnapshot {
+        enabled: true, custom_poster_map: [(82,target.clone()), (4,ModelRef::parse("custom:skin").unwrap())].into(),
+        ..Default::default()
+    });
+    m.begin_render(&mut nav, &mut r);
+    assert!(m.records_draws() && !m.stats.enabled);
+    let (url, poster, binding) = resolve_custom_poster_request("__aola_wx_poster__82__4").unwrap();
+    assert_eq!(poster.key.target, target);
+    assert_eq!(resolve_custom_poster_request("__aola_wx_poster__83__4").unwrap().1.key.target.canonical(), "custom:skin");
+    assert!(resolve_custom_poster_request("__aola_wx_poster__82__4__1").is_none());
+    m.limits = Some(TexturedMeshLimits { vertices: 16, indices: 24 });
+    assert!(!m.active(&url, &poster, &binding));
+    let (_, epochs) = m.wanted.remove(&poster.key).unwrap();
+    waiting(&mut m, &poster, epochs);
+    m.admit(&poster.key, 128);
+    m.upload(&mut r, 2);
+    assert!(m.draw(&url, &poster, &binding, (960,560), || None, 1,
+        ruffle_render::matrix::Matrix::IDENTITY, &mut CommandList::new(), Transform::default()));
+    assert!(!m.active("unobserved", &pet, &host));
+    aola_h5_pet::set_enabled(true);
+    aola_h5_pet::set_enabled(false);
+    m.begin_render(&mut nav, &mut r);
+    assert!(m.entries.contains_key(&poster.key));
+    crate::wx_observer::publish_morph_rules((*previous).clone());
+}
+
+// Use the admitted model above so only one test mutates the global toggle and epochs.
+fn check_draw_color_transforms(
+    manager: &mut NativeSpineManager,
+    url: &str,
+    pet: &SpineRequest,
+    host: &ClassBinding,
+) {
+    use ruffle_render::commands::Command;
+    let tint = ColorTransform {
+        r_multiply: Fixed8::from_f32(0.5),
+        a_multiply: Fixed8::from_f32(0.75),
+        b_add: 19,
+        ..ColorTransform::IDENTITY
+    };
+    let slot = ColorTransform::multiply_from(Color { r: 128, g: 255, b: 64, a: 192 });
+    let before = manager.stats.takeover_draws;
+    for (root, visible) in [
+        (ColorTransform::IDENTITY, true),
+        (tint, true),
+        (ColorTransform { a_multiply: Fixed8::ZERO, a_add: 12, ..tint }, true),
+        (ColorTransform { a_multiply: Fixed8::ZERO, ..tint }, false),
+        (ColorTransform { a_multiply: Fixed8::ZERO, a_add: -1, ..tint }, false),
+    ] {
+        let mut commands = CommandList::new();
+        assert!(manager.draw(
+            url, pet, host, (32, 32), || None, 1,
+            ruffle_render::matrix::Matrix::IDENTITY, &mut commands,
+            Transform { color_transform: root, ..Transform::default() },
+        ));
+        if visible {
+            let [Command::Blend(group, RenderBlendMode::Builtin(BlendMode::Layer))] =
+                &commands.commands[..] else { panic!("expected a Spine layer") };
+            let [Command::RenderTexturedMesh(body), Command::RenderTexturedMesh(wing)] =
+                &group.commands[..] else { panic!("expected both slot meshes") };
+            assert_eq!(body.transform.color_transform, root);
+            assert_eq!(wing.transform.color_transform, root * slot);
+        } else {
+            assert!(commands.is_empty());
+        }
+    }
+    assert_eq!(manager.stats.takeover_draws, before + 5);
+    assert_eq!(manager.stats.fallback_render_context, 0);
 }
 
 #[test]
@@ -524,5 +612,93 @@ fn registration_6044_matches_official_first_frames() {
             println!("6044 {label} registered edges {edges:?}, maximum error {error:.2} Flash px");
             assert!(error < 4.0);
         }
+    }
+}
+
+#[test]
+fn dynamic_loadbytes_movies_resolve_request_and_group_source() {
+    let dynamic_url =
+        "https://aola.100bt.com/play/start~2107300001.swf/[[DYNAMIC]]/1/[[DYNAMIC]]/1";
+    let bp_binding = resolve_class_binding("PetMovie5512_0").unwrap();
+    let bp_req = spine_request_for_dynamic_movie(dynamic_url, &bp_binding).unwrap();
+    assert_eq!(bp_req.key.spine_key, "petmovie:5512");
+    assert!(!bp_req.is_battle);
+    assert!(spine_request_for_dynamic_movie("https://example.org/a/[[DYNAMIC]]/1", &bp_binding).is_none());
+    assert!(spine_request_for_dynamic_movie("https://aola.100bt.com/play/start.swf", &bp_binding).is_none());
+
+    let fight_binding = resolve_class_binding("pet5512_2_1_0").unwrap();
+    let fight_req = spine_request_for_dynamic_movie(dynamic_url, &fight_binding).unwrap();
+    assert_eq!(fight_req.key.spine_key, "fight:5512");
+    assert!(fight_req.is_battle);
+
+    let mut manager = NativeSpineManager::default();
+    assert_eq!(manager.source_for(dynamic_url, &bp_binding), Source::Unavailable);
+    manager
+        .group_sources
+        .insert(("petmovie:5512".into(), None), (Source::Official, 1));
+    assert_eq!(manager.source_for(dynamic_url, &bp_binding), Source::Official);
+    manager
+        .group_sources
+        .insert(("fight:5512".into(), Some(2)), (Source::Custom, 2));
+    assert_eq!(manager.source_for(dynamic_url, &fight_binding), Source::Custom);
+    let enemy_binding = resolve_class_binding("pet5512_1_1_0").unwrap();
+    assert_eq!(manager.source_for(dynamic_url, &enemy_binding), Source::Unavailable);
+}
+
+#[test]
+fn targets_follow_slot_and_enemy_rules() {
+    let external = ModelRef::parse("aoqi:6592@scene").unwrap();
+    let mut rules = crate::wx_observer::MorphRuleSnapshot {
+        enabled: true,
+        spine_backpack_map: [(42, ModelRef::Aola(6044))].into(),
+        spine_battle_map: [(42, external.clone())].into(),
+        ..Default::default()
+    };
+    assert!(matches!(request_from_rules(false, 42, None, &rules).source,
+        SpineSourceSpec::OfficialAola { target_id: 6044, .. }));
+    let battle = request_from_rules(true, 42, Some("2"), &rules);
+    assert_eq!(battle.key.target, external);
+    assert!(matches!(battle.source, SpineSourceSpec::LocalModel { slot: LocalModelSlot::Battle, .. }));
+    assert_eq!(request_from_rules(true, 42, Some("1"), &rules).key.target, ModelRef::Aola(42));
+    rules.enemy_enabled = true;
+    assert_eq!(request_from_rules(true, 42, Some("1"), &rules).key.target, external);
+}
+
+#[test]
+fn backpack_fallback_and_transform_registration() {
+    for (names, expected) in [
+        (vec!["1"], "1"), (vec!["1","animation"], "animation"),
+        (vec!["idle","0","animation"], "0"), (vec!["z","abc"], "abc")
+    ] {
+        let mut json: serde_json::Value = serde_json::from_slice(&skeleton("3.8")).unwrap();
+        json["animations"] = names.into_iter().map(|n| (n.to_owned(), serde_json::json!({}))).collect::<serde_json::Map<_,_>>().into();
+        let asset = SpineAsset::parse(&serde_json::to_vec(&json).unwrap(), ATLAS, &[(4,2),(2,4)]).unwrap();
+        assert_eq!(asset.default_backpack_animation(), Some(expected));
+    }
+    let bounds = (0., 0., 100., 80.);
+    let base = (2., -0.0, 10.);
+    let meta = ModelTransformMeta::default();
+    let (s,x,y) = meta.apply(base,bounds,false);
+    assert_eq!([s,x,y].map(f32::to_bits), [base.0,base.1,base.2].map(f32::to_bits));
+    let meta = ModelTransformMeta { scale: 2., offset_x: 3., offset_y: -1., ..meta };
+    assert_eq!(meta.apply(base,bounds,false), (4.,-47.,-21.));
+    assert_eq!(meta.apply(base,bounds,true), (4.,-47.,-61.));
+    let meta = ModelTransformMeta { scale: f32::NAN, offset_x: 3000., offset_y: -3000., ..meta }.clamped();
+    assert_eq!((meta.scale,meta.offset_x,meta.offset_y), (1.,2000.,-2000.));
+}
+
+#[test]
+fn static_poster_formats_and_fit() {
+    let bounds = (-3., -1., 3., 1.);
+    assert_eq!(registration::fit_poster(bounds, (0.,0.,12.,8.), true), (4.,6.,4.));
+    assert_eq!(registration::fit_poster(bounds, (0.,0.,12.,8.), false), (2.,6.,4.));
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(6,2).write_to(&mut bytes, format).unwrap();
+        let asset = decode_static_poster_with_meta(bytes.get_ref(), Default::default()).unwrap();
+        assert_eq!(asset.model.setup_bounds, bounds);
+        assert_eq!(asset.model.duration("0"), Some(1.0));
+        assert_eq!(asset.pages[0].rgba.len(), 48);
+        assert_eq!(EvalScratch::default().evaluate(&asset.model,"0",0.)[0].vertices.len(), 4);
     }
 }

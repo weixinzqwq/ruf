@@ -66,7 +66,7 @@ def build(work,emit=False,source=None):
             base_dir = case/"baseline"
             base_dir.mkdir()
             _, baseline = make_candidate(source,base_dir,None,size,java_command=[*java[:-1],"PetSwitchPatch"])
-            tables[RECIPES/f"aola_wx_{label}.rs"] = model_table(baseline,result)
+            tables[RECIPES/f"aola_wx_{label}.rs"] = model_table(baseline,result,edit_window=2048)
         print(label, len(result))
     for path,table in tables.items():
         if table != path.read_text(encoding="ascii"):

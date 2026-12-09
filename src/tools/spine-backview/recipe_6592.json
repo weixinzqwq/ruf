@@ -1,0 +1,111 @@
+{
+  "mirror_side": "2",
+  "action_map": {
+    "0": "1",
+    "1": "1",
+    "2": "2",
+    "3": "2",
+    "4": "3",
+    "5": "3",
+    "6": "3",
+    "7": "3",
+    "8": "1",
+    "9": "3",
+    "10": "1",
+    "11": "4",
+    "12": "1",
+    "13": "1",
+    "14": "1",
+    "15": "1"
+  },
+  "action_map_note": "Milestone 1 aliases shared by both sides. 1 is idle, 2 is the red hit reaction, 3 includes the drawn turn, 4 includes the delayed effect. Other aliases are prototype fallbacks.",
+  "hide_slots": ["nsk_30", "nsk_43", "nsk_42", "nsk_41", "nsk_52", "nsk_54", "nsk_55"],
+  "replace_slots": {
+    "nsk_112": "assets/6592_back/nsk1_112.png",
+    "nsk_113": "assets/6592_back/nsk1_113.png",
+    "nsk_146": "assets/6592_back/nsk1_146.png",
+    "nsk_91": "assets/6592_back/nsk1_91.png"
+  },
+  "candidate_replace_slots": {
+    "nsk_91": {
+      "region": "nsk1_91",
+      "orig": [22, 25],
+      "template": "extracted/nsk1_91.png",
+      "reason": "Paint occiput and nape over the baked face."
+    },
+    "nsk_112": {
+      "region": "nsk1_112",
+      "orig": [36, 44],
+      "template": "extracted/nsk1_112.png",
+      "reason": "Replace chest, neckline and jewelry with the upper back."
+    },
+    "nsk_113": {
+      "region": "nsk1_113",
+      "orig": [31, 39],
+      "template": "extracted/nsk1_113.png",
+      "reason": "Continue the bodice and sash down the back."
+    },
+    "nsk_146": {
+      "region": "nsk1_146",
+      "orig": [74, 39],
+      "template": "extracted/nsk1_146.png",
+      "reason": "Build the rear hair mass behind the smaller locks."
+    },
+    "nsk_75": {
+      "region": "nsk1_75",
+      "orig": [38, 29],
+      "template": "extracted/nsk1_75.png",
+      "reason": "Redirect the gold head lock into the rear hair parting."
+    },
+    "nsk_86": {
+      "region": "nsk1_86",
+      "orig": [17, 22],
+      "template": "extracted/nsk1_86.png",
+      "reason": "Connect the short fringe to the back of the head."
+    },
+    "nsk_88": {
+      "region": "nsk1_88",
+      "orig": [25, 19],
+      "template": "extracted/nsk1_88.png",
+      "reason": "Reorient the crown setting."
+    },
+    "nsk_124": {
+      "region": "nsk1_124",
+      "orig": [26, 55],
+      "template": "extracted/nsk1_124.png",
+      "reason": "Redraw the upper skirt panel and its waist seam."
+    },
+    "nsk_115": {
+      "region": "nsk1_115",
+      "orig": [228, 172],
+      "template": "extracted/nsk1_115.png",
+      "reason": "Reorient the principal train, stitching and folds."
+    },
+    "nsk_134": {
+      "region": "nsk1_134",
+      "orig": [131, 158],
+      "template": "extracted/nsk1_134.png",
+      "reason": "Match the overlapping gold and white train to the turnaround."
+    }
+  },
+  "classification_note": "Visual classification from upright artwork, rest-pose placement, bone ancestry and setup depth. Near/far refer to front setup depth. back_torso includes upper-body drapery on bone42's ribbon branches. nsk_91 contains the nose and mouth; nsk_30 carries both eyes. nsk_27/28 are small pale/gold strokes above the face. nsk_41/42/43 are red bodice details. No individual nose or mouth attachment.",
+  "layers": {
+    "face_feature": ["nsk_30"],
+    "front_hair": ["nsk_86", "nsk_85", "nsk_75", "nsk_74", "nsk_73", "nsk_72", "nsk_71", "nsk_70", "nsk_69", "nsk_68", "nsk_44", "nsk_29", "nsk_28", "nsk_27"],
+    "head_base": ["nsk_91"],
+    "back_hair": ["nsk_146", "nsk_145", "nsk_144", "nsk_94", "nsk_93", "nsk_92", "nsk_84", "nsk_83", "nsk_82", "nsk_81", "nsk_80", "nsk_79", "nsk_78", "nsk_77", "nsk_76"],
+    "crown": ["nsk_95", "nsk_89", "nsk_88", "nsk_67", "nsk_60", "nsk_59", "nsk_58", "nsk_57", "nsk_40", "nsk_39", "nsk_38", "nsk_37", "nsk_36"],
+    "front_torso": ["nsk_113", "nsk_112", "nsk_65", "nsk_64", "nsk_63", "nsk_62", "nsk_61", "nsk_55", "nsk_54", "nsk_53", "nsk_52", "nsk_43", "nsk_42", "nsk_41"],
+    "back_torso": ["nsk_114", "nsk_90", "nsk_87", "nsk_66", "nsk_33", "nsk_32", "nsk_31"],
+    "near_arm": ["nsk_148", "nsk_111", "nsk_110", "nsk_109", "nsk_108", "nsk_107", "nsk_106", "nsk_105", "nsk_104", "nsk_103", "nsk_102", "nsk_101", "nsk_100", "nsk_99", "nsk_98", "nsk_97", "nsk_96", "nsk_56", "nsk_35"],
+    "far_arm": ["nsk_143", "nsk_142", "nsk_141", "nsk_140", "nsk_139", "nsk_138", "nsk_137", "nsk_136", "nsk_135", "nsk_34"],
+    "near_leg": ["nsk_122", "nsk_121", "nsk_120", "nsk_119", "nsk_118", "nsk_117", "nsk_116"],
+    "far_leg": ["nsk_131", "nsk_130", "nsk_129", "nsk_128", "nsk_127", "nsk_126", "nsk_125"],
+    "skirt_front": ["nsk_124", "nsk_123", "nsk_115", "nsk_51", "nsk_50", "nsk_49", "nsk_48", "nsk_47", "nsk_46", "nsk_45"],
+    "skirt_back": ["nsk_147", "nsk_134", "nsk_133", "nsk_132"],
+    "orb": ["nsk_23", "nsk_22", "nsk_21", "nsk_20", "nsk_19", "nsk_18", "nsk_17", "nsk_16", "nsk_15"],
+    "fx": ["texiao/jn1/gg", "texiao/dz/dz0001", "texiao/jn1/dg/dg0001", "texiao/jn1/dg/dg1", "texiao/jn1/hq/hq0001", "texiao/jn1/hq/hq1", "texiao/jn1/hq/hq2", "texiao/jn1/q", "texiao/jn1/q2", "texiao/jn1/g"]
+  },
+  "back_draw_order_note": "Back to front. Reorder body layers within the sampled source order at each key. Omitted FX keep their authored indices, including the background glow below the body.",
+  "back_draw_order": ["near_arm", "near_leg", "skirt_front", "front_torso", "face_feature", "front_hair", "head_base", "far_leg", "skirt_back", "back_torso", "far_arm", "back_hair", "crown", "orb"]
+}

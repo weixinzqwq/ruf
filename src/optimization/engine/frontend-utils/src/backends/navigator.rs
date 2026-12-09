@@ -12,6 +12,7 @@ mod aola_notice_edits;
 mod aola_morph_intercept;
 mod aola_morph_transform;
 mod aola_spine;
+pub use aola_spine::has_local_poster;
 
 use crate::backends::navigator::fetch::{Response, ResponseBody};
 use crate::backends::aoqi_cache::{AoqiCache, CachingResponse};
@@ -207,7 +208,7 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
         let mut spine_client = reqwest::Client::builder().user_agent(USER_AGENT)
             .cookie_store(false).redirect(reqwest::redirect::Policy::none());
         if let Some(proxy) = &self.proxy { spine_client = spine_client.proxy(proxy.clone()); }
-        self.native_spine = Some(aola_spine::SpineSource::new(data.join("h5-spine-cache"), spine_client.build().ok()));
+        self.native_spine = Some(aola_spine::SpineSource::new(data.join("h5-spine-cache"), data.join("models"), spine_client.build().ok()));
         self.aoqi_cache = Some(AoqiCache::for_aola(root)?);
         self.morph_catalog = Some(Default::default());
         let mut builder = reqwest::Client::builder().user_agent(USER_AGENT).cookie_store(false);

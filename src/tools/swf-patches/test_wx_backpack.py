@@ -1,12 +1,25 @@
 """Exercise the packaged backpack revision, visual skin and HD scaling with an offline host."""
 import struct
+import sys
+import uuid
+from pathlib import Path
 
 from observe_skin_motion import INTERFACES, abc_tags, iter_tags, unpack_swf
 from patch_wx_backpack import HELPER_TAG_NAME
 from test_notice_patch import probe_args, run_probe
+from sync_weekly import PATCH_MARKERS, same_candidate
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        build = Path(__file__).resolve().parents[3] / "build"
+        runners = [p for profile in ("release", "ci") for p in
+                   sorted((build / "optimization-target" / profile / "deps").glob("tests-*.exe"),
+                          key=lambda f: f.stat().st_mtime, reverse=True)]
+        if not runners:
+            sys.exit("Supply --runner with a built AVM2 regression executable")
+        sys.argv.extend(["--candidate", str(build / "step2-backpack-check/swf-backpack/supplied-wx.swf"),
+                         "--runner", str(runners[0]), "--work", str(build / ("step2-probe-" + uuid.uuid4().hex[:8]))])
     args = probe_args(__doc__)
     body = unpack_swf(args.candidate.read_bytes())
     abcs = [tag for tag in iter_tags(body) if tag[0] == 82]
@@ -16,6 +29,14 @@ if __name__ == "__main__":
             body = body[:tag[1]] + body[tag[1] + len(tag[3]):]
     args.work = args.work.resolve()
     args.work.mkdir(parents=True)
+    # A previous installation of the same official version must be rebuilt.
+    candidate = args.candidate.read_bytes()
+    marker = b"aolaWxCustomPosterTarget"
+    assert marker in PATCH_MARKERS["backpack"] and all(m in candidate for m in PATCH_MARKERS["backpack"])
+    stale = args.work / "previous-hooks.swf"
+    stale.write_bytes(candidate.replace(marker, b"_" * len(marker)))
+    # An obsolete hook must return before reading the manifest digest.
+    assert not same_candidate(args.work, {"resource":"backpack","candidateFile":stale.name})
     args.candidate = args.work / "helper.swf"
     args.candidate.write_bytes(b"FWS\x12" + struct.pack("<I", len(body) + 8) + body)
     scale_classes = {b"mmo/interfaces/pet/peticon/PetIconType", b"mmo/interfaces/pet/peticon/PetIconConfig"}
@@ -28,6 +49,8 @@ if __name__ == "__main__":
               "visual backpack skin 6044 5336,533601,0;5336,533601,6044\n"
               "visual missing skin record 533601 5336,533601,0\n"
               "visual confirmation changed 533601\nvisual rule restored 533601\nvisual absent host 533601 0\n"
+              "poster buttons aoqi:7600@static true true 2\nposter open true false true __aola_wx_poster__7__11\n"
+              "poster pixels disposed true\nposter closed 1 true 0 true true\nposter reopened true 1 close,open\nposter hides model true false 0 true\nposter unmapped false false 0\n"
               "visual refresh callback registered true\nvisual refresh updates active view 1 true\n"
               "visual refresh updates controls and icons 3 1 1 1 1 0\n"
               "visual refresh drops closed view 1 3 1 1 1 1 0\n"

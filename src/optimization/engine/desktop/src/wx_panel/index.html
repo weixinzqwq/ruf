@@ -102,9 +102,10 @@ details>summary{color:var(--blue);font-size:13px;font-weight:600}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;padding:9px;background:#f2f5fa;border-radius:4px;font:12px/1.6 "IBM Plex Mono",Consolas,monospace}
 .spaced>*+*{margin-top:9px}
 #morph-search{max-width:300px}
-.morph-table{min-width:500px;table-layout:fixed}
-.morph-table th:first-child{width:24%}
-.morph-entry{display:grid;grid-template-columns:minmax(76px,1.2fr) repeat(4,minmax(76px,1fr)) auto;align-items:end;gap:8px;min-width:490px;padding:2px 0}
+.morph-table{min-width:400px;table-layout:fixed}
+.morph-table th:first-child{width:18%}
+.morph-table td{white-space:normal;overflow-wrap:anywhere}
+.morph-entry{display:grid;grid-template-columns:minmax(0,1fr) minmax(55px,.7fr) repeat(2,minmax(0,1.5fr)) minmax(55px,.7fr) auto;align-items:end;gap:5px;min-width:400px;padding:2px 0}
 .morph-entry-scroll{overflow-x:auto}
 .morph-entry .field{gap:3px}
 .rule-options label{display:inline-flex;align-items:center;gap:5px}
@@ -253,6 +254,21 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
 <section id="morph" hidden>
   <article class="card spaced">
     <h2>亚比形态</h2>
+    <div class="row"><button class="btn small" id="morph-models-refresh" disabled>刷新模型库</button>
+      <button class="btn small" id="morph-models-open" disabled>打开模型目录</button>
+      <span class="hint" id="morph-models-summary" role="status"></span></div>
+    <details id="poster-import"><summary>导入海报图</summary>
+      <div class="row">
+        <label class="field">模型引用<input id="poster-target" maxlength="96" placeholder="custom:my_poster"></label>
+        <label class="field">显示名称（可选）<input id="poster-name"></label>
+      </div>
+      <div class="row">
+        <input id="poster-file" type="file" style="max-width:100%" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
+        <label><input type="checkbox" id="poster-default">设为默认变体</label>
+        <button class="btn small" id="poster-install" disabled>导入到模型库</button>
+      </div>
+    </details>
+    <datalist id="morph-poster-options"></datalist><datalist id="morph-backpack-options"></datalist><datalist id="morph-fight-options"></datalist>
     <input id="morph-search" type="search" placeholder="搜索内容" aria-label="搜索形态规则">
     <div class="table-scroll"><table class="data-table morph-table" aria-label="形态映射规则">
       <thead><tr><th scope="col">备注</th><th scope="col">原型序号</th><th scope="col">目标序号（背包）</th><th scope="col">目标序号（战斗）</th><th scope="col">目标序号（海报）</th></tr></thead>
@@ -275,9 +291,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
     <div class="morph-entry-scroll"><div class="morph-entry">
       <label class="field">备注<input id="m-remark" maxlength="128" placeholder="可选" disabled></label>
       <label class="field">原型序号<input id="m-originalId" inputmode="numeric" maxlength="12" disabled></label>
-      <label class="field">目标序号（背包）<input id="m-backpackId" inputmode="numeric" maxlength="12" placeholder="/" disabled></label>
-      <label class="field">目标序号（战斗）<input id="m-fightId" inputmode="numeric" maxlength="12" placeholder="/" disabled></label>
-      <label class="field">目标序号（海报）<input id="m-spskiId" inputmode="numeric" maxlength="12" placeholder="/" disabled></label>
+      <label class="field">目标序号（背包）<input id="m-backpackId" list="morph-backpack-options" maxlength="96" placeholder="如 6044 或 aoqi:6592" disabled></label>
+      <label class="field">目标序号（战斗）<input id="m-fightId" list="morph-fight-options" maxlength="96" placeholder="如 6044 或 aoqi:6592" disabled></label>
+      <label class="field">目标序号（海报）<input id="m-spskiId" list="morph-poster-options" maxlength="96" placeholder="6045 或 aoqi:7600" disabled></label>
       <button id="morph-add" class="btn" disabled>加入列表</button>
     </div></div>
   </article>
@@ -320,7 +336,7 @@ function command(name, payload = {}) {
     pending.set(requestId,{resolve,reject,timer,generation});
     try {
       const json=JSON.stringify(dto);
-      if(new TextEncoder().encode(json).length>512*1024)throw new Error("请求超过 512 KiB，请缩小导入内容。");
+      if(new TextEncoder().encode(json).length>(name==="morph.models.importPoster" ? 32*1024*1024+16384 : 512*1024))throw new Error("请求超过 512 KiB，请缩小导入内容。");
       window.ipc.postMessage(json);
     }
     catch (e) { pending.delete(requestId); clearTimeout(timer); reject(e); }
@@ -778,10 +794,18 @@ function formRule(row) {
       if(item && [...item].length>128) throw new Error("备注最多可写 128 个字。");
       result[key]=item || ""; continue;
     }
-    if((item==null || item==="" || item==="/") && key!=="originalId") {result[key]="/";continue;}
-    if(!["number","string"].includes(typeof item) || !/^\d+$/.test(String(item).trim()) || !Number.isSafeInteger(Number(item)) || Number(item)<=0 || Number(item)>2147483647)
-      throw new Error("素材 ID 须是 1 到 2147483647 之间的整数。");
-    result[key]=String(Number(item));
+    const text=String(item ?? "").replace(/^[\t-\r ]+|[\t-\r ]+$/g,"");
+    if((item==null || text==="" || text==="/") && key!=="originalId") {result[key]="/";continue;}
+    const model=key!=="originalId";
+    if(model && typeof item==="string" && text.includes(":") && !text.startsWith("aola:")) {
+      const match=/^([a-z][a-z0-9_-]{1,15}):([A-Za-z0-9_-]{1,64})(?:@([A-Za-z0-9_-]{1,32}))?$/.exec(text);
+      const reserved=/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+      if(match && match.slice(1).every(part=>!reserved.test(part))) {result[key]=text;continue;}
+    }
+    const numeric=model && text.startsWith("aola:") ? text.slice(5) : text;
+    if(!["number","string"].includes(typeof item) || !/^\d+$/.test(numeric) || Number(numeric)<1 || Number(numeric)>2147483647)
+      throw new Error(model ? "模型引用无效，请填写正整数或 来源:编号[@变体]，例如 aoqi:6592@scene。" : "素材 ID 须是 1 到 2147483647 之间的整数。");
+    result[key]=String(Number(numeric));
   }
   return result;
 }
@@ -853,7 +877,27 @@ function updateMorphButtons() {
   else if(draft) status=draft.rules.length+" 条规则";
   $("morph-draft").textContent=status;
 }
+let morphModelsLoaded=false;
+async function readMorphModels() {
+  showMorphModels(await command("morph.models.list"));
+}
+function showMorphModels({models}) {
+  for(const [slot,list] of [["backpack","backpack"],["battle","fight"],["poster","poster"]]) {
+    $("morph-"+list+"-options").replaceChildren(...models.flatMap(model=>
+      (model[slot] || []).map(ref=>new Option(model.name,ref))));
+  }
+  $("morph-models-summary").textContent=models.length ? "本地模型库："+models.length+" 个模型（背包和战斗外部模型需在「播放」开启 H5 原生高清模型）" : "本地模型库暂无模型（点击「打开模型目录」放入）";
+  morphModelsLoaded=true;
+}
 async function readMorph() {
+  setButton("poster-install",cap("morph.models.importPoster"));
+  setButton("morph-models-refresh",cap("morph.models.list"));
+  setButton("morph-models-open",cap("morph.models.openDir"));
+  if(!morphModelsLoaded && cap("morph.models.list")) {
+    morphModelsLoaded=true;
+    try { await readMorphModels(); }
+    catch(error) { $("morph-models-summary").textContent="模型库读取失败："+error.message; }
+  }
   if(!writingMorph && cap("morph.rules.read")) {
     const q=++morphRequest, next=await command("morph.rules.read");
     if(q!==morphRequest) return;
@@ -868,7 +912,7 @@ async function readMorph() {
   updateMorphButtons();
 }
 function applyForm() {
-  const row=formRule(Object.fromEntries(morphKeys.map(key=>[key,$("m-"+key).value.trim()])));
+  const row=formRule(Object.fromEntries(morphKeys.map(key=>[key,key==="remark" ? $("m-"+key).value.trim() : $("m-"+key).value])));
   if(draft.rules.some((rule,index)=>index!==morphSelected && rule.originalId===row.originalId))
     throw new Error("列表中已有该原型序号。");
   if(morphSelected<0) {
@@ -916,6 +960,32 @@ $("morph-search").oninput=()=>{
 };
 for(const key of morphKeys) $("m-"+key).oninput=()=>{formDirty=true;updateMorphButtons();};
 for(const id of ["morph-enabled","morph-enemy"]) $(id).onchange=()=>{morphDirty=true;updateMorphButtons();};
+$("poster-install").onclick=operation(async()=>{
+  const target=formRule({originalId:1,spskiId:$("poster-target").value}).spskiId;
+  if(!target.includes(":")) throw new Error("请填写外部模型引用，例如 custom:my_poster。");
+  const file=$("poster-file").files[0];
+  if(!file) throw new Error("请选择海报图片。");
+  const bitmap=await createImageBitmap(file);
+  let pngBase64;
+  try {
+    if(bitmap.width>8192 || bitmap.height>8192) throw new Error("图片宽高最多为 8192 像素。");
+    const canvas=document.createElement("canvas");
+    canvas.width=bitmap.width; canvas.height=bitmap.height;
+    canvas.getContext("2d").drawImage(bitmap,0,0);
+    pngBase64=canvas.toDataURL("image/png").split(",")[1];
+  } finally { bitmap.close(); }
+  if(!pngBase64 || pngBase64.length>32*1024*1024) throw new Error("转换后的 PNG 须在 24 MiB 以内。");
+  const result=await command("morph.models.importPoster",{target,name:$("poster-name").value,
+    pngBase64,default:$("poster-default").checked});
+  showMorphModels(result);
+  if(canEditMorph()) {
+    $("m-spskiId").value=result.installed;
+    $("m-spskiId").dispatchEvent(new Event("input"));
+  }
+  notify("海报图已导入模型库。");
+});
+$("morph-models-refresh").onclick=operation(readMorphModels);
+$("morph-models-open").onclick=operation(()=>command("morph.models.openDir"));
 $("morph-add").onclick=operation(()=>applyForm());
 $("morph-save").onclick=operation(()=>commitMorph(false));
 $("morph-restore").onclick=operation(()=>commitMorph(true));
@@ -1354,6 +1424,7 @@ for(const button of document.querySelectorAll("[data-message]")){
 }
 function activate(id) {
   if(activeTab!==id) window.scrollTo(0,0);
+  if(id==="morph") morphModelsLoaded=false;
   activeTab=id; ++epoch;
   document.querySelectorAll("main>section").forEach(s=>s.hidden=s.id!==id);
   document.querySelectorAll("[data-tab]").forEach(b=>{if(b.dataset.tab===id)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});

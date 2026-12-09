@@ -9,6 +9,7 @@ package {
     import flash.utils.getDefinitionByName;
     import mmo.loader.scheduler.SubDomain;
     import probe.ModelHost;
+    import mmo.petpackage.controller.event.PetPackageEventDispatcher;
 
     public class WxBackpackProbe extends Sprite {
         public function WxBackpackProbe() {
@@ -34,6 +35,31 @@ package {
             trace("host resumed", helper.refresh(), domain !== sub.getPetViewDomain());
 
             checkVisualSkin(helper);
+            var pet:Object = {viewId:7,specialSkinId:11};
+            var bg:Sprite = new Sprite();
+            var button:PosterButton = new PosterButton();
+            button.visible = false;
+            ModelHost.externalPoster = "aoqi:7600@static";
+            trace("poster buttons", helper.customPosterTarget(pet), helper.posterButton(pet, button), button.visible, button.recordedFrame);
+            trace("poster open", helper.posterOpen(pet), helper.showPetModel(true,null,pet), helper.mountPoster(pet,bg), bg.getChildAt(0).name);
+            var bitmap:Object = bg.getChildAt(0);
+            var data:Object = bitmap.bitmapData;
+            helper.beginBackground(bg);
+            var disposed:Boolean = false;
+            try { data.getPixel(0,0); } catch (error:Error) { disposed = true; }
+            trace("poster pixels disposed", disposed);
+            helper.clickPoster(pet,false);
+            helper.posterButton(pet, button);
+            trace("poster closed", button.recordedFrame, helper.mountPoster(pet,bg), bg.numChildren, bitmap.bitmapData == null, helper.showPetModel(false,null,pet));
+            helper.clickPoster(pet,true);
+            trace("poster reopened", helper.mountPoster(pet,bg), bg.numChildren,
+                PetPackageEventDispatcher.events.join(","));
+            var icon:Sprite = new Sprite();
+            trace("poster hides model", helper.posterIconOpen(false,null,pet,icon), icon.visible,
+                helper.useDIYBackground(32,null,pet), helper.posterIntroInfo({hasPreMovie:true},pet) == null);
+            helper.clearPoster();
+            ModelHost.externalPoster = "";
+            trace("poster unmapped", helper.mountPoster(pet,bg), helper.posterButton(pet,button), bg.numChildren);
             checkVisualRefresh(helper, sub);
             checkBackgroundLifetime(helper);
             checkVoiceRouting(helper);
@@ -292,6 +318,13 @@ package {
         }
     }
 
+    internal class PosterButton extends MovieClip {
+        public var recordedFrame:int;
+        override public function gotoAndStop(frame:Object, scene:String = null):void {
+            recordedFrame = int(frame);
+        }
+    }
+
     internal class RetiredClip extends MovieClip {
         public var stops:int;
 
@@ -308,6 +341,7 @@ package probe {
         public static var simplifyListEffects:Boolean;
         public static var revision:* = 0;
         public static var backpackTarget:int = 0;
+        public static var externalPoster:String = "";
         public static var posterTarget:int = 0;
         public static var confirmedTarget:int = 0;
         public static var visualQueries:Array = [];
@@ -321,6 +355,7 @@ package probe {
 
         public static function call(name:String, source:int = 0, skin:int = 0, confirmed:int = 0):* {
             if (name == "aolaWxBackpackListEffectsSimplified") return simplifyListEffects;
+            if (name == "aolaWxCustomPosterTarget") return source == 7 && skin == 11 ? externalPoster : "";
             if (name == "aolaWxMorphRevision") return revision;
             if (name == "aolaWxBackpackTarget") {
                 queries++;
@@ -355,5 +390,14 @@ package mmo.loader.scheduler {
             if (id != PET_VIEW_DOMAIN) throw new Error(id);
             domain = null;
         }
+    }
+}
+
+package mmo.petpackage.controller.event {
+    public class PetPackageEventDispatcher {
+        public static var instance:PetPackageEventDispatcher = new PetPackageEventDispatcher();
+        public static var events:Array = [];
+        public function openPackageHaiBao():void { events.push("open"); }
+        public function closePackageHaiBao():void { events.push("close"); }
     }
 }

@@ -1,6 +1,10 @@
 """Exercise the embedded Wx tools page in offline Chromium using synthetic IPC."""
 from pathlib import Path
 import json
+import io
+import base64
+import random
+from PIL import Image
 import re
 from urllib.parse import urlsplit
 
@@ -42,6 +46,7 @@ class Fixture:
         self.session_events = 0
         self.calls = []
         self.errors = []
+        self.posters = ["aoqi:7600", "aoqi:7600@static"]
         self.last_request = 0
 
     def request(self, message):
@@ -64,7 +69,7 @@ class Fixture:
             capabilities = ["packets.page", "packets.retain.set", "packets.export", "packets.intercept.set",
                             "packets.clear", "battle.snapshot", "battle.details", "panel_capture.toggle",
                             "panel_capture.clear", "panel_capture.list", "morph.rules.read",
-                            "morph.rules.replace", "morph.restore"]
+                            "morph.rules.replace", "morph.restore", "morph.models.list", "morph.models.openDir", "morph.models.importPoster"]
             capabilities += ["session.frameRate.set", "settings.read", "settings.patch", "background.read", "background.choose",
                              "background.clear", "battle.auto.read", "battle.auto.set"]
             capabilities += ["workshop.validate", "workshop.start", "workshop.status", "workshop.stop",
@@ -93,6 +98,20 @@ class Fixture:
                 self.morph["enabled"] = False
             else:
                 self.morph.update({k: args[k] for k in ("enabled", "enemy", "rules")})
+        if command in ("morph.models.list", "morph.models.importPoster"):
+            installed = {}
+            if command.endswith("importPoster"):
+                assert len(args["pngBase64"]) > 512*1024
+                with Image.open(io.BytesIO(base64.b64decode(args["pngBase64"], validate=True))) as image:
+                    assert image.format == "PNG" and image.getpixel((0, 0)) == (20, 40, 60, 255)
+                self.posters.append(args["target"])
+                installed = {"installed": args["target"]}
+            return {"root": "models", **installed, "models": [
+                {"source": "aoqi", "id": "6592", "name": "逆时空女皮", "backpack": ["aoqi:6592"],
+                 "poster": self.posters, "battle": ["aoqi:6592", "aoqi:6592@plan-a", "aoqi:6592@scene"]},
+                {"source": "custom", "id": "my_pet", "name": "我的模型", "backpack": ["custom:my_pet"], "battle": []}]}
+        if command == "morph.models.openDir":
+            return {"root": "models", "opened": True}
         if command.startswith("morph."):
             return self.morph.copy()
         if command == "workshop.validate":
@@ -380,7 +399,7 @@ def morph(page, fixture):
     search.clear()
     page.locator("#m-remark").fill("新规则")
     page.locator("#m-originalId").fill("5000")
-    page.locator("#m-backpackId").fill("6044")
+    page.locator("#m-backpackId").fill("aola:6044")
     page.locator("#morph-add").click()
     expect(page.locator("#morph-rows")).to_contain_text("新规则")
     page.locator("#morph-enabled").check()
@@ -390,6 +409,48 @@ def morph(page, fixture):
     page.locator("#morph-restore").click()
     expect(page.locator("#morph-enabled")).not_to_be_checked()
     assert not fixture.morph["enabled"] and len(fixture.morph["rules"]) == 2
+    assert fixture.morph["rules"][1]["backpackId"] == "6044"
+    expect(page.locator("#morph-models-summary")).to_contain_text("2 个模型")
+    expect(page.locator('#morph-backpack-options option[value="custom:my_pet"]')).to_have_count(1)
+    expect(page.locator('#morph-fight-options option[value="aoqi:6592@scene"]')).to_have_count(1)
+    expect(page.locator('#morph-poster-options option[value="aoqi:7600"]')).to_have_count(1)
+    page.locator("#poster-import summary").click()
+    file = io.BytesIO()
+    # Exercise image imports larger than the ordinary 512 KiB IPC envelope.
+    image = Image.frombytes("RGB",(512,512),random.Random(7600).randbytes(512*512*3))
+    image.putpixel((0,0),(20,40,60))
+    image.save(file, format="WEBP", lossless=True)
+    page.locator("#poster-file").set_input_files({"name":"poster.webp","mimeType":"image/webp","buffer":file.getvalue()})
+    page.locator("#poster-target").fill("custom:paint")
+    page.locator("#poster-install").click()
+    expect(page.locator("#m-spskiId")).to_have_value("custom:paint")
+    expect(page.locator('#morph-poster-options option[value="custom:paint"]')).to_have_count(1)
+    for value, expected in [("aola:6045","6045"),("aoqi:7600","aoqi:7600"),("aoqi:7600@static","aoqi:7600@static")]:
+        assert page.evaluate("v => formRule({originalId:1,spskiId:v}).spskiId",value) == expected
+    page.locator("#m-originalId").fill("5512")
+    page.locator("#m-spskiId").fill("../bad")
+    page.locator("#morph-add").click()
+    expect(page.locator("#notice")).to_contain_text("模型引用无效")
+    page.locator("#m-spskiId").fill("aoqi:7600@static")
+    reads = sum(cmd == "morph.models.list" for cmd, _, _ in fixture.calls)
+    page.locator("#morph-models-refresh").click()
+    page.locator("#morph-models-open").click()
+    assert sum(cmd == "morph.models.list" for cmd, _, _ in fixture.calls) > reads
+    assert any(cmd == "morph.models.openDir" for cmd, _, _ in fixture.calls)
+    page.locator("#m-originalId").fill("5512")
+    page.locator("#m-backpackId").fill("../bad")
+    page.locator("#morph-add").click()
+    expect(page.locator("#notice")).to_contain_text("模型引用无效")
+    page.locator("#m-backpackId").fill("aoqi:6592")
+    page.locator("#m-fightId").fill("aoqi:6592@scene")
+    page.locator("#morph-add").click()
+    page.locator("#morph-save").click()
+    expect(page.locator("#morph-save")).to_be_disabled()
+    assert any(row["originalId"] == "5512" and row["backpackId"] == "aoqi:6592"
+               and row["fightId"] == "aoqi:6592@scene" and row["spskiId"] == "aoqi:7600@static" for row in fixture.morph["rules"])
+    assert page.locator("#morph .table-scroll, #morph .morph-entry-scroll").evaluate_all(
+        "els => els.every(el => el.scrollWidth <= el.clientWidth)"
+    ), "Morph table and form should fit at 800px with a namespaced target"
     page.locator("#morph-import").click()
     page.locator("#morph-json").fill('{"skins":[{"originalId":5099,"fightId":6000,"remark":"旧配置"}]}')
     page.locator("#morph-import-apply").click()

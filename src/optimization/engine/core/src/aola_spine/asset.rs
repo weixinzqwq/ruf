@@ -354,6 +354,7 @@ pub struct SpineAsset {
     paths: Vec<PathConstraintData>,
     constraint_order: Vec<ConstraintRef>,
     animations: HashMap<String, Animation>,
+    default_backpack_animation: Option<String>,
 
     side_bounds: [Option<(f32, f32, f32, f32)>; 2],
     pub(super) setup_bounds: (f32, f32, f32, f32),
@@ -575,6 +576,17 @@ impl SpineAsset {
         }
         Self::from_json(&root, atlas, dims, pages)
             .ok_or_else(|| LoadError::InvalidAsset("Invalid Spine skeleton".into()))
+    }
+
+    pub(super) fn static_poster(w: u32, h: u32) -> Result<Self, LoadError> {
+        let json = serde_json::json!({
+            "skeleton":{"spine":"3.8.99"}, "bones":[{"name":"root"}],
+            "slots":[{"name":"poster","bone":"root","attachment":"poster"}],
+            "skins":[{"name":"default","attachments":{"poster":{"poster":{"width":w,"height":h}}}}],
+            "animations":{"0":{"bones":{"root":{"rotate":[{"time":1.0,"angle":0}]}}}}
+        });
+        let atlas = format!("poster.png\nsize: {w},{h}\nposter\n  xy: 0,0\n  size: {w},{h}\n  orig: {w},{h}\n  offset: 0,0\n");
+        Self::from_json(&json, &atlas, &[(w,h)], None).ok_or_else(|| LoadError::InvalidAsset("Invalid poster quad".into()))
     }
 
     fn from_json(
@@ -1557,15 +1569,9 @@ impl SpineAsset {
             }
         }
 
-        let default_anim = if animations.contains_key("0") {
-            "0".to_string()
-        } else if animations.contains_key("1_0") {
-            "1_0".to_string()
-        } else if animations.contains_key("idle") {
-            "idle".to_string()
-        } else {
-            animations.keys().min().cloned().unwrap_or_default()
-        };
+        let default_backpack_animation = ["0", "animation", "1", "idle"].into_iter()
+            .find(|name| animations.contains_key(*name)).map(str::to_owned)
+            .or_else(|| animations.keys().min().cloned());
 
         let mut asset = SpineAsset {
             deform_parents,
@@ -1577,6 +1583,7 @@ impl SpineAsset {
             paths,
             constraint_order,
             animations,
+            default_backpack_animation,
             fps: root["skeleton"]["fps"]
                 .as_f64()
                 .filter(|v| *v > 0.0)
@@ -1586,7 +1593,8 @@ impl SpineAsset {
         };
         let mut scratch = EvalScratch::default();
         asset.setup_bounds = asset
-            .bounds(&default_anim, &mut scratch, pages)
+            .duration("0").and_then(|_| asset.bounds("0", &mut scratch, pages))
+            .or_else(|| asset.default_backpack_animation().and_then(|a| asset.bounds(a, &mut scratch, pages)))
             .or_else(|| asset.bounds("", &mut scratch, pages))
             .or_else(|| {
                 let skeleton = &root["skeleton"];
@@ -1649,6 +1657,8 @@ impl SpineAsset {
             self.setup_bounds
         }
     }
+    pub(super) fn default_backpack_animation(&self) -> Option<&str> { self.default_backpack_animation.as_deref() }
+
     pub(super) fn duration(&self, name: &str) -> Option<f32> {
         Some(self.animations.get(name)?.duration)
     }

@@ -1,0 +1,19 @@
+{
+  "mirror_side": "2",
+  "side_transform": {"2": {"scale": 1.0, "tx": 0.0, "ty": 0.0}},
+  "action_map": {
+    "0": "1", "1": "1", "2": "2", "3": "2",
+    "4": "3", "5": "3", "6": "3", "7": "3",
+    "8": "1", "9": "3", "10": "1", "11": "4",
+    "12": "1", "13": "1", "14": "1", "15": "1"
+  },
+  "hide_slots": [],
+  "replace_slots": {},
+  "back_draw_order_note": "Back to front. Keep the sampled order within each group. The original eyes, facial base, fringe, bodice and small garment details stay in their authored relative order. Leave the skill's full-body turnaround and background glow on their authored layers.",
+  "layers": {
+    "rear_costume": ["nsk_148", "nsk_147", "nsk_146", "nsk_145", "nsk_144", "nsk_143", "nsk_142", "nsk_141", "nsk_140", "nsk_139", "nsk_138", "nsk_137", "nsk_136", "nsk_135", "nsk_134", "nsk_133", "nsk_132", "nsk_131", "nsk_130", "nsk_129", "nsk_128", "nsk_127", "nsk_126", "nsk_125", "nsk_124", "nsk_123", "nsk_122", "nsk_121", "nsk_120", "nsk_119", "nsk_118", "nsk_117", "nsk_116"],
+    "train_sleeves_and_orb": ["nsk_115", "nsk_111", "nsk_110", "nsk_109", "nsk_108", "nsk_107", "nsk_106", "nsk_105", "nsk_104", "nsk_103", "nsk_102", "nsk_101", "nsk_100", "nsk_99", "nsk_98", "nsk_97", "nsk_96", "nsk_33", "nsk_32", "nsk_31", "nsk_23", "nsk_22", "nsk_21", "nsk_20", "nsk_19", "nsk_18", "nsk_17", "nsk_16", "nsk_15", "texiao/jn1/hq/hq0001", "texiao/jn1/hq/hq1", "texiao/jn1/hq/hq2"],
+    "figure": ["nsk_114", "nsk_113", "nsk_112", "nsk_95", "nsk_94", "nsk_93", "nsk_92", "nsk_91", "nsk_90", "nsk_89", "nsk_88", "nsk_87", "nsk_86", "nsk_85", "nsk_84", "nsk_83", "nsk_82", "nsk_81", "nsk_80", "nsk_79", "nsk_78", "nsk_77", "nsk_76", "nsk_75", "nsk_74", "nsk_73", "nsk_72", "nsk_71", "nsk_70", "nsk_69", "nsk_68", "nsk_67", "nsk_66", "nsk_65", "nsk_64", "nsk_63", "nsk_62", "nsk_61", "nsk_60", "nsk_59", "nsk_58", "nsk_57", "nsk_56", "nsk_55", "nsk_54", "nsk_53", "nsk_52", "nsk_51", "nsk_50", "nsk_49", "nsk_48", "nsk_47", "nsk_46", "nsk_45", "nsk_44", "nsk_43", "nsk_42", "nsk_41", "nsk_40", "nsk_39", "nsk_38", "nsk_37", "nsk_36", "nsk_35", "nsk_34", "nsk_30", "nsk_29", "nsk_28", "nsk_27"]
+  },
+  "back_draw_order": ["rear_costume", "train_sleeves_and_orb", "figure"]
+}

@@ -1,4 +1,6 @@
 package aola.tools {
+    import flash.display.Bitmap;
+    import flash.display.BitmapData;
     import flash.display.BlendMode;
     import flash.display.DisplayObject;
     import flash.display.DisplayObjectContainer;
@@ -8,6 +10,7 @@ package aola.tools {
     import flash.external.ExternalInterface;
     import flash.filters.BlurFilter;
     import flash.filters.GlowFilter;
+    import flash.geom.Rectangle;
     import flash.media.Sound;
     import flash.media.SoundChannel;
     import flash.net.URLRequest;
@@ -117,12 +120,95 @@ package aola.tools {
             return sourceSkinId;
         }
 
+        private static var poster:Bitmap;
+        private static var closedPosters:Object = {};
+
+        public static function customPosterTarget(pet:Object):String {
+            if (!pet || !ExternalInterface.available) return "";
+            try {
+                var target:* = ExternalInterface.call("aolaWxCustomPosterTarget", pet.viewId, sourceSkinId(pet));
+                return target is String ? target : "";
+            } catch (error:Error) { return ""; }
+        }
+
+        private static function posterKey(pet:Object, target:String):String {
+            return pet.viewId + ":" + sourceSkinId(pet) + ":" + target;
+        }
+
+        public static function posterOpen(pet:Object):Boolean {
+            var target:String = customPosterTarget(pet);
+            return target != "" && !closedPosters[posterKey(pet, target)];
+        }
+
+        public static function setPosterOpen(pet:Object, open:Boolean):Boolean {
+            var target:String = customPosterTarget(pet);
+            if (!target) return false;
+            var key:String = posterKey(pet, target);
+            if (open) delete closedPosters[key];
+            else closedPosters[key] = true;
+            return true;
+        }
+
+        public static function clickPoster(pet:Object, open:Boolean):Boolean {
+            if (!setPosterOpen(pet, open)) return false;
+            var dispatcher:Object = getDefinitionByName("mmo.petpackage.controller.event.PetPackageEventDispatcher");
+            if (open) dispatcher.instance.openPackageHaiBao();
+            else dispatcher.instance.closePackageHaiBao();
+            return true;
+        }
+
+        public static function posterButton(pet:Object, button:MovieClip):Boolean {
+            if (!customPosterTarget(pet)) return false;
+            button.visible = true;
+            button.gotoAndStop(posterOpen(pet) ? 2 : 1);
+            return true;
+        }
+
+        public static function clearPoster():void {
+            if (!poster) return;
+            if (poster.parent) poster.parent.removeChild(poster);
+            var data:BitmapData = poster.bitmapData;
+            poster.bitmapData = null;
+            data.dispose();
+            poster = null;
+        }
+
+        public static function mountPoster(pet:Object, bg:DisplayObjectContainer):Boolean {
+            if (!customPosterTarget(pet)) return false;
+            if (posterOpen(pet)) {
+                clearPoster();
+                poster = new Bitmap(new BitmapData(960,560,true,0));
+                poster.name = "__aola_wx_poster__" + pet.viewId + "__" + sourceSkinId(pet);
+                poster.scrollRect = new Rectangle(0, 0, 960, 560);
+                bg.addChild(poster);
+            }
+            return true;
+        }
+
+        public static function skipPosterIntro(pet:Object, callback:Function):Boolean {
+            if (!customPosterTarget(pet)) return false;
+            if (callback != null) callback();
+            return true;
+        }
+
+        public static function posterIconOpen(original:Boolean, service:Object, pet:Object, container:DisplayObject):Boolean {
+            if (!customPosterTarget(pet)) return packageOpen(original, service, pet, false);
+            var open:Boolean = posterOpen(pet);
+            if (open) container.visible = false;
+            return open;
+        }
+
+        public static function posterIntroInfo(info:Object, pet:Object):Object {
+            return customPosterTarget(pet) ? null : info;
+        }
+
         public static function sourceSkinId(pet:Object):uint {
             return pet.specialSkinId > 0 ? pet.specialSkinId : pet.viewId;
         }
 
         public static function packageOpen(original:Boolean, service:Object, pet:Object,
                                            openWhenMapped:Boolean):Boolean {
+            if (customPosterTarget(pet)) return posterOpen(pet);
             var skinId:uint = sourceSkinId(pet);
             return visualSkinId(service, pet.viewId, skinId) == skinId ? original : openWhenMapped;
         }
@@ -138,11 +224,13 @@ package aola.tools {
         }
 
         public static function useDIYBackground(original:int, service:Object, pet:Object):int {
+            if (customPosterTarget(pet)) return 0;
             var skinId:uint = sourceSkinId(pet);
             return visualSkinId(service, pet.viewId, skinId) == skinId ? original : 0;
         }
 
         public static function showPetModel(original:Boolean, service:Object, pet:Object):Boolean {
+            if (customPosterTarget(pet)) return !posterOpen(pet);
             var id:uint = sourceSkinId(pet);
             var mapped:uint = visualSkinId(service, pet.viewId, id);
             return id == mapped ? original : service.getPetSkinInfoBySkinId(mapped).showPet;
@@ -157,6 +245,7 @@ package aola.tools {
         }
 
         public static function beginBackground(bg:DisplayObject):void {
+            if (poster && poster.parent === bg) clearPoster();
             activeBackground = bg;
             backgroundGeneration++;
         }
@@ -187,6 +276,8 @@ package aola.tools {
 
         public static function unregisterView(owner:DisplayObject):void {
             if (view !== owner) return;
+            clearPoster();
+            closedPosters = {};
             view = null;
             updateView = updateIcon = resetIcon = updateControls = null;
             updateHeads = new Dictionary();
