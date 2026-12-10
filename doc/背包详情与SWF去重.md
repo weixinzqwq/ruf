@@ -1,5 +1,21 @@
 # 背包详情与SWF去重
 
+## 12 月 10 日自制模型开启时的卡顿
+
+PID 18452 的 226 条实机记录中，首条建立基线，后续 225 个区间覆盖 1,181.4 秒。按区间秒数加权，逻辑帧率为 21.39 FPS，实际呈现为 20.98 FPS。24,783 次呈现间隔中有 98 次超过 1 秒。所有样本均开启原生 Spine。下表使用北京时间，时间为采样窗口末尾。[原始性能日志](../dist/aola-wx/aola-data/diagnostics/performance-1796906695198177400-18452.jsonl)
+
+| 时间 | 呈现表现 | 同窗口计时 |
+| --- | --- | --- |
+| 20:54:19 | 11.4 秒内平均 3.8 FPS | 一次 Socket 回调执行 6.55 秒，调用栈末端只记为匿名函数。该窗口没有详情响应记录 |
+| 20:58:25 | 7.0 秒内平均 4.5 FPS | Flash 帧更新共用 5.57 秒，其中孤儿对象的帧构造用时 2.29 秒、帧脚本用时 1.56 秒。同期 Spine 求姿用时 3.8 毫秒 |
+| 21:00:15 | 5.36 秒只呈现两帧，0.37 FPS | 一次 `PetDataService/onViewSinglePet` 回调用时 2.24 秒，其中 `PetDetailDataMap/onPMDetailUpdate` 占 1.84 秒。同期 Spine 接管、求姿与上传的计数或耗时增量均为零 |
+
+全程 60 次单宠详情回包的同步处理耗时中位数为 858 毫秒，最初 15 次为 373 毫秒，最后 15 次为 1,531 毫秒。另有 7 次缓存详情派发，中位数 445 毫秒。在 21:00:15 的同一条调用链里，魂卡面板 `HKTipsPanel/onDetailUpdate` 用时 534 毫秒，`PetDetectInfo/onSelectedData` 用时 419 毫秒。归档背包脚本显示，两个监听器各自读取详情并刷新界面；`getPetDetailInfo` 命中原始数据时仍会构造并解析新的详情对象。这些回调在收包之后运行，计时包含嵌套调用。本次使用 summary 采样，无法把各监听器的耗时进一步分配给解析、控件刷新和内嵌时间轴。[归档魂卡监听器](../build/backpack-smoothness-20261205/callback-evidence/archived/scripts/mmo/petpackage/panel/inclusion/HKTipsPanel.as) · [详情对象读取](../build/backpack-smoothness-20261205/callback-evidence/archived/scripts/mmo/petpackage/data/PetDetailDataMap.as)
+
+全程 Flash 帧更新 461.61 秒，其中孤儿对象的进入帧、构造和执行帧脚本三项合计 334.80 秒，占 72.5%。该调度也会在部分嵌套时间轴跳转中执行。采样中孤儿槽位最多 3,261 个；槽位数包含待清理条目，现有记录无法确定具体模型或面板拥有这些对象。[AVM2 帧调度](../src/optimization/engine/core/src/frame_lifecycle.rs)
+
+Spine 共接管 25,153 次绘制，求姿 7.70 秒，上传 60 页共 1.64 秒，采样时驻留贴图峰值 509.15 MiB。这两个耗时仅覆盖求姿与上传，不包含后台解码、缓存失效重绘和 GPU 执行。判断模型替换的增量成本，需要用同一版播放器、相同画质和宠物顺序，从新进程分别开启和关闭工具窗「播放」中的「启用 H5 原生高清模型 (Spine)」，重复背包切宠和战斗，按场景比较结果。本轮日志生成后运行包 EXE 已更新；本次完成日志与源码核对，尚缺同版本同场景的开关对照。[Spine 计时](../src/optimization/engine/core/src/aola_spine.rs) · [桌面诊断](../src/optimization/engine/desktop/src/aola_diagnostics.rs)
+
 ## 12 月 5 日背包切换与渲染优化
 
 基线取自 PID 7272 和 29432 的性能记录。方案列出的切宠回调峰值为 2.08～2.72 秒。PID 7272 的一个 4× MSAA 背包样本每帧平均渲染 22.97 毫秒，重置 441.56 次 DX12 命令列表。另一个高拆批样本每帧平均只有 0.91 个滤镜通道，拆批还包含普通颜色通道的多重采样解析。[离线基线摘录](../build/backpack-smoothness-20261205/renderer-baseline.json)
