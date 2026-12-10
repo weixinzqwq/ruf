@@ -31,7 +31,7 @@ if __name__ == "__main__":
     args.work.mkdir(parents=True)
     # A previous installation of the same official version must be rebuilt.
     candidate = args.candidate.read_bytes()
-    marker = b"aolaWxCustomPosterTarget"
+    marker = b"aolaWxHasBackpackMorph"
     assert marker in PATCH_MARKERS["backpack"] and all(m in candidate for m in PATCH_MARKERS["backpack"])
     stale = args.work / "previous-hooks.swf"
     stale.write_bytes(candidate.replace(marker, b"_" * len(marker)))
@@ -51,6 +51,9 @@ if __name__ == "__main__":
               "visual confirmation changed 533601\nvisual rule restored 533601\nvisual absent host 533601 0\n"
               "poster buttons aoqi:7600@static true true 2\nposter open true false true __aola_wx_poster__7__11\n"
               "poster pixels disposed true\nposter closed 1 true 0 true true\nposter reopened true 1 close,open\nposter hides model true false 0 true\nposter unmapped false false 0\n"
+              "strip external bg true 0 true 0 true false false true 0 true true true 0 false\n"
+              "keep official skin bg false 6044\nstrip official plain bg true 0\n"
+              "keep explicit poster bg false 5997\nkeep unmapped bg false 5512\n"
               "visual refresh callback registered true\nvisual refresh updates active view 1 true\n"
               "visual refresh updates controls and icons 3 1 1 1 1 0\n"
               "visual refresh drops closed view 1 3 1 1 1 1 0\n"

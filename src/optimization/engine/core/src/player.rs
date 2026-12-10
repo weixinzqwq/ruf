@@ -2479,7 +2479,7 @@ impl Player {
                         .intersects(&stage.view_bounds());
                     let binding = bitmap.resolve_spine_binding(&gc_root.library, allow_pet);
                     let native = visible && spine_enabled && binding.as_ref().is_some_and(|(url, req, class_binding)| {
-                        this.native_spine.active(url, req, class_binding)
+                        this.native_spine.bypass_host_cache(url, req, class_binding)
                     });
                     if native || spine_changed {
                         bitmap.invalidate_cached_bitmap();

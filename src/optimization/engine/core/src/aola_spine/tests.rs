@@ -259,6 +259,8 @@ fn waiting(manager: &mut NativeSpineManager, req: &SpineRequest, epochs: Epochs)
     manager.entries.insert(
         req.key.clone(),
         Entry {
+            started_at: Instant::now(),
+            hide_expired: false,
             epochs,
             battle: req.is_battle,
             poster: req.poster(),
@@ -367,11 +369,13 @@ fn render_thread_checks_final_epochs_and_only_trims_battle() {
         indices: 12,
     });
     check_draw_color_transforms(&mut m, url, &pet, &host);
+    let previous = crate::wx_observer::morph_rule_snapshot();
+    check_pending_draws(&mut r);
+    check_battle_prewarm_and_retention(&mut nav, &mut r);
     aola_h5_pet::set_enabled(false);
     m.begin_render(&mut nav, &mut r);
     assert!(m.entries.is_empty());
     assert_eq!(m.stats.resident_bytes + m.stats.reserved_bytes, 0);
-    let previous = crate::wx_observer::morph_rule_snapshot();
     let target = ModelRef::parse("aoqi:7600@static").unwrap();
     crate::wx_observer::publish_morph_rules(crate::wx_observer::MorphRuleSnapshot {
         enabled: true, custom_poster_map: [(82,target.clone()), (4,ModelRef::parse("custom:skin").unwrap())].into(),
@@ -397,6 +401,169 @@ fn render_thread_checks_final_epochs_and_only_trims_battle() {
     m.begin_render(&mut nav, &mut r);
     assert!(m.entries.contains_key(&poster.key));
     crate::wx_observer::publish_morph_rules((*previous).clone());
+}
+
+fn check_pending_draws(renderer: &mut dyn RenderBackend) {
+    let url = "official";
+    let mut m = NativeSpineManager::default();
+    m.stats.enabled = true;
+    m.sources.insert(url.into(), (Source::Official, 1));
+    let host = resolve_class_binding("PetMovie5336_0").unwrap();
+    let mut pet = request(5336, false);
+    let draw = |m: &mut NativeSpineManager, pet: &SpineRequest| {
+        let mut commands = CommandList::new();
+        let hidden = m.draw(url, pet, &host, (32, 32), || None, 1,
+            ruffle_render::matrix::Matrix::IDENTITY, &mut commands, Transform::default());
+        assert!(commands.is_empty());
+        hidden
+    };
+    let epochs = pet.current_epochs().unwrap();
+    for target in [ModelRef::Aola(5336), ModelRef::Aola(6044), ModelRef::parse("aoqi:7543").unwrap()] {
+        let cross_target = target != ModelRef::Aola(5336);
+        pet.key.target = target;
+        m.limits = None;
+        assert!(!draw(&mut m, &pet));
+        assert!(m.wanted.is_empty() && m.pending_since.is_empty());
+        m.limits = Some(TexturedMeshLimits { vertices: 8, indices: 12 });
+        assert_eq!(draw(&mut m, &pet), cross_target); // Queued on this draw.
+        assert_eq!(m.bypass_host_cache(url, &pet, &host), cross_target);
+        assert!(m.wanted.remove(&pet.key).is_some());
+        waiting(&mut m, &pet, epochs);
+        m.entries.get_mut(&pet.key).unwrap().state = State::Loading;
+        assert_eq!(draw(&mut m, &pet), cross_target);
+        m.receive(PendingSpineAsset { request: pet.clone(), epochs, result: Ok(asset()) });
+        assert_eq!(draw(&mut m, &pet), cross_target);
+        m.admit(&pet.key, 64);
+        assert!(!m.upload(renderer, 1));
+        assert_eq!(draw(&mut m, &pet), cross_target);
+        if cross_target {
+            let elapsed = Instant::now() - aola_h5_pet::pending_hide_timeout() - Duration::from_millis(1);
+            m.pending_since.insert(pet.key.clone(), elapsed);
+            assert!(!m.bypass_host_cache(url, &pet, &host));
+            assert!(!draw(&mut m, &pet));
+        }
+        assert!(m.upload(renderer, 1));
+        assert!(m.pending_since.is_empty());
+        assert!(m.bypass_host_cache(url, &pet, &host));
+        check_draw_color_transforms(&mut m, url, &pet, &host);
+        m.remove(&pet.key);
+    }
+    // A slow fetch can start before the first visible host. Give that host its own window.
+    let mut nav = crate::backend::navigator::NullNavigatorBackend::new();
+    m.begin_render(&mut nav, renderer);
+    m.limits = Some(TexturedMeshLimits { vertices: 8, indices: 12 });
+    waiting(&mut m, &pet, epochs);
+    let elapsed = Instant::now() - aola_h5_pet::pending_hide_timeout() - Duration::from_millis(1);
+    let entry = m.entries.get_mut(&pet.key).unwrap();
+    entry.state = State::Loading;
+    entry.started_at = elapsed;
+    assert!(draw(&mut m, &pet));
+    m.pending_since.insert(pet.key.clone(), elapsed);
+    assert!(m.begin_render(&mut nav, renderer));
+    m.limits = Some(TexturedMeshLimits { vertices: 8, indices: 12 });
+    assert!(!draw(&mut m, &pet));
+    assert!(m.pending_since.is_empty());
+
+    for error in [LoadError::CpuBudget, LoadError::UnsupportedVersion] {
+        waiting(&mut m, &pet, epochs);
+        m.entries.get_mut(&pet.key).unwrap().state = State::Loading;
+        assert!(draw(&mut m, &pet));
+        m.receive(PendingSpineAsset { request: pet.clone(), epochs, result: Err(error) });
+        assert!(!draw(&mut m, &pet));
+        assert!(m.pending_since.is_empty());
+    }
+    waiting(&mut m, &pet, epochs);
+    assert!(draw(&mut m, &pet));
+    m.admit(&pet.key, 63);
+    assert!(!draw(&mut m, &pet));
+    assert!(m.pending_since.is_empty());
+}
+
+fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: &mut dyn RenderBackend) {
+    let target = ModelRef::parse("aoqi:6592@scene").unwrap();
+    crate::wx_observer::publish_morph_rules(crate::wx_observer::MorphRuleSnapshot {
+        enabled: true,
+        spine_battle_map: (10000..10500).map(|id| (id, target.clone())).collect(),
+        ..Default::default()
+    });
+    let mut m = NativeSpineManager::default();
+    m.begin_render(nav, renderer);
+    m.limits = Some(TexturedMeshLimits { vertices: 8, indices: 12 });
+    m.sources.insert("official".into(), (Source::Official, 1));
+    let view = |m: &mut NativeSpineManager, id| {
+        let pet = request(id, false);
+        let host = resolve_class_binding(&format!("PetMovie{id}_0")).unwrap();
+        m.active("official", &pet, &host);
+    };
+    assert!(m.entries.is_empty() && m.wanted.is_empty());
+    view(&mut m, 9999);
+    m.stats.reserved_bytes = aola_h5_pet::gpu_budget() * 7 / 10 + 1;
+    view(&mut m, 10000);
+    assert!(m.wanted.values().all(|(req, _)| !req.is_battle));
+    m.stats.reserved_bytes = 0;
+    for id in 10000..10008 {
+        view(&mut m, id);
+        view(&mut m, id);
+    }
+    let battle_count = |m: &NativeSpineManager| m.wanted.values().filter(|(req, _)| req.is_battle).count();
+    assert_eq!(battle_count(&m), 6);
+    let epochs = Epochs::current(true).unwrap();
+    for id in 10000..10008 {
+        let battle = request(id, true);
+        assert_eq!(m.wanted.remove(&battle.key).is_some(), id < 10006);
+        waiting(&mut m, &battle, epochs);
+        m.admit(&battle.key, 1024);
+        assert!(m.upload(renderer, 2));
+        m.entries.get_mut(&battle.key).unwrap().last_used_frame = u64::from(id);
+    }
+    view(&mut m, 10008);
+    assert_eq!(battle_count(&m), 0);
+    // A warm texture carries Flash host registrations only until the next boundary.
+    let newest = request(10007, true);
+    let host = resolve_class_binding("pet10007_1_2_0").unwrap();
+    let draw_battle = |m: &mut NativeSpineManager| {
+        let mut commands = CommandList::new();
+        assert!(m.draw("official", &newest, &host, (32, 32), || None, 17,
+            ruffle_render::matrix::Matrix::IDENTITY, &mut commands, Transform::default()));
+        assert!(!commands.is_empty());
+    };
+    m.frame = 10007;
+    draw_battle(&mut m);
+    for (id, upload_pages) in [(9999, 2), (10008, 1), (10009, 0)] {
+        let battle = request(id, true);
+        waiting(&mut m, &battle, epochs);
+        if upload_pages > 0 {
+            m.admit(&battle.key, 1024);
+            m.upload(renderer, upload_pages);
+        }
+    }
+    let uploads = m.stats.uploaded_pages;
+    for boundary in [aola_h5_pet::on_battle_exit as fn(), aola_h5_pet::on_battle_enter] {
+        boundary();
+        assert!(m.begin_render(nav, renderer));
+        assert_eq!(m.entries.len(), 6);
+        assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (6 * 64, 0));
+        for id in 10002..10008 {
+            let e = &m.entries[&request(id, true).key];
+            assert_eq!(Some(e.epochs), Epochs::current(true));
+            assert!(matches!(&e.state, State::Admitted(gpu) if gpu.targets.is_empty()));
+        }
+        m.limits = Some(TexturedMeshLimits { vertices: 8, indices: 12 });
+        draw_battle(&mut m);
+        assert_eq!(m.stats.uploaded_pages, uploads);
+    }
+    let mut rules = (*crate::wx_observer::morph_rule_snapshot()).clone();
+    rules.spine_battle_map.remove(&10002);
+    rules.spine_battle_map.insert(10003, ModelRef::Aola(6044));
+    crate::wx_observer::publish_morph_rules(rules);
+    aola_h5_pet::on_battle_exit();
+    m.begin_render(nav, renderer);
+    assert_eq!(m.entries.len(), 4);
+    assert!(m.entries.keys().all(|key| (10004..10008).contains(&key.source_id().unwrap())));
+    aola_h5_pet::set_enabled(false);
+    m.begin_render(nav, renderer);
+    assert!(m.entries.is_empty());
+    assert_eq!(m.stats.resident_bytes + m.stats.reserved_bytes, 0);
 }
 
 // Use the admitted model above so only one test mutates the global toggle and epochs.

@@ -58,7 +58,7 @@ impl Resource {
     fn presentation_markers(self) -> &'static [&'static [u8]] {
         match self {
             Self::Battle => &BATTLE_PRESENTATION_MARKERS,
-            Self::Backpack => &[b"aolaWxBackpackTarget", b"aola/tools/WxBackpackMorph/smooth-v1\0"],
+            Self::Backpack => &[b"aolaWxBackpackTarget", b"aolaWxHasBackpackMorph", b"aola/tools/WxBackpackMorph/smooth-v1\0"],
             Self::Control => &[b"aola.tools.WxGameUiDomain\0"],
             Self::Start => &[b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"],
             Self::Notice => &[],
@@ -526,8 +526,9 @@ mod tests {
         for current in [false, true] {
             let mut candidate = movie(2);
             let end = candidate.split_off(candidate.len() - 4);
-            let marker_count = if current { 2 } else { 1 };
-            for marker in &resource.presentation_markers()[..marker_count] {
+            let markers = resource.presentation_markers();
+            let marker_count = if current { markers.len() } else { markers.len() - 1 };
+            for marker in &markers[..marker_count] {
                 let label = marker.strip_suffix(b"\0").unwrap_or(marker);
                 let tag = (43 << 6) | (label.len() + 1) as u16;
                 candidate.extend_from_slice(&tag.to_le_bytes());

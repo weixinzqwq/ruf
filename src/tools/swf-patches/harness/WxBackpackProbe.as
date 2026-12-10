@@ -40,8 +40,8 @@ package {
             var button:PosterButton = new PosterButton();
             button.visible = false;
             ModelHost.externalPoster = "aoqi:7600@static";
-            trace("poster buttons", helper.customPosterTarget(pet), helper.posterButton(pet, button), button.visible, button.recordedFrame);
-            trace("poster open", helper.posterOpen(pet), helper.showPetModel(true,null,pet), helper.mountPoster(pet,bg), bg.getChildAt(0).name);
+            trace("poster buttons", helper.customPosterTarget(pet), helper.posterButton(null, pet, button), button.visible, button.recordedFrame);
+            trace("poster open", helper.posterOpen(pet), helper.showPetModel(true,null,pet), helper.mountPoster(null, pet, bg), bg.getChildAt(0).name);
             var bitmap:Object = bg.getChildAt(0);
             var data:Object = bitmap.bitmapData;
             helper.beginBackground(bg);
@@ -49,17 +49,18 @@ package {
             try { data.getPixel(0,0); } catch (error:Error) { disposed = true; }
             trace("poster pixels disposed", disposed);
             helper.clickPoster(pet,false);
-            helper.posterButton(pet, button);
-            trace("poster closed", button.recordedFrame, helper.mountPoster(pet,bg), bg.numChildren, bitmap.bitmapData == null, helper.showPetModel(false,null,pet));
+            helper.posterButton(null, pet, button);
+            trace("poster closed", button.recordedFrame, helper.mountPoster(null, pet, bg), bg.numChildren, bitmap.bitmapData == null, helper.showPetModel(false,null,pet));
             helper.clickPoster(pet,true);
-            trace("poster reopened", helper.mountPoster(pet,bg), bg.numChildren,
+            trace("poster reopened", helper.mountPoster(null, pet, bg), bg.numChildren,
                 PetPackageEventDispatcher.events.join(","));
             var icon:Sprite = new Sprite();
             trace("poster hides model", helper.posterIconOpen(false,null,pet,icon), icon.visible,
-                helper.useDIYBackground(32,null,pet), helper.posterIntroInfo({hasPreMovie:true},pet) == null);
+                helper.useDIYBackground(32,null,pet), helper.posterIntroInfo({hasPreMovie:true},null,pet) == null);
             helper.clearPoster();
             ModelHost.externalPoster = "";
-            trace("poster unmapped", helper.mountPoster(pet,bg), helper.posterButton(pet,button), bg.numChildren);
+            trace("poster unmapped", helper.mountPoster(null, pet, bg), helper.posterButton(null, pet, button), bg.numChildren);
+            checkStripSourceBackground(helper);
             checkVisualRefresh(helper, sub);
             checkBackgroundLifetime(helper);
             checkVoiceRouting(helper);
@@ -88,6 +89,48 @@ package {
             checkScale(helper, "unexpected hierarchy", 5336, 6044, 2, 1, false);
             ModelHost.available = false;
             checkScale(helper, "missing host keeps scale", 6044, 5336, 2, 0.3);
+        }
+
+        private function checkStripSourceBackground(helper:Object):void {
+            var pet:Object = {viewId: 5512, specialSkinId: 0};
+            var bg:Sprite = new Sprite();
+            var icon:Sprite = new Sprite();
+            var button:PosterButton = new PosterButton();
+            button.visible = true;
+            var service:Object = {
+                getPetSkinInfoBySkinId: function(id:uint):Object {
+                    return id == 5512 || id == 5997 || id == 6044 ? {skinId: id, showPet: false} : null;
+                }
+            };
+            ModelHost.posterTarget = 0;
+            ModelHost.backpackTarget = 0;
+            ModelHost.hasBackpackMorph = true;
+            var introCleared:Boolean = false;
+            trace("strip external bg",
+                helper.suppressSourceVisual(service, pet),
+                helper.skinVisualId(5512, service, pet),
+                helper.mountPoster(service, pet, bg),
+                bg.numChildren,
+                helper.posterButton(service, pet, button),
+                button.visible,
+                helper.posterIconOpen(true, service, pet, icon),
+                helper.showPetModel(false, service, pet),
+                helper.useDIYBackground(32, service, pet),
+                helper.posterIntroInfo({hasPreMovie: true}, service, pet) == null,
+                helper.skipPosterIntro(service, pet, function():void { introCleared = true; }),
+                introCleared,
+                helper.preMovieSkinId(5512, service, pet),
+                helper.showTalkButton(true, service, pet));
+            ModelHost.backpackTarget = 6044;
+            trace("keep official skin bg", helper.suppressSourceVisual(service, pet), helper.skinVisualId(5512, service, pet));
+            ModelHost.backpackTarget = 6000;
+            trace("strip official plain bg", helper.suppressSourceVisual(service, pet), helper.skinVisualId(5512, service, pet));
+            ModelHost.backpackTarget = 0;
+            ModelHost.posterTarget = 5997;
+            trace("keep explicit poster bg", helper.suppressSourceVisual(service, pet), helper.skinVisualId(5512, service, pet));
+            ModelHost.posterTarget = 0;
+            ModelHost.hasBackpackMorph = false;
+            trace("keep unmapped bg", helper.suppressSourceVisual(service, pet), helper.skinVisualId(5512, service, pet));
         }
 
         private function checkVisualSkin(helper:Object):void {
@@ -341,6 +384,7 @@ package probe {
         public static var simplifyListEffects:Boolean;
         public static var revision:* = 0;
         public static var backpackTarget:int = 0;
+        public static var hasBackpackMorph:Boolean = false;
         public static var externalPoster:String = "";
         public static var posterTarget:int = 0;
         public static var confirmedTarget:int = 0;
@@ -355,6 +399,7 @@ package probe {
 
         public static function call(name:String, source:int = 0, skin:int = 0, confirmed:int = 0):* {
             if (name == "aolaWxBackpackListEffectsSimplified") return simplifyListEffects;
+            if (name == "aolaWxHasBackpackMorph") return hasBackpackMorph;
             if (name == "aolaWxCustomPosterTarget") return source == 7 && skin == 11 ? externalPoster : "";
             if (name == "aolaWxMorphRevision") return revision;
             if (name == "aolaWxBackpackTarget") {

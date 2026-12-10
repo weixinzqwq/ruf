@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 // Bit zero publishes effective enablement in the same atomic word as its epoch.
 static TOGGLE_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -117,8 +118,21 @@ pub(crate) fn uploads_per_frame() -> usize {
             .ok()
             .and_then(|v| v.parse().ok())
             .filter(|v| *v > 0)
-            .unwrap_or(1)
+            .unwrap_or(2)
     })
+}
+
+pub(crate) fn pending_hide_timeout() -> Duration {
+    static TIMEOUT: OnceLock<Duration> = OnceLock::new();
+    *TIMEOUT.get_or_init(|| Duration::from_millis(
+        std::env::var("AOLA_SPINE_PENDING_HIDE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500)
+    ))
+}
+
+pub(crate) fn retained_battle_models() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| std::env::var("AOLA_SPINE_RETAINED_BATTLE_MODELS")
+        .ok().and_then(|v| v.parse().ok()).unwrap_or(6))
 }
 
 fn mib_from_env(name: &str, default: u64) -> u64 {

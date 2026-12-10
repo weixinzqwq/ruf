@@ -142,6 +142,7 @@ pub struct ToolsHost {
     event_sequence: u64,
     background_revision: u32,
     visual_morph_revision: u64,
+    visual_spine_generation: Option<u64>,
     backpack_list_effects_simplified: bool,
     next_native_auto_sample: Instant,
     frame_rate_path: PathBuf,
@@ -280,7 +281,7 @@ impl ToolsHost {
         let panel_ui = PanelUi::new(root.join("wx-webview"), instance, proxy)?;
         Ok(Self { input: None, panel_ui, toolbar, parent,
             ready: 0, last_request: 0, session: None, event_sequence: 0,
-            background_revision: 0, visual_morph_revision: 0, backpack_list_effects_simplified: false,
+            background_revision: 0, visual_morph_revision: 0, visual_spine_generation: None, backpack_list_effects_simplified: false,
             services: ToolsService::new(root.clone()),
             next_native_auto_sample: Instant::now(),
             frame_rate_path: root.join(FRAME_RATE_FILE), changed_frame_rate: None,
@@ -396,11 +397,15 @@ impl ToolsHost {
             }
         }
         let visual_revision = ruffle_core::wx_observer::morph_rule_snapshot().revision;
-        if visual_revision != self.visual_morph_revision && !crate::wx_services::in_battle()
+        let spine_generation = ruffle_core::aola_h5_pet::generation();
+        if (visual_revision != self.visual_morph_revision
+            || spine_generation != self.visual_spine_generation)
+            && !crate::wx_services::in_battle()
             && let Some(mut movie) = player.get()
         {
             movie.try_call_internal_interface("onAolaWxVisualRefresh", []);
             self.visual_morph_revision = visual_revision;
+            self.visual_spine_generation = spine_generation;
         }
         let simplify_list = crate::wx_features::backpack_list_effects_simplified();
         if simplify_list != self.backpack_list_effects_simplified && let Some(mut movie) = player.get() {

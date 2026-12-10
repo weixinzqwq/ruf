@@ -47,7 +47,7 @@ PATCH_MARKERS = {
         b"aolaSkipPetSwitchAnimations", b"aolaWxBattleTarget", b"loadCompleteBurst",
         b"mmo.loader.scheduler.ResDomain",
     ),
-    "backpack": (b"aolaWxBackpackTarget", b"aolaWxCustomPosterTarget", BACKPACK_HELPER_TAG),
+    "backpack": (b"aolaWxBackpackTarget", b"aolaWxCustomPosterTarget", b"aolaWxHasBackpackMorph", BACKPACK_HELPER_TAG),
     "start": (b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"),
     "control": (b"aola.tools.WxGameUiDomain\0",),
 }

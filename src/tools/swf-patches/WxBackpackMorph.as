@@ -104,11 +104,11 @@ package aola.tools {
             return true;
         }
 
-        public static function visualSkinId(service:Object, viewId:uint, sourceSkinId:uint):uint {
-            if (!ExternalInterface.available || !service || !viewId) return sourceSkinId;
+        private static function mappedOfficialSkinId(service:Object, viewId:uint, sourceSkinId:uint):uint {
+            if (!ExternalInterface.available || !service || !viewId) return 0;
             try {
                 var candidate:uint = uint(ExternalInterface.call("aolaWxVisualSkinId", viewId, sourceSkinId));
-                if (candidate) return service.getPetSkinInfoBySkinId(candidate) ? candidate : sourceSkinId;
+                if (candidate) return service.getPetSkinInfoBySkinId(candidate) ? candidate : 0;
                 candidate = uint(ExternalInterface.call("aolaWxBackpackTarget", viewId));
                 if (candidate && service.getPetSkinInfoBySkinId(candidate)) {
                     var confirmed:uint = uint(ExternalInterface.call(
@@ -117,7 +117,33 @@ package aola.tools {
                 }
             } catch (error:Error) {
             }
-            return sourceSkinId;
+            return 0;
+        }
+
+        public static function visualSkinId(service:Object, viewId:uint, sourceSkinId:uint):uint {
+            var mapped:uint = mappedOfficialSkinId(service, viewId, sourceSkinId);
+            return mapped ? mapped : sourceSkinId;
+        }
+
+        public static function suppressSourceVisual(service:Object, pet:Object):Boolean {
+            if (!pet || !ExternalInterface.available || customPosterTarget(pet)) return false;
+            if (service && mappedOfficialSkinId(service, pet.viewId, sourceSkinId(pet)) > 0) return false;
+            try {
+                return ExternalInterface.call("aolaWxHasBackpackMorph", pet.viewId) === true;
+            } catch (error:Error) {
+                return false;
+            }
+        }
+
+        public static function skipSourceVisual(service:Object, pet:Object):Boolean {
+            return Boolean(customPosterTarget(pet)) || suppressSourceVisual(service, pet);
+        }
+
+        public static function skinVisualId(sourceSkinId:uint, service:Object, pet:Object):uint {
+            if (!pet || !service || !ExternalInterface.available) return sourceSkinId;
+            var mapped:uint = mappedOfficialSkinId(service, pet.viewId, sourceSkinId);
+            if (mapped) return mapped;
+            return suppressSourceVisual(service, pet) ? 0 : sourceSkinId;
         }
 
         private static var poster:Bitmap;
@@ -157,11 +183,17 @@ package aola.tools {
             return true;
         }
 
-        public static function posterButton(pet:Object, button:MovieClip):Boolean {
-            if (!customPosterTarget(pet)) return false;
-            button.visible = true;
-            button.gotoAndStop(posterOpen(pet) ? 2 : 1);
-            return true;
+        public static function posterButton(service:Object, pet:Object, button:MovieClip):Boolean {
+            if (customPosterTarget(pet)) {
+                button.visible = true;
+                button.gotoAndStop(posterOpen(pet) ? 2 : 1);
+                return true;
+            }
+            if (suppressSourceVisual(service, pet)) {
+                button.visible = false;
+                return true;
+            }
+            return false;
         }
 
         public static function clearPoster():void {
@@ -173,33 +205,42 @@ package aola.tools {
             poster = null;
         }
 
-        public static function mountPoster(pet:Object, bg:DisplayObjectContainer):Boolean {
-            if (!customPosterTarget(pet)) return false;
-            if (posterOpen(pet)) {
-                clearPoster();
-                poster = new Bitmap(new BitmapData(960,560,true,0));
-                poster.name = "__aola_wx_poster__" + pet.viewId + "__" + sourceSkinId(pet);
-                poster.scrollRect = new Rectangle(0, 0, 960, 560);
-                bg.addChild(poster);
+        public static function mountPoster(service:Object, pet:Object, bg:DisplayObjectContainer):Boolean {
+            if (customPosterTarget(pet)) {
+                if (posterOpen(pet)) {
+                    clearPoster();
+                    poster = new Bitmap(new BitmapData(960,560,true,0));
+                    poster.name = "__aola_wx_poster__" + pet.viewId + "__" + sourceSkinId(pet);
+                    poster.scrollRect = new Rectangle(0, 0, 960, 560);
+                    bg.addChild(poster);
+                }
+                return true;
             }
-            return true;
+            if (suppressSourceVisual(service, pet)) {
+                clearPoster();
+                return true;
+            }
+            return false;
         }
 
-        public static function skipPosterIntro(pet:Object, callback:Function):Boolean {
-            if (!customPosterTarget(pet)) return false;
+        public static function skipPosterIntro(service:Object, pet:Object, callback:Function):Boolean {
+            if (!skipSourceVisual(service, pet)) return false;
             if (callback != null) callback();
             return true;
         }
 
         public static function posterIconOpen(original:Boolean, service:Object, pet:Object, container:DisplayObject):Boolean {
-            if (!customPosterTarget(pet)) return packageOpen(original, service, pet, false);
-            var open:Boolean = posterOpen(pet);
-            if (open) container.visible = false;
-            return open;
+            if (customPosterTarget(pet)) {
+                var open:Boolean = posterOpen(pet);
+                if (open) container.visible = false;
+                return open;
+            }
+            if (suppressSourceVisual(service, pet)) return false;
+            return packageOpen(original, service, pet, false);
         }
 
-        public static function posterIntroInfo(info:Object, pet:Object):Object {
-            return customPosterTarget(pet) ? null : info;
+        public static function posterIntroInfo(info:Object, service:Object, pet:Object):Object {
+            return skipSourceVisual(service, pet) ? null : info;
         }
 
         public static function sourceSkinId(pet:Object):uint {
@@ -209,6 +250,7 @@ package aola.tools {
         public static function packageOpen(original:Boolean, service:Object, pet:Object,
                                            openWhenMapped:Boolean):Boolean {
             if (customPosterTarget(pet)) return posterOpen(pet);
+            if (suppressSourceVisual(service, pet)) return false;
             var skinId:uint = sourceSkinId(pet);
             return visualSkinId(service, pet.viewId, skinId) == skinId ? original : openWhenMapped;
         }
@@ -218,22 +260,26 @@ package aola.tools {
         }
 
         public static function preMovieSkinId(original:uint, service:Object, pet:Object):uint {
+            if (suppressSourceVisual(service, pet)) return 0;
             var source:uint = sourceSkinId(pet);
             var mapped:uint = visualSkinId(service, pet.viewId, source);
             return mapped == source ? original : mapped;
         }
 
         public static function useDIYBackground(original:int, service:Object, pet:Object):int {
-            if (customPosterTarget(pet)) return 0;
+            if (skipSourceVisual(service, pet)) return 0;
             var skinId:uint = sourceSkinId(pet);
             return visualSkinId(service, pet.viewId, skinId) == skinId ? original : 0;
         }
 
         public static function showPetModel(original:Boolean, service:Object, pet:Object):Boolean {
             if (customPosterTarget(pet)) return !posterOpen(pet);
+            if (suppressSourceVisual(service, pet)) return true;
             var id:uint = sourceSkinId(pet);
             var mapped:uint = visualSkinId(service, pet.viewId, id);
-            return id == mapped ? original : service.getPetSkinInfoBySkinId(mapped).showPet;
+            if (id == mapped) return original;
+            var info:Object = service.getPetSkinInfoBySkinId(mapped);
+            return info ? Boolean(info.showPet) : true;
         }
 
         public static function hideModelAfterMappedPreMovie(service:Object, pet:Object):Boolean {
@@ -348,10 +394,12 @@ package aola.tools {
         }
 
         public static function showTalkButton(original:Boolean, service:Object, pet:Object):Boolean {
-            if (!original) return false;
+            if (!original || suppressSourceVisual(service, pet)) return false;
             var id:uint = sourceSkinId(pet);
             var mapped:uint = visualSkinId(service, pet.viewId, id);
-            return mapped == id || !service.getPetSkinInfoBySkinId(mapped).unlockTalkItemId;
+            if (mapped == id) return true;
+            var info:Object = service.getPetSkinInfoBySkinId(mapped);
+            return info && !info.unlockTalkItemId;
         }
 
         public static function playTalk(service:Object, skinId:uint):void {

@@ -84,6 +84,12 @@ pub struct AssetKey {
     pub target: ModelRef,
 }
 
+impl AssetKey {
+    fn source_id(&self) -> Option<u32> {
+        self.spine_key.split_once(':')?.1.parse().ok()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LocalModelSlot { Backpack, Battle, Poster }
 
@@ -368,10 +374,12 @@ pub(crate) struct NativeSpineManager {
     posters_enabled: bool,
     frame: u64,
     visual_epoch: u64,
+    battle_epochs: Option<Epochs>,
     sources: HashMap<String, (Source, u64)>,
     group_sources: HashMap<(String, Option<u8>), (Source, u64)>,
     entries: HashMap<AssetKey, Entry>,
     wanted: HashMap<AssetKey, (SpineRequest, Epochs)>,
+    pending_since: HashMap<AssetKey, Instant>,
     scratch: EvalScratch,
     limits: Option<TexturedMeshLimits>,
     profiling: bool,
@@ -382,6 +390,8 @@ pub(crate) struct NativeSpineManager {
 }
 
 struct Entry {
+    started_at: Instant,
+    hide_expired: bool,
     poster: bool,
     epochs: Epochs,
     battle: bool,
@@ -423,6 +433,13 @@ impl Entry {
 }
 
 impl SpineRequest {
+    fn is_cross_target(&self) -> bool {
+        match self.key.target {
+            ModelRef::External { .. } => true,
+            ModelRef::Aola(target) => self.key.source_id().is_some_and(|id| id != target),
+        }
+    }
+
     fn poster(&self) -> bool {
         matches!(self.source, SpineSourceSpec::LocalModel { slot: LocalModelSlot::Poster, .. })
     }
@@ -500,9 +517,13 @@ impl NativeSpineManager {
                 State::Retry(Instant::now() + Duration::from_secs(30))
             }
         };
+        if !matches!(entry.state, State::Waiting(_)) {
+            self.pending_since.remove(&pending.request.key);
+        }
     }
 
     fn remove(&mut self, key: &AssetKey) {
+        self.pending_since.remove(key);
         if let Some(Entry {
             state: State::Admitted(gpu),
             ..
@@ -524,6 +545,7 @@ impl NativeSpineManager {
         let group = asset.pages.iter().map(|p| p.rgba.len() as u64).sum::<u64>();
         if group > budget {
             self.entries.get_mut(key).unwrap().state = State::ExceedsBudget;
+            self.pending_since.remove(key);
             self.stats.fallback_exceeds_budget += 1;
             return;
         }
@@ -580,6 +602,7 @@ impl NativeSpineManager {
                         self.stats.resident_bytes += bytes;
                         self.stats.uploaded_pages += 1;
                         if gpu.asset.pages.is_empty() {
+                            self.pending_since.remove(key);
                             changed = true;
                             gpu.since = Instant::now();
                         }
@@ -593,6 +616,7 @@ impl NativeSpineManager {
             }
         }
         for key in errors {
+            self.pending_since.remove(&key);
             let entry = &mut self.entries.get_mut(&key).unwrap();
             if let State::Admitted(gpu) = std::mem::replace(&mut entry.state, State::Failed) {
                 self.stats.reserved_bytes -= gpu.reserved;
@@ -644,9 +668,85 @@ impl NativeSpineManager {
             return false;
         }
         self.needed(req);
+        if !req.is_battle && !req.poster() && self.stats.enabled {
+            self.prewarm_battle(req);
+        }
         self.entries
             .get(&req.key)
             .is_some_and(|e| matches!(&e.state,State::Admitted(g) if g.asset.pages.is_empty()))
+    }
+
+    // Some(false) counts a pending draw that should still show Flash (same pet or timed out).
+    fn pending_draw(&mut self, source: Source, req: &SpineRequest) -> Option<bool> {
+        if source != Source::Official || self.limits.is_none()
+            || !(self.stats.enabled || req.poster() && self.posters_enabled)
+        {
+            return None;
+        }
+        if let Some(entry) = self.entries.get(&req.key) {
+            if Some(entry.epochs) != req.current_epochs() || !matches!(entry.state,
+                State::Loading | State::Waiting(_) | State::Admitted(_))
+            {
+                return None;
+            }
+            if entry.hide_expired { return Some(false); }
+        } else {
+            let (_, epochs) = self.wanted.get(&req.key)?;
+            if Some(*epochs) != req.current_epochs() { return None; }
+        }
+        let timeout = aola_h5_pet::pending_hide_timeout();
+        if timeout.is_zero() || !req.is_cross_target() {
+            return Some(false);
+        }
+        let since = self.pending_since.entry(req.key.clone()).or_insert_with(Instant::now);
+        Some(since.elapsed() <= timeout)
+    }
+
+    pub fn bypass_host_cache(&mut self, url: &str, req: &SpineRequest, binding: &ClassBinding) -> bool {
+        self.active(url, req, binding)
+            || self.pending_draw(self.source_for(url, binding), req) == Some(true)
+    }
+
+    fn prewarm_battle(&mut self, backpack: &SpineRequest) {
+        let Some(source) = backpack.key.source_id() else { return };
+        let rules = crate::wx_observer::morph_rule_snapshot();
+        if !rules.enabled || !matches!(rules.spine_battle_map.get(&source), Some(ModelRef::External { .. })) {
+            return;
+        }
+        let used = self.stats.resident_bytes + self.stats.reserved_bytes;
+        if u128::from(used) * 100 >= u128::from(aola_h5_pet::gpu_budget()) * 70 {
+            return;
+        }
+        let battle = request_from_rules(true, source, Some("2"), &rules);
+        if self.entries.contains_key(&battle.key) || self.wanted.contains_key(&battle.key) {
+            return;
+        }
+        let count = self.entries.values().filter(|e| e.battle).count()
+            + self.wanted.values().filter(|(req, _)| req.is_battle).count();
+        if count < aola_h5_pet::retained_battle_models() {
+            self.needed(&battle);
+        }
+    }
+
+    fn trim_battle(&mut self, epochs: Epochs, rules: &crate::wx_observer::MorphRuleSnapshot) {
+        let mut battle: Vec<_> = self.entries.iter().filter(|(_, e)| e.battle).map(|(key, e)| {
+            let eligible = rules.enabled && e.epochs.toggle == epochs.toggle
+                && matches!(&e.state, State::Admitted(gpu) if gpu.asset.pages.is_empty())
+                && key.source_id().and_then(|id| rules.spine_battle_map.get(&id)) == Some(&key.target);
+            (key.clone(), eligible, e.last_used_frame, e.started_at)
+        }).collect();
+        battle.sort_unstable_by_key(|(_, eligible, frame, start)| std::cmp::Reverse((*eligible, *frame, *start)));
+        for (index, (key, eligible, _, _)) in battle.into_iter().enumerate() {
+            if eligible && index < aola_h5_pet::retained_battle_models() {
+                let e = self.entries.get_mut(&key).unwrap();
+                e.epochs = epochs;
+                if let State::Admitted(gpu) = &mut e.state {
+                    gpu.targets.clear();
+                }
+            } else {
+                self.remove(&key);
+            }
+        }
     }
 
     pub fn begin_render(
@@ -661,10 +761,18 @@ impl NativeSpineManager {
         self.frame += 1;
         self.limits = renderer.textured_mesh_limits();
         self.stats.enabled = aola_h5_pet::generation().is_some();
-        let rules = crate::wx_observer::morph_rule_snapshot();
-        self.posters_enabled = rules.enabled && !rules.custom_poster_map.is_empty() && !aola_h5_pet::forced_off();
         let clear = aola_h5_pet::PENDING_CLEAR_ALL_GPU.swap(false, Ordering::AcqRel);
         let trim = aola_h5_pet::PENDING_TRIM_BATTLE_GPU.swap(false, Ordering::AcqRel);
+        let battle_epochs = Epochs::current(true);
+        let rules = crate::wx_observer::morph_rule_snapshot();
+        self.posters_enabled = rules.enabled && !rules.custom_poster_map.is_empty() && !aola_h5_pet::forced_off();
+        let pending_before = self.pending_since.len();
+        if !clear && let Some(epochs) = battle_epochs
+            && (trim || self.battle_epochs != battle_epochs)
+        {
+            self.trim_battle(epochs, &rules);
+        }
+        self.battle_epochs = battle_epochs;
         let visual = aola_h5_pet::visual_epoch();
         let mut changed = self.visual_epoch != visual;
         self.visual_epoch = visual;
@@ -672,7 +780,7 @@ impl NativeSpineManager {
             .entries
             .iter()
             .filter(|(_, e)| {
-                (clear && !e.poster) || (trim && e.battle) || Some(e.epochs) != e.current_epochs()
+                (clear && !e.poster) || Some(e.epochs) != e.current_epochs()
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -754,6 +862,8 @@ impl NativeSpineManager {
                 self.entries.insert(
                     key,
                     Entry {
+                        started_at: Instant::now(),
+                        hide_expired: false,
                         epochs,
                         battle: req.is_battle,
                         poster: req.poster(),
@@ -777,6 +887,13 @@ impl NativeSpineManager {
             aola_h5_pet::invalidate_visuals();
             changed = true;
         }
+        // Repaint cached blank hosts on failure, cancellation and timeout as well as on upload.
+        self.pending_since.retain(|key, since| {
+            let Some(entry) = self.entries.get_mut(key) else { return false };
+            entry.hide_expired = since.elapsed() > aola_h5_pet::pending_hide_timeout();
+            !entry.hide_expired && self.limits.is_some()
+        });
+        changed |= self.pending_since.len() != pending_before;
         let previous_count = self.stats.loaded_models;
         self.stats.loaded_models = 0;
         self.stats.loaded_pages = 0;
@@ -807,15 +924,9 @@ impl NativeSpineManager {
             return false;
         }
         if !self.active(url, req, binding) {
-            if source == Source::Official
-                && self.entries.get(&req.key).is_none_or(|e| {
-                    matches!(
-                        &e.state,
-                        State::Loading | State::Waiting(_) | State::Admitted(_)
-                    )
-                })
-            {
+            if let Some(hide) = self.pending_draw(source, req) {
                 self.stats.fallback_pending_upload += 1;
+                return hide;
             }
             return false;
         }

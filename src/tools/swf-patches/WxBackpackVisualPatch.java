@@ -47,21 +47,28 @@ final class WxBackpackVisualPatch {
             PANEL + "inclusion.petdetailinfo:PetDetailBase", false);
         var pet = field(pdi);
         var mapped = visualId(service, pet);
+        var skinMapped = decorate("skinVisualId", 3, field(service), pet);
         var custom = call("customPosterTarget", 1, CallProperty, pet);
+        var suppress = call("suppressSourceVisual", 2, CallProperty, field(service), pet);
         inject(VIEW, "isHasBg", opcode(PushScope), true, 1,
-            join(custom, List.of(op(IfFalse, 2), op(PushTrue), op(ReturnValue))));
+            join(custom, List.of(op(IfFalse, 2), op(PushTrue), op(ReturnValue)),
+                suppress, List.of(op(IfFalse, 2), op(PushFalse), op(ReturnValue))));
         var open = call("posterOpen", 1, CallProperty, pet);
         int returnOpenSize = open.stream().mapToInt(i -> i.getBytes().length).sum() + 1;
         inject(VIEW, "isOpenHaiBao", opcode(PushScope), true, 1,
-            join(custom, List.of(op(IfFalse, returnOpenSize)), open, List.of(op(ReturnValue))));
+            join(custom, List.of(op(IfFalse, returnOpenSize)), open, List.of(op(ReturnValue)),
+                suppress, List.of(op(IfFalse, 2), op(PushFalse), op(ReturnValue))));
         inject(VIEW, "changeLabel", named(CallPropVoid, member(VIEW, "clearLabel")), true, 1,
-            handled(custom));
+            handled(call("skipSourceVisual", 2, CallProperty, field(service), pet)));
         inject(VIEW, "changeBg", named(CallPropVoid, member(VIEW, "clearBg")), true, 2,
-            handled(call("mountPoster", 2, CallProperty, pet, field(bg))), null);
+            handled(call("mountPoster", 3, CallProperty, field(service), pet, field(bg))), null);
         inject(VIEW, "showPreMovie", opcode(PushScope), true, 2,
-            handled(call("skipPosterIntro", 2, CallProperty, pet, List.of(op(GetLocal1)))), null);
+            handled(call("skipPosterIntro", 3, CallProperty, field(service), pet, List.of(op(GetLocal1)))), null);
 
-        for (String name : List.of("isHuandong", "refreshSkin", "isHasBg", "isOpenHaiBao", "changeLabel")) {
+        for (String name : List.of("isHuandong", "refreshSkin")) {
+            inject(VIEW, name, named(GetProperty, skin), true, 1, skinMapped);
+        }
+        for (String name : List.of("isHasBg", "isOpenHaiBao", "changeLabel")) {
             int count = name.equals("changeLabel") ? 3 : name.equals("isOpenHaiBao") ? 2 : 1;
             inject(VIEW, name, named(GetProperty, skin), true, count, mapped);
         }
@@ -70,7 +77,7 @@ final class WxBackpackVisualPatch {
         // A custom poster in NORMAL layout has no need for skin metadata or isGQPM.
         // Discard the pending skin service receiver and its numeric argument on that exit.
         inject(VIEW, "needShowBtn", named(GetProperty, skin), true, 2, null,
-            join(custom, List.of(op(IfFalse, 4), op(Pop), op(Pop), op(PushTrue), op(ReturnValue)), mapped));
+            join(custom, List.of(op(IfFalse, 4), op(Pop), op(Pop), op(PushTrue), op(ReturnValue)), skinMapped));
         inject(VIEW, "changeBg", named(GetProperty, skin), true, 5, mapped);
         var particle = body(VIEW, "changeBg").getCode().code.stream()
             .filter(opcode(NewFunction)).findFirst().orElseThrow();
@@ -144,7 +151,7 @@ final class WxBackpackVisualPatch {
         inject(DETAIL, "updatePetIcon", named(CallProperty, "isOpenPetPackageState"), true, 1,
             decorate("posterIconOpen", 4, field(service), pet, field(member(DETAIL, "_mcPetIconContainer"))));
         inject(DETAIL, "updatePetIcon", named(CallProperty, "getPetSkinInfoBySkinId"), true, 1,
-            decorate("posterIntroInfo", 2, pet));
+            decorate("posterIntroInfo", 3, field(service), pet));
         inject(DETAIL, "updatePetIcon", named(CallProperty, "needShowPetView"), true, 1,
             decorate("showPetModel", 3, field(service), pet));
         inject(DETAIL, "updatePetIcon", named(GetProperty, diyId), true, 1,
@@ -163,9 +170,9 @@ final class WxBackpackVisualPatch {
         int skin = member(CONTROLS, "skinId");
         int service = member(CONTROLS, "_skindataservice");
         var pet = field(member(CONTROLS, "pbi"));
-        var mapped = visualId(service, pet);
+        var skinMapped = decorate("skinVisualId", 3, field(service), pet);
         inject(CONTROLS, "updateHaiBaoState", opcode(PushScope), true, 1,
-            join(call("posterButton", 2, CallProperty, pet, field(member(CONTROLS, "mchaibao"))),
+            join(call("posterButton", 3, CallProperty, field(service), pet, field(member(CONTROLS, "mchaibao"))),
                 List.of(op(IfFalse, 2), op(PushUndefined), op(ReturnValue))));
         for (String method : List.of("tryOpenHaibao", "tryCloseHaibao")) {
             inject(CONTROLS, method, opcode(PushScope), true, 1,
@@ -173,7 +180,7 @@ final class WxBackpackVisualPatch {
                     List.of(op(method.equals("tryOpenHaibao") ? PushTrue : PushFalse)))));
         }
         for (String name : List.of("updateTalkBtn", "isHuanDongSkin", "isCaiDanSkin", "isInterSkin")) {
-            inject(CONTROLS, name, named(GetProperty, skin), true, name.equals("updateTalkBtn") ? 2 : 1, mapped);
+            inject(CONTROLS, name, named(GetProperty, skin), true, name.equals("updateTalkBtn") ? 2 : 1, skinMapped);
         }
         inject(CONTROLS, "isHasPreMv", named(GetProperty, viewId), true, 1,
             decorate("preMovieSkinId", 3, field(service), pet));

@@ -377,6 +377,21 @@ fn backpack_target(args: &[Value], rules: &ruffle_core::wx_observer::MorphRuleSn
         .unwrap_or_default()
 }
 
+fn has_backpack_morph(
+    args: &[Value],
+    rules: &ruffle_core::wx_observer::MorphRuleSnapshot,
+    spine_enabled: bool,
+) -> bool {
+    let [source] = arguments(args) else { return false };
+    if !rules.enabled { return false; }
+    let Some(source) = asset_id(source) else { return false };
+    match rules.spine_backpack_map.get(&source) {
+        Some(ruffle_core::wx_observer::ModelRef::Aola(target)) => *target != source,
+        Some(ruffle_core::wx_observer::ModelRef::External { .. }) => spine_enabled,
+        None => rules.backpack_map.get(&source).is_some_and(|&target| target != source),
+    }
+}
+
 fn battle_target(args: &[Value], rules: &ruffle_core::wx_observer::MorphRuleSnapshot) -> u32 {
     let [source, Value::Bool(is_own)] = arguments(args) else { return 0 };
     // The battle map already reflects the rules frozen for the current battle.
@@ -517,6 +532,16 @@ impl ExternalInterfaceProvider for AolaInterface {
             return Value::from(backpack_target(
                 args,
                 &ruffle_core::wx_observer::morph_rule_snapshot(),
+            ));
+        }
+        if name == "aolaWxHasBackpackMorph" {
+            if !crate::wx_host::enabled() {
+                return Value::Bool(false);
+            }
+            return Value::Bool(has_backpack_morph(
+                args,
+                &ruffle_core::wx_observer::morph_rule_snapshot(),
+                ruffle_core::aola_h5_pet::generation().is_some(),
             ));
         }
         if name == "aolaWxCustomPosterTarget" {
@@ -926,6 +951,29 @@ mod tests {
         assert_eq!(query(&rules, 5337, 0, Some(5999)), 5999);
         rules.enabled = false;
         assert_eq!(query(&rules, 5336, 1030, Some(6044)), 0);
+    }
+
+    #[test]
+    fn aola_has_backpack_morph_tracks_official_and_spine_external_targets() {
+        let mut rules = ruffle_core::wx_observer::MorphRuleSnapshot {
+            enabled: true,
+            backpack_map: [(5336, 6044)].into(),
+            spine_backpack_map: [
+                (5336, ruffle_core::wx_observer::ModelRef::Aola(6044)),
+                (5512, ruffle_core::wx_observer::ModelRef::parse("aoqi:7543").unwrap()),
+            ]
+            .into(),
+            battle_map: [(5507, 6044)].into(),
+            ..Default::default()
+        };
+        assert!(has_backpack_morph(&[Value::from(5336)], &rules, false));
+        assert!(has_backpack_morph(&[Value::from(5336)], &rules, true));
+        assert!(has_backpack_morph(&[Value::from(5512)], &rules, true));
+        assert!(!has_backpack_morph(&[Value::from(5512)], &rules, false));
+        assert!(!has_backpack_morph(&[Value::from(5507)], &rules, true));
+        rules.enabled = false;
+        assert!(!has_backpack_morph(&[Value::from(5336)], &rules, true));
+        assert!(!has_backpack_morph(&[Value::from(5512)], &rules, true));
     }
 
     #[test]

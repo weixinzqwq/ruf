@@ -198,7 +198,9 @@ WX 的规则文件为 `aola-data/wx/morph.json`，修订和旧版字段保持原
 
 ### 背包展示皮肤映射
 
-`aolaWxVisualSkinId` 优先返回规则中的官方数字海报目标。外部海报由 `aolaWxCustomPosterTarget` 返回模型引用，此时数字皮肤查询返回 0。海报留空时，背包用原生 `PetSkinDataService.getPetSkinInfoBySkinId` 查背包目标，宿主复核已确认的 ID 是否仍为当前背包目标。表中没有对应目标、规则未命中或已关闭时使用游戏原皮肤 ID。映射用于展示，原亚比的个体 ID、穿戴状态和原生操作参数沿用真实数据。[宿主查询](../src/optimization/engine/desktop/src/aola_host.rs) · [背包展示补丁](../src/tools/swf-patches/WxBackpackVisualPatch.java)
+`aolaWxVisualSkinId` 优先返回规则中的官方数字海报目标。外部海报由 `aolaWxCustomPosterTarget` 返回模型引用，此时数字皮肤查询返回 0。海报留空时，背包用原生 `PetSkinDataService.getPetSkinInfoBySkinId` 查背包目标，宿主复核已确认的 ID 是否仍为当前背包目标。若背包目标已替换为外部模型（`aoqi:*`／`custom:*` 且全局 H5 Spine 开关开启）或无皮肤记录的官方普通亚比，且未指定自定义／官方海报，`aolaWxHasBackpackMorph` 返回 `true`：`WxBackpackMorph.suppressSourceVisual` 在 `SimpleViewController.changeBg` 清理 `_bg`、`_packageBG` 中 `skin*` 层与 `commonLiZiMv` 粒子后直接返回，同时清掉皮肤标签、跳过原出场动画、屏蔽 `useDIYBgId` 与原海报／幻动／彩蛋／互动按钮，并在 `PetBigIconDetail.updatePetIcon` 中保持替换模型可见（不再受原亚比海报态或 `showPet == false` 隐藏）。规则关闭、仅替换战斗或关闭 H5 Spine 时自动恢复原背景，且宿主机在形态修订或 H5 Spine 开关代数变化时主动触发 `onAolaWxVisualRefresh` 实时刷新打开的背包。映射仅用于展示，原亚比的个体 ID、穿戴状态和原生操作参数沿用真实数据。[宿主查询](../src/optimization/engine/desktop/src/aola_host.rs) · [实时刷新](../src/optimization/engine/desktop/src/wx_host.rs) · [背包助手](../src/tools/swf-patches/WxBackpackMorph.as) · [背包展示补丁](../src/tools/swf-patches/WxBackpackVisualPatch.java)
+
+12 月 10 日针对「原背包模型自带大片背景未撤下」完成回归验收：重编 `supplied`／`archived` 两份背包补丁及嵌入式补丁表，AVM2 离线探针 `test_wx_backpack.py`、Release 测试（`aola_weekly_patch` 7 项、`aola_has_backpack_morph` 与 `aola_visual_skin` 2 项）及 `sync-weekly-swfs.ps1` 校验均通过，已将最新 Release 播放器与新版 `newpetpackage` 补丁发布至 `dist/aola-wx`。[周更同步报告](../build/weekly-sync-report.json) · [背包探针](../src/tools/swf-patches/test_wx_backpack.py)
 
 非战斗状态收到新修订时，宿主通知打开的背包清理 `PET_VIEW_DOMAIN` 并刷新当前详情和已有头像。切换亚比和关闭面板时回收上一展示的背景、粒子及语音，过期加载回调按展示代数丢弃。战斗使用进入时冻结的头像映射，退场后背包应用待处理修订。
 
@@ -247,17 +249,31 @@ Windows `ci` 编译通过，Python 7 项测试包含真实 6044 产物对照。�
 | `AOLA_SPINE_GPU_BUDGET_MIB` | 512 | 接纳时预留整组，逐页上传成功后把对应字节转入驻留量。空间不足时淘汰近期未绘制且已完成上传的模型 |
 | `AOLA_SPINE_CPU_PENDING_BUDGET_MIB` | 256 | 所有解码任务共享的原子字节预算，丢弃过期任务、上传或取消时释放 |
 | `AOLA_SPINE_MAX_TEX_DIM` | 4096 | 贴图长边上限。4096 × 4096 RGBA 页占 64 MiB，可按需调低 |
-| `AOLA_SPINE_UPLOADS_PER_FRAME` | 1 | 每个渲染帧所有模型合计可上传的页数 |
+| `AOLA_SPINE_UPLOADS_PER_FRAME` | 2 | 每个渲染帧所有模型合计可上传的页数。两页模型在本帧额度充足时可一次传完 |
+| `AOLA_SPINE_PENDING_HIDE_MS` | 1500 | 跨模型替换等待期间隐藏原位图的最长毫秒数。0 表示等待期间显示 Flash |
+| `AOLA_SPINE_RETAINED_BATTLE_MODELS` | 6 | 跨战斗保留和背包定向预热的战斗模型数上限。0 表示进退场清理战斗组并关闭预热 |
 
 稀疏的 4096 图集即使大部分透明，缩到 2048 时脸部每个方向的像素仍会减半。新默认值保留原始细节，三个环境变量均可覆盖。战斗 URL 现在同时接受 `pet5681_2~20210513.swf` 和带分片号的 `pet5681_2_0~1210.swf`，可省略版本号，也可置于同名 `pet5681/` 子目录。两者均保留朝向以匹配素材来源。[预算默认值](../src/optimization/engine/core/src/aola_h5_pet.rs) · [URL 解析](../src/optimization/engine/core/src/aola_spine.rs)
 
 战斗或 UI 设置染色、淡出时，每一批网格使用父级累计的 `ColorTransform × 槽位颜色`。Alpha 乘数为零且加数不大于零时，记一次原生接管并跳过求姿和绘制命令。正 Alpha 加数仍进入绘制。绘制遮罩或存在透视投影时仍回退。Release 测试检查实际提交的网格颜色、透明时的空命令列表和接管计数。[绘制与回退](../src/optimization/engine/core/src/aola_spine.rs) · [回归测试](../src/optimization/engine/core/src/aola_spine/tests.rs)
 
-解码线程利用图集 Alpha 和首帧网格求可见范围。播放器首次绑定容器时读取可直接访问的 Flash 像素，去掉透明留白；需要 GPU 回读时使用位图尺寸。背包在目标范围内居中等比缩放，战斗以同侧基础姿态和目标底部为基准。相邻同页、同混合模式、同量化颜色的槽位合批。引擎在提交前检查所有批次的顶点和索引数，并在透明 `Layer` 内合成 Multiply。整组上传完成前、找不到战斗动作或批次超限时绘制 Flash。关闭功能释放全部原生贴图，退战单独清理战斗组。桌面诊断 `gpu.nativeSpine` 提供驻留与预留字节、模型与页数、整体回退原因、滤镜缓存重画次数，以及切换后两秒的呈现间隔。[模型与 GPU 缓存](../src/optimization/engine/core/src/aola_spine.rs) · [控制与预算](../src/optimization/engine/core/src/aola_h5_pet.rs) · [桌面诊断](../src/optimization/engine/desktop/src/aola_diagnostics.rs)
+解码线程利用图集 Alpha 和首帧网格求可见范围。播放器首次绑定容器时读取可直接访问的 Flash 像素，去掉透明留白；需要 GPU 回读时使用位图尺寸。背包在目标范围内居中等比缩放，战斗以同侧基础姿态和目标底部为基准。相邻同页、同混合模式、同量化颜色的槽位合批。引擎在提交前检查所有批次的顶点和索引数，并在透明 `Layer` 内合成 Multiply。找不到战斗动作或批次超限时绘制 Flash。关闭 H5 模型开关释放背包与战斗原生贴图，自定义海报由独立开关条件控制。桌面诊断 `gpu.nativeSpine` 提供驻留与预留字节、模型与页数、整体回退原因、滤镜缓存重画次数，以及切换后两秒的呈现间隔。[模型与 GPU 缓存](../src/optimization/engine/core/src/aola_spine.rs) · [控制与预算](../src/optimization/engine/core/src/aola_h5_pet.rs) · [桌面诊断](../src/optimization/engine/desktop/src/aola_diagnostics.rs)
 
 离线验收包括跨帧整组预留、LRU 淘汰、原子 CPU 预算释放、过期结果拒收、关闭及退战清理、多代 Spine JSON、旋转裁剪图集和多页上传。6044 背包以本地 WebGL 记录的九组顶点和 UV 对照，共比较 75,517 个顶点，最大骨骼空间坐标误差为 0.000206。使用归档的官方首帧和 WebGL 轮廓计算摆放边缘偏差，背包最大 1.50 Flash 像素，两侧战斗分别为 1.19 和 1.31 像素。另以实际战斗 JSON 验证两个朝向的四个动作。[首帧配准](../src/optimization/engine/core/src/aola_spine/registration.rs) · [官方首帧参照](../build/spine-swf/calibration-6044/report.json)
 
 线上宠物素材覆盖、实机合成效果和切换帧时仍需单独测量。下节保留原型 Release 的历史数据。[核心回归](../src/optimization/engine/core/src/aola_spine/tests.rs) · [离线核心验收日志](../build/native-spine-aola_spine.log) · [导航验收日志](../build/native-spine-navigator.log)
+
+#### 跨模型冷加载与战斗保留
+
+原先，加载、等待显存和分批上传都会让 `Bitmap::render_self` 继续绘制原位图。现在，已确认来源且目标不同的请求（包括外部模型、自定义海报和跨 ID 官方模型）在等待窗口内返回空绘制命令。同 ID 官方高清升级在等待时继续显示 Flash。超时、加载失败、等待重试或整组超出预算时恢复 Flash。
+
+被接管的位图仍登记在 `native_spine_hosts`。渲染前按可见宿主处理缓存，等待期间可绕过普通 `cacheAsBitmap` 祖先，带滤镜的祖先保留离屏合成。最后一页上传完成会使 `begin_render` 报告变化，播放器在本帧绘制前使位图和祖先缓存失效。失败和超时也会触发缓存刷新，以便恢复原位图。[位图登记](../src/optimization/engine/core/src/display_object/bitmap.rs) · [渲染前检查](../src/optimization/engine/core/src/player.rs) · [祖先缓存处理](../src/optimization/engine/core/src/display_object.rs)
+
+进退场时，渲染线程按最后使用帧保留仍匹配战斗规则、同一开关代际且已经传完的模型，并清空其上一场的宿主绑定。默认最多 6 个，共用 512 MiB GPU 预算。背包只查询当前可见宠物的本地战斗映射。当驻留与预留合计低于预算的 70%，且已登记和排队的战斗模型总数低于上限时，才会预热该目标。已上传且仍保留的模型可以在下一场首次绘制时直接提交网格。[模型管理](../src/optimization/engine/core/src/aola_spine.rs) · [环境变量](../src/optimization/engine/core/src/aola_h5_pet.rs)
+
+12 月 10 日工作区快速检查通过。四组 Release 测试共通过 28 项，失败与忽略均为 0。核心渲染回归使用 500 条映射，验证空闲时战斗条目数为 0、预热封顶、8 个已上传映射保留最近 6 个，以及规则删除或更换后的淘汰。保留模型在新战斗首次绘制时产生网格命令，上传页数增量为 0。关闭 H5 模型后，测试中的战斗贴图驻留与预留字节均为 0。[快速检查](../build/anti-flash-verification/check.log) · [核心 Spine 17 项](../build/anti-flash-verification/spine.log) · [规则快照 2 项](../build/anti-flash-verification/observer.log) · [前端加载器 4 项](../build/anti-flash-verification/frontend.log) · [桌面形态 5 项](../build/anti-flash-verification/morph.log)
+
+Release 构建通过，暂存 EXE 与构建产物一致（45,662,720 字节），运行 `--version` 成功。宿主机已将最新 Release 播放器部署为 `dist/aola-wx/aola-native-test.exe`，并将四个 `run-*.cmd` 启动脚本中的 `AOLA_SPINE_UPLOADS_PER_FRAME` 更新为 `2`，待登录实机核验首次开背包、首次进战与连续两场战斗的冷切画面及 RAM／VRAM 峰值。[暂存播放器](../build/anti-flash-release/ruffle_desktop.exe) · [构建日志](../build/anti-flash-verification/build.log) · [启动入口](../dist/aola-wx/run-game.cmd)
 
 ### 6044 背包原生 Spine Phase 1
 
@@ -538,6 +554,8 @@ python $tool --models-root $library --source aoqi --id 7600 --slot battle --inpu
 实现入口为 `core/src/wx_observer.rs` 的模型引用和快照、`desktop/src/wx_features/morph.rs` 的规则持久化和发现、`frontend-utils/src/backends/navigator/aola_spine.rs` 的本地加载，以及 `core/src/aola_spine.rs` 的绘制。以上路径均相对于 `src/optimization/engine/`。旧版 v1 文件可直接读取，下一次保存写入 v2。数字与 `aola:数字` 均保存为十进制数字字符串。外部引用只进入原生 Spine 映射，战斗沿用进战时的规则快照。
 
 离线验收使用仓库工具链、锁定依赖和 Release Rust 测试。核心引用测试通过 2 项，核心 Spine 通过 16 项，加载器通过 4 项，桌面形态通过 4 项。另用磁盘缓存中的官方 SWF 样例验证目标改写、缓存读取和恢复原型，1 项通过。Edge 面板回归验证了命名空间规则的保存、非法输入、模型库按钮，以及 800 × 1000 窗口的表格与表单宽度。Python 背身和暂存管线通过 14 项。宿主机已将 Release 播放器部署为 `dist/aola-wx/aola-native-test.exe`，将真实 `aoqi:6592`（`backpack`、`battle@scene`［默认］、`battle@plan-a`、`battle@back`）与 `aoqi:7600`（`backpack`、`battle@hd`［默认，114 个高清附件］、`battle@orig`）共 7 个槽位安装至 `dist/aola-wx/aola-data/models/aoqi/`，并清理了旧的 `h5-spine-cache/{fight-5512,petmovie-5512}` 手工覆写。全部 7 个已安装槽位均通过原生 Release 解码与全动作求姿回读（6592 背包自动命中 `"1"`、7600 背包自动命中 `"animation"`，7600 `@hd` 双页外框 `186.6×200.9` 与 `@orig` 一致），待登录实机核验。[已部署 7 槽原生回读日志](../build/spine-backview/step1_models_check.log)
+
+12 月 10 日新增批量打包并安装 13 个奥奇模型至 `dist/aola-wx/aola-data/models/aoqi/`：`7682`、`7662`、`7614`、`7387`、`7260`、`7212`、`6462`、`7588`、`7381`、`7008` 安装 `backpack` + `battle@hd`（默认，复用 `peticon` 图集页 + 特效图集页，双侧 32 动作、必杀复用 `3`，其中 8 个无损、`7212` 轻度共线化压至 `7.17 MiB`、`7008` 清理静止默认骨骼轨道并压至 `5.05 MiB`）；`7530` 安装 `backpack` + `battle@orig`（默认，来自 `models/action7530` 的 Plan A 双侧 32 动作）；`7738` 与 `6617` 安装 `backpack`（无 `Spine_remake` 高清目录且 `models/action*` 为非 Spine 帧表）。24 个槽位全部通过 Release 原生解码与顶点／索引／外框回读。[打包报告](../build/spine-backview/batch_12_pack_report.json) · [22 槽原生回读日志](../build/spine-backview/batch_12_release_check.log) · [7008 回读日志](../build/spine-backview/7008_release_check.log)
 
 [Release 播放器](../build/optimization-target/release/ruffle_desktop.exe) · [Release 构建](../build/step1-release.log) · [快速编译](../build/step1-fast.log) · [引用解析](../build/step1-core-observer.log) · [核心 Spine](../build/step1-core-spine.log) · [加载器](../build/step1-navigator.log) · [官方 SWF 回归](../build/step1-official-swf.log) · [桌面规则](../build/step1-desktop.log) · [面板](../build/step1-panel.log) · [Python 管线](../build/step1-backview.log)
 
