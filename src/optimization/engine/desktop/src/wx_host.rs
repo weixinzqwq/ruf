@@ -6,6 +6,8 @@ use crate::wx_features::{Features, game_ui::GameUi, workshop::WorkshopRunner};
 use panel_ui::{Command as PanelCommand, PanelUi};
 use crate::wx_services::ToolsService;
 use crate::player::PlayerController;
+use crate::gui::{GuiController, MovieView};
+use ruffle_render_wgpu::{aoqi::BitmapUpscale, backend::WgpuRenderBackend};
 use ruffle_core::events::KeyDescriptor;
 use ruffle_core::PlayerEvent;
 use serde_json::{json, Value};
@@ -66,6 +68,8 @@ fn panel_response(method: &wry::http::Method, path: &str) -> wry::http::Response
         .body(Cow::Borrowed(bytes)).unwrap()
 }
 
+const BITMAP_UPSCALE_FILE: &str = "player-bitmap-upscale.txt";
+const RCAS_SHARPNESS_FILE: &str = "player-rcas-sharpness.txt";
 const FRAME_RATE_FILE: &str = "player-frame-rate.txt";
 // The legacy directory name exists only for the one-time settings migration.
 const LEGACY_TOOLS_DIRECTORY: &str = concat!("my", "pro");
@@ -98,6 +102,70 @@ pub fn saved_frame_rate(root: &Path) -> f64 {
         .and_then(|raw| raw.trim().parse().ok())
         .and_then(panel_frame_rate)
         .map_or(60.0, f64::from)
+}
+
+pub fn saved_bitmap_upscale(root: &Path) -> BitmapUpscale {
+    fs::read_to_string(root.join(BITMAP_UPSCALE_FILE)).ok()
+        .and_then(|s| BitmapUpscale::parse_setting(&s))
+        .unwrap_or_else(|| BitmapUpscale::from_setting(std::env::var("AOQI_BITMAP_UPSCALE").ok().as_deref()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RcasPreset {
+    Off,
+    Low,
+    Medium,
+}
+
+impl RcasPreset {
+    fn from_setting(value: Option<&str>) -> Option<Self> {
+        match value?.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self { Self::Off => "off", Self::Low => "low", Self::Medium => "medium" }
+    }
+
+    pub fn sharpness(self) -> f32 {
+        match self { Self::Off => 0.0, Self::Low => 0.25, Self::Medium => 0.50 }
+    }
+}
+
+pub fn saved_rcas_preset(root: &Path) -> RcasPreset {
+    let file = fs::read_to_string(root.join(RCAS_SHARPNESS_FILE)).ok();
+    RcasPreset::from_setting(file.as_deref())
+        .or_else(|| RcasPreset::from_setting(std::env::var("AOLA_BLIT_RCAS").ok().as_deref()))
+        .unwrap_or(RcasPreset::Off)
+}
+
+fn save_bitmap_upscale(current: &mut BitmapUpscale, path: &Path, payload: &Value) -> Result<(), String> {
+    let value = payload["mode"].as_str();
+    let mode = value.and_then(BitmapUpscale::parse_setting)
+        .filter(|m| Some(m.as_setting()) == value)
+        .ok_or("InvalidArguments: expected off, pixel or easu")?;
+    crate::aoqi_storage::atomic_write(path, mode.as_setting().as_bytes())?;
+    *current = mode;
+    Ok(())
+}
+
+fn save_rcas_preset(current: &mut RcasPreset, path: &Path, payload: &Value) -> Result<(), String> {
+    let value = payload["preset"].as_str();
+    let preset = RcasPreset::from_setting(value)
+        .filter(|p| Some(p.as_str()) == value)
+        .ok_or("InvalidArguments: expected off, low or medium")?;
+    crate::aoqi_storage::atomic_write(path, preset.as_str().as_bytes())?;
+    *current = preset;
+    Ok(())
+}
+
+fn apply_bitmap_upscale(movie: &mut ruffle_core::Player, mode: BitmapUpscale) {
+    <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<MovieView>>(movie.renderer_mut())
+        .expect("desktop movie uses WGPU").set_bitmap_upscale(mode);
 }
 
 pub fn enabled() -> bool {
@@ -324,6 +392,10 @@ pub struct ToolsHost {
     min_toolbar_height: u32,
     frame_rate_path: PathBuf,
     changed_frame_rate: Option<u16>,
+    bitmap_upscale: BitmapUpscale,
+    bitmap_upscale_path: PathBuf,
+    rcas_preset: RcasPreset,
+    rcas_preset_path: PathBuf,
     services: ToolsService,
     lineups: crate::wx_features::lineups::Lineups,
     features: Features,
@@ -472,6 +544,10 @@ impl ToolsHost {
             background_revision: 0, visual_morph_revision: 0, visual_spine_generation: None, backpack_list_effects_simplified: false,
             services: ToolsService::new(root.clone()),
             next_native_auto_sample: Instant::now(),
+            bitmap_upscale: saved_bitmap_upscale(&root),
+            bitmap_upscale_path: root.join(BITMAP_UPSCALE_FILE),
+            rcas_preset: saved_rcas_preset(&root),
+            rcas_preset_path: root.join(RCAS_SHARPNESS_FILE),
             frame_rate_path: root.join(FRAME_RATE_FILE), changed_frame_rate: None,
             lineups: crate::wx_features::lineups::Lineups::new(features_root.clone()),
             game_ui: GameUi::new(features_root.clone()),
@@ -648,6 +724,9 @@ impl ToolsHost {
         self.lineups.tick(player,crate::wx_services::in_battle);
         if self.session == Some(current) { return; }
         self.session = Some(current);
+        if crate::aola_host::enabled() && let Some(mut movie) = player.get() {
+            apply_bitmap_upscale(&mut movie, self.bitmap_upscale);
+        }
         if let Some(rate) = self.changed_frame_rate && let Some(mut movie) = player.get() {
             movie.set_forced_frame_rate(rate);
         }
@@ -693,6 +772,11 @@ impl ToolsHost {
         for name in ["workshop.stop", "workshop.status", "window.scale.set"] {
             capabilities[name] = json!({"available":true,"reason":""});
         }
+        if crate::aola_host::enabled() {
+            for name in ["render.upscale.set", "render.rcas.set"] {
+                capabilities[name] = json!({"available":true,"reason":""});
+            }
+        }
         for additional in [self.services.capabilities(), self.features.capabilities()] {
             if let Some(items) = additional.as_object() {
                 capabilities.as_object_mut().unwrap().extend(items.clone());
@@ -704,6 +788,7 @@ impl ToolsHost {
             .collect();
         json!({"sessionId":session,"hasMovie":playing.is_some(),"playing":playing.unwrap_or(false),
             "logicalFrames":state.map(|s| s.1),"targetFps":state.map(|s| s.2),
+            "bitmapUpscale":self.bitmap_upscale.as_setting(),"rcasSharpness":self.rcas_preset.as_str(),
             "windowScale":self.window_scale,"fullscreen":self.parent.fullscreen().is_some(),
             "workshopRunning":self.workshop.is_running(),
             "patchVersionMismatches":patch_mismatches,
@@ -769,7 +854,8 @@ impl ToolsHost {
         self.workshop.next_wake()
     }
 
-    pub fn request(&mut self, generation: u64, body: &str, player: &PlayerController, game: &Window) {
+    pub fn request(&mut self, generation: u64, body: &str, player: &PlayerController, gui: &GuiController) {
+        let game = gui.window();
         self.panel_ui.request_received(body.len());
         if generation == 0 || generation != self.ready || generation != self.panel_ui.generation() { return; }
         let Ok(input) = serde_json::from_str::<Value>(body) else { return };
@@ -788,6 +874,21 @@ impl ToolsHost {
             Err("StaleContext".into())
         } else { match req.command {
             "app.snapshot" => Ok(self.snapshot(player, game, &session)),
+            "render.upscale.set" if crate::aola_host::enabled() =>
+                save_bitmap_upscale(&mut self.bitmap_upscale, &self.bitmap_upscale_path, req.payload).map(|()| {
+                    if let Some(mut movie) = player.get() {
+                        apply_bitmap_upscale(&mut movie, self.bitmap_upscale);
+                        movie.render();
+                    }
+                    game.request_redraw();
+                    json!({"bitmapUpscale":self.bitmap_upscale.as_setting()})
+                }),
+            "render.rcas.set" if crate::aola_host::enabled() =>
+                save_rcas_preset(&mut self.rcas_preset, &self.rcas_preset_path, req.payload).map(|()| {
+                    gui.set_rcas_sharpness(self.rcas_preset.sharpness());
+                    game.request_redraw();
+                    json!({"rcasSharpness":self.rcas_preset.as_str()})
+                }),
             "window.scale.set" => req.payload["scale"].as_f64().filter(|&s| valid_window_scale(s))
                 .ok_or_else(|| "InvalidArguments: expected 1.25, 1.5 or 1.75".to_string())
                 .and_then(|scale| self.set_window_scale(scale, game, player)),
@@ -852,6 +953,69 @@ impl ToolsHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_render_presets_use_file_then_environment_then_off() {
+        // Run with a controlled environment without mutating this multithreaded test process.
+        const CASE: &str = "WX_TEST_RENDER_PRESET_CASE";
+        let Ok(case) = std::env::var(CASE) else {
+            for case in ["absent", "configured"] {
+                let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
+                child.args(["--exact", "wx_host::tests::saved_render_presets_use_file_then_environment_then_off"])
+                    .env(CASE, case).env_remove("AOQI_BITMAP_UPSCALE").env_remove("AOLA_BLIT_RCAS");
+                if case == "configured" {
+                    child.env("AOQI_BITMAP_UPSCALE", "easu").env("AOLA_BLIT_RCAS", "medium");
+                }
+                let output = child.output().expect("isolated settings test");
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            }
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("wx-render-presets-{}", std::process::id()));
+        fs::create_dir(&root).expect("settings directory");
+        let fallback = if case == "configured" { (BitmapUpscale::Easu, RcasPreset::Medium) }
+                       else { (BitmapUpscale::Off, RcasPreset::Off) };
+        let load = || (saved_bitmap_upscale(&root), saved_rcas_preset(&root));
+        assert_eq!(load(), fallback);
+        fs::write(root.join(BITMAP_UPSCALE_FILE), "bad").expect("write corrupt preset");
+        fs::write(root.join(RCAS_SHARPNESS_FILE), "bad").expect("write corrupt preset");
+        assert_eq!(load(), fallback);
+        for (raw, mode) in [(" OFF ", BitmapUpscale::Off), ("0", BitmapUpscale::Off),
+            ("pixel", BitmapUpscale::PixelArt), ("pixel-art", BitmapUpscale::PixelArt),
+            ("1", BitmapUpscale::PixelArt), ("2", BitmapUpscale::Easu), ("easu", BitmapUpscale::Easu)] {
+            fs::write(root.join(BITMAP_UPSCALE_FILE), raw).expect("write preset fixture");
+            assert_eq!(saved_bitmap_upscale(&root), mode);
+        }
+        for (raw, preset, strength) in [("off", RcasPreset::Off, 0.0), (" low ", RcasPreset::Low, 0.25),
+                                         ("medium", RcasPreset::Medium, 0.5)] {
+            fs::write(root.join(RCAS_SHARPNESS_FILE), raw).expect("write preset fixture");
+            assert_eq!(saved_rcas_preset(&root), preset);
+            assert_eq!(preset.sharpness(), strength);
+        }
+        fs::remove_dir_all(root).expect("remove test settings");
+    }
+
+    #[test]
+    fn render_ipc_accepts_only_canonical_presets_and_commits_after_write() {
+        let root = std::env::temp_dir().join(format!("wx-render-ipc-{}", std::process::id()));
+        fs::create_dir(&root).expect("settings directory");
+        let (mut mode, mut preset) = (BitmapUpscale::Off, RcasPreset::Off);
+        let bitmap_path = root.join(BITMAP_UPSCALE_FILE);
+        let rcas_path = root.join(RCAS_SHARPNESS_FILE);
+        save_bitmap_upscale(&mut mode, &bitmap_path, &json!({"mode":"pixel"})).expect("save canonical pixel preset");
+        save_rcas_preset(&mut preset, &rcas_path, &json!({"preset":"low"})).expect("save canonical low preset");
+        for value in [json!(null), json!(1), json!("1"), json!("pixel-art"), json!(" medium "), json!("OFF")] {
+            assert!(save_bitmap_upscale(&mut mode, &bitmap_path, &json!({"mode":value})).expect_err("noncanonical preset must be rejected").starts_with("InvalidArguments"));
+            assert!(save_rcas_preset(&mut preset, &rcas_path, &json!({"preset":value})).expect_err("noncanonical preset must be rejected").starts_with("InvalidArguments"));
+        }
+        // Replacing a directory with a settings file fails, including on Windows.
+        assert!(save_bitmap_upscale(&mut mode, &root, &json!({"mode":"easu"})).is_err());
+        assert!(save_rcas_preset(&mut preset, &root, &json!({"preset":"medium"})).is_err());
+        assert_eq!((mode, preset), (BitmapUpscale::PixelArt, RcasPreset::Low));
+        assert_eq!(fs::read_to_string(bitmap_path).expect("read saved bitmap preset"), "pixel");
+        assert_eq!(fs::read_to_string(rcas_path).expect("read saved RCAS preset"), "low");
+        fs::remove_dir_all(root).expect("remove test settings");
+    }
 
     #[test]
     fn wx_settings_migrate_once_and_keep_an_existing_destination() {

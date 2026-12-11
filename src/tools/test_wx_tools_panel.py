@@ -40,6 +40,9 @@ class Fixture:
         self.theme = 0
         self.applied_theme = 0
         self.theme_status = "Applied"
+        self.bitmap_upscale = "easu"
+        self.rcas_sharpness = "off"
+        self.reject_render = None
         self.window_scale = 1.5
         self.frame_rate = 60
         self.patch_mismatches = []
@@ -71,18 +74,30 @@ class Fixture:
                             "packets.clear", "battle.snapshot", "battle.details", "panel_capture.toggle",
                             "panel_capture.clear", "panel_capture.list", "morph.rules.read",
                             "morph.rules.replace", "morph.restore", "morph.models.list", "morph.models.openDir", "morph.models.importPoster"]
-            capabilities += ["window.scale.set", "session.frameRate.set", "settings.read", "settings.patch", "background.read", "background.choose",
+            capabilities += ["render.upscale.set", "render.rcas.set", "window.scale.set", "session.frameRate.set", "settings.read", "settings.patch", "background.read", "background.choose",
                              "background.clear", "battle.auto.read", "battle.auto.set"]
             capabilities += ["workshop.validate", "workshop.start", "workshop.status", "workshop.stop",
                              "workshop.readOwnBag", "game.panels", "game.panel.open", "theme.read", "theme.apply",
                              "lineups.read", "lineups.refresh", "lineups.save", "lineups.restore"]
             return {"hasMovie": True, "playing": True, "sessionId": self.session, "targetFps": self.frame_rate,
+                    "bitmapUpscale": self.bitmap_upscale, "rcasSharpness": self.rcas_sharpness,
                     "windowScale": self.window_scale, "fullscreen": False,
                     "patchVersionMismatches": self.patch_mismatches,
                     "workshopRunning": self.workshop["state"] == "running",
                     "viewport": {"width": int(960 * self.window_scale), "height": int(560 * self.window_scale)}, "coreBuild": "offline",
                     "capabilities": {key: {"available": True} for key in capabilities}}
         assert message["sessionId"] == self.session
+        if command == self.reject_render:
+            self.reject_render = None
+            return {"fixtureError": "设置写入失败"}
+        if command == "render.upscale.set":
+            assert args["mode"] in ("off", "pixel", "easu")
+            self.bitmap_upscale = args["mode"]
+            return {"bitmapUpscale": self.bitmap_upscale}
+        if command == "render.rcas.set":
+            assert args["preset"] in ("off", "low", "medium")
+            self.rcas_sharpness = args["preset"]
+            return {"rcasSharpness": self.rcas_sharpness}
         if command == "window.scale.set":
             assert args["scale"] in (1.25, 1.5, 1.75)
             self.window_scale = args["scale"]
@@ -215,7 +230,8 @@ window.ipc = { postMessage(raw) {
   const msg = JSON.parse(raw);
   window.fixtureRequest(msg).then(result => {
     const deliver = () => window.wxReceive({protocolVersion: 1, bridgeGeneration: 3,
-      kind: "response", requestId: msg.requestId, ok: true, result});
+      kind: "response", requestId: msg.requestId, ok: !result?.fixtureError, result,
+      error: result?.fixtureError ? {message: result.fixtureError} : undefined});
     if (window.holdNext === msg.command) {
       window.holdNext = null;
       window.heldReply = deliver;
@@ -684,6 +700,40 @@ def theme_persistence(page, fixture):
     assert [args["themeId"] for cmd, args, _ in fixture.calls if cmd == "theme.apply"] == [10, 0]
 
 
+def render_enhancement(page, fixture):
+    bitmap, rcas = page.locator("#bitmap-upscale"), page.locator("#rcas-sharpness")
+    status = page.locator("#render-enhance-status")
+    expect(bitmap).to_have_value("easu")
+    expect(rcas).to_have_value("off")
+    page.evaluate("window.holdNext = 'render.upscale.set'; window.heldReply = null")
+    bitmap.select_option("pixel")
+    page.wait_for_function("typeof window.heldReply === 'function' && !window.holdNext")
+    expect(bitmap).to_be_disabled()
+    expect(rcas).to_be_disabled()
+    page.evaluate("window.heldReply()")
+    expect(status).to_have_text("已保存")
+    expect(bitmap).to_have_value("pixel")
+    assert fixture.bitmap_upscale == "pixel"
+    bitmap.select_option("off")
+    expect(bitmap).to_be_enabled()
+    assert fixture.bitmap_upscale == "off"
+    for preset in ("low", "medium"):
+        rcas.select_option(preset)
+        expect(rcas).to_be_enabled()
+        assert fixture.rcas_sharpness == preset
+    for control, cmd, rejected, previous in [
+        (bitmap, "render.upscale.set", "easu", "off"),
+        (rcas, "render.rcas.set", "low", "medium"),
+    ]:
+        fixture.reject_render = cmd
+        control.select_option(rejected)
+        expect(control).to_have_value(previous)
+        expect(status).to_have_text("设置写入失败")
+    assert (fixture.bitmap_upscale, fixture.rcas_sharpness) == ("off", "medium")
+    assert page.locator("#settings").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert page.evaluate("innerWidth === 800 && innerHeight === 1000 && document.documentElement.scrollWidth <= innerWidth")
+
+
 def main():
     fixture = Fixture()
     with sync_playwright() as runtime:
@@ -710,6 +760,7 @@ def main():
         packets(page, fixture)
         battle(page, fixture)
         presentation(page, fixture)
+        render_enhancement(page, fixture)
         scale = page.locator("#window-scale")
         expect(scale).to_have_value("1.5")
         assert page.locator("#settings").evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -751,7 +802,7 @@ def main():
         expect(page.locator("#lineup-status")).to_have_text("顺序已回读")
         assert not fixture.errors, fixture.errors
         browser.close()
-    print("PASS panel capture, morph rules, message tabs, workshop, enemy slots, themes and lineups")
+    print("PASS panel capture, morph rules, message tabs, workshop, enemy slots, render enhancement, themes and lineups")
 
 
 if __name__ == "__main__":

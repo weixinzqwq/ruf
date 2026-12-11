@@ -25,6 +25,15 @@ impl BitmapCachePool {
         self.reserved_bytes += bytes;
     }
 
+    pub fn invalidate_all(&mut self) {
+        for entry in self.entries.drain(..) {
+            if let Some(handle) = entry.handle.upgrade() {
+                handle.evict();
+            }
+        }
+        self.reserved_bytes = 0;
+    }
+
     fn refresh(&mut self) {
         self.entries.retain_mut(|entry| {
             let Some(handle) = entry.handle.upgrade().filter(|handle| handle.is_valid()) else {

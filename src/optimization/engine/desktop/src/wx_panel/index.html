@@ -191,6 +191,20 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
     <p class="hint">拖动时保持 12:7，按住 Shift 可自由调整。全屏自动隐藏工具栏，按 F8 开关面板。</p>
     <p class="hint" id="window-scale-status" role="status"></p>
   </article>
+  <article class="card"><h2>画面增强</h2>
+    <label class="field">位图超分<select id="bitmap-upscale" disabled>
+      <option value="off">关闭（原始平滑设置）</option>
+      <option value="pixel">像素保护（小图整数）</option>
+      <option value="easu">AMD FSR EASU（推荐）</option>
+    </select></label>
+    <label class="field">呈现锐化 (RCAS)<select id="rcas-sharpness" disabled>
+      <option value="off">关闭</option>
+      <option value="low">轻度（推荐）</option>
+      <option value="medium">中度</option>
+    </select></label>
+    <p class="hint" id="render-enhance-status" role="status"></p>
+    <p class="hint">EASU 仅作用于放大中的 Flash 位图，Spine 模型使用 Mipmap 和 4× 各向异性采样。RCAS 在最终呈现时执行一次。</p>
+  </article>
   <article class="card"><h2>游戏主题</h2>
     <label class="field">控制栏外观<select id="theme-choice"></select></label>
     <button class="btn controls" id="theme-apply" disabled>切换主题</button>
@@ -436,7 +450,7 @@ async function updateSession() {
     resetCapture(); resetPackets(); resetBattle(); resetWorkshop(); resetGameTools();
     ++epoch; ++morphRequest; ++settingsQuery;
   }
-  snapshot=s; showOverview(); showFrameRate(); showWindowScale(); return true;
+  snapshot=s; showOverview(); showFrameRate(); showWindowScale(); showRenderEnhance(); return true;
 }
 function timeLabel(value) {
   if (!Number.isFinite(value)) return "—";
@@ -707,6 +721,36 @@ $("window-scale").onchange=operation(async()=>{
     settingWindowScale=false; showWindowScale(); requestRefresh();
   }
 });
+const renderControls = [
+  {id:"bitmap-upscale", field:"bitmapUpscale", cmd:"render.upscale.set", arg:"mode"},
+  {id:"rcas-sharpness", field:"rcasSharpness", cmd:"render.rcas.set", arg:"preset"}
+];
+let settingRenderEnhance=false;
+function showRenderEnhance() {
+  for (const {id,field,cmd} of renderControls) {
+    $(id).disabled=settingRenderEnhance || !cap(cmd);
+    if (!settingRenderEnhance) $(id).value=snapshot?.[field] ?? "";
+  }
+}
+for (const {id,field,cmd,arg} of renderControls) {
+  $(id).onchange=operation(async()=>{
+    if (settingRenderEnhance || !cap(cmd)) return;
+    const version=sessionVersion, value=$(id).value, status=$("render-enhance-status");
+    settingRenderEnhance=true; showRenderEnhance(); status.textContent="正在保存…";
+    try {
+      const result=await command(cmd,{[arg]:value});
+      if (version===sessionVersion && snapshot) {
+        snapshot[field]=result[field];
+        status.textContent="已保存";
+      }
+    } catch (error) {
+      if (version===sessionVersion) status.textContent=error.message;
+    } finally {
+      if (version!==sessionVersion) status.textContent="";
+      settingRenderEnhance=false; showRenderEnhance(); requestRefresh();
+    }
+  });
+}
 let themeQuery=0, themeEditing=false;
 for(let id=0;id<=10;id++) $("theme-choice").add(new Option(id===0?"游戏默认":"主题 "+id,String(id)));
 $("theme-choice").onchange=()=>{themeEditing=true;};

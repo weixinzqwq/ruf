@@ -2,7 +2,7 @@ use super::target::PoolOrArcTexture;
 use super::blend_bounds::{self, BlendRegion};
 use crate::backend::RenderTargetMode;
 use crate::blend::TrivialBlend;
-use crate::blend::{BlendType, ComplexBlend};
+use crate::blend::{BlendType, ComplexBlend, SpineMeshBlend};
 use crate::buffer_builder::BufferBuilder;
 use crate::buffer_pool::TexturePool;
 use crate::dynamic_transforms::DynamicTransforms;
@@ -91,7 +91,7 @@ impl<'encoder> CommandRenderer<'encoder> {
                     &descriptors.bitmap_samplers,
                 );
                 let buffers = self.dynamic_transforms.mesh_buffers(descriptors);
-                self.prep_bitmap(render_pass, &bind.bind_group, *blend_mode, false);
+                self.prep_spine_mesh(render_pass, &bind.bind_group, *blend_mode);
                 self.draw(
                     render_pass,
                     buffers.vertices.slice(*vertex_offset..),
@@ -175,6 +175,21 @@ impl<'encoder> CommandRenderer<'encoder> {
             render_pass.set_pipeline(self.pipelines.gradients.stencilless_pipeline());
         }
 
+        render_pass.set_bind_group(2, bind_group, &[]);
+    }
+
+    pub fn prep_spine_mesh(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'encoder>,
+        bind_group: &'encoder wgpu::BindGroup,
+        blend_mode: SpineMeshBlend,
+    ) {
+        let shape = &self.pipelines.spine_mesh[blend_mode];
+        render_pass.set_pipeline(if self.needs_stencil {
+            shape.pipeline_for(self.mask_state)
+        } else {
+            shape.stencilless_pipeline()
+        });
         render_pass.set_bind_group(2, bind_group, &[]);
     }
 
@@ -462,7 +477,7 @@ pub enum DrawCommand {
         index_offset: wgpu::BufferAddress,
         indices: u32,
         instance_index: u32,
-        blend_mode: TrivialBlend,
+        blend_mode: SpineMeshBlend,
     },
     RenderBitmap {
         bitmap: BitmapHandle,
@@ -856,9 +871,10 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
                 indices: mesh.indices.len() as u32,
                 instance_index: (transform.start as usize / size_of::<Transforms>()) as u32,
                 blend_mode: match mesh.blend_mode {
-                    BlendMode::Add => TrivialBlend::SpineAdd,
-                    BlendMode::Multiply => TrivialBlend::SpineMultiply,
-                    _ => TrivialBlend::Normal,
+                    BlendMode::Add => SpineMeshBlend::Add,
+                    BlendMode::Multiply => SpineMeshBlend::Multiply,
+                    BlendMode::Screen => SpineMeshBlend::Screen,
+                    _ => SpineMeshBlend::Normal,
                 },
             });
         }

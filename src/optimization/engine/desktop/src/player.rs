@@ -336,6 +336,12 @@ impl ActivePlayer {
         if aoqi_host_enabled {
             renderer.set_bitmap_upscale(BitmapUpscale::Off);
         }
+        #[cfg(windows)]
+        if preferences.cli.aola_host && !aoqi_host_enabled
+            && let Some(root) = preferences.cli.aola_data_dir.as_deref()
+        {
+            renderer.set_bitmap_upscale(crate::wx_host::saved_bitmap_upscale(root));
+        }
         RENDER_INFO.with(|i| *i.borrow_mut() = Some(renderer.debug_info().to_string()));
 
         if opt.player.dummy_external_interface.unwrap_or_default() {

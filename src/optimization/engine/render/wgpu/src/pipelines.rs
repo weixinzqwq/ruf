@@ -1,4 +1,4 @@
-use crate::blend::{ComplexBlend, TrivialBlend};
+use crate::blend::{ComplexBlend, SpineMeshBlend, TrivialBlend};
 use crate::layouts::BindLayouts;
 use crate::shaders::Shaders;
 use crate::{MaskState, PosColorVertex, PosUvVertex, PosVertex};
@@ -53,6 +53,7 @@ pub struct Pipelines {
     /// using a stencil buffer, but we don't want to write to it
     /// or use it in any way.
     pub bitmap_opaque_dummy_stencil: wgpu::RenderPipeline,
+    pub spine_mesh: EnumMap<SpineMeshBlend, ShapePipeline>,
     pub bitmap: EnumMap<TrivialBlend, ShapePipeline>,
     pub gradients: ShapePipeline,
     pub complex_blends: EnumMap<ComplexBlend, ShapePipeline>,
@@ -102,6 +103,7 @@ impl Pipelines {
             &colort_bindings,
             BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             0,
+            &[],
             PrimitiveTopology::TriangleList,
         );
 
@@ -115,6 +117,7 @@ impl Pipelines {
             &colort_bindings,
             BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             0,
+            &[],
             PrimitiveTopology::LineStrip,
         );
 
@@ -134,6 +137,7 @@ impl Pipelines {
             &gradient_bindings,
             BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             0,
+            &[],
             PrimitiveTopology::TriangleList,
         );
 
@@ -151,6 +155,7 @@ impl Pipelines {
                 &complex_blend_bindings,
                 BlendState::REPLACE,
                 0,
+                &[],
                 PrimitiveTopology::TriangleList,
             )
         };
@@ -161,18 +166,27 @@ impl Pipelines {
             Some(&bind_layouts.bitmap),
         ];
 
-        let bitmap_pipelines = EnumMap::from_fn(|blend: TrivialBlend| {
+        let bitmap_pipeline = |name: &str, blend: BlendState, constants: &[(&str, f64)]| {
             create_shape_pipeline(
-                &format!("Bitmap ({blend:?})"),
+                name,
                 device,
                 format,
                 &shaders.bitmap_shader,
                 msaa_sample_count,
                 &VERTEX_BUFFERS_DESCRIPTION_POS_UV,
                 &bitmap_blend_bindings,
-                blend.blend_state(),
+                blend,
                 0,
+                constants,
                 PrimitiveTopology::TriangleList,
+            )
+        };
+        let bitmap_pipelines = EnumMap::from_fn(|blend: TrivialBlend| {
+            bitmap_pipeline(&format!("Bitmap ({blend:?})"), blend.blend_state(), &[])
+        });
+        let spine_mesh = EnumMap::from_fn(|blend: SpineMeshBlend| {
+            bitmap_pipeline(
+                &format!("Spine mesh ({blend:?})"), blend.blend_state(), &[("allow_upscale", 0.0)],
             )
         });
 
@@ -185,6 +199,7 @@ impl Pipelines {
                 immediate_size: 0,
             });
 
+        let opaque_constants = &[("late_saturate", 1.0), ("allow_upscale", 0.0)];
         let bitmap_opaque = device.create_render_pipeline(&create_pipeline_descriptor(
             create_debug_label!("Bitmap opaque copy").as_deref(),
             &shaders.bitmap_shader,
@@ -198,7 +213,7 @@ impl Pipelines {
             })],
             &VERTEX_BUFFERS_DESCRIPTION_POS_UV,
             msaa_sample_count,
-            &[("late_saturate", 1.0)],
+            opaque_constants,
             PrimitiveTopology::TriangleList,
         ));
 
@@ -226,7 +241,7 @@ impl Pipelines {
             })],
             &VERTEX_BUFFERS_DESCRIPTION_POS_UV,
             msaa_sample_count,
-            &[],
+            opaque_constants,
             PrimitiveTopology::TriangleList,
         ));
 
@@ -246,12 +261,14 @@ impl Pipelines {
             &alpha_mask_bindings,
             BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             0,
+            &[],
             PrimitiveTopology::TriangleList,
         );
 
         Self {
             color: color_pipelines,
             lines: lines_pipelines,
+            spine_mesh,
             bitmap: bitmap_pipelines,
             bitmap_opaque,
             bitmap_opaque_dummy_stencil: bitmap_opaque_dummy_depth,
@@ -330,6 +347,7 @@ fn create_shape_pipeline(
     bind_group_layouts: &[Option<&wgpu::BindGroupLayout>],
     blend: BlendState,
     immediate_size: u32,
+    fragment_constants: &[(&str, f64)],
     primitive_topology: PrimitiveTopology,
 ) -> ShapePipeline {
     let pipeline_layout_label = create_debug_label!("{} shape pipeline layout", name);
@@ -364,7 +382,7 @@ fn create_shape_pipeline(
             })],
             vertex_buffers_layout,
             msaa_sample_count,
-            &[],
+            fragment_constants,
             primitive_topology,
         ))
     };
@@ -383,7 +401,7 @@ fn create_shape_pipeline(
             })],
             vertex_buffers_layout,
             msaa_sample_count,
-            &[],
+            fragment_constants,
             primitive_topology,
         )),
         |mask_state| match mask_state {

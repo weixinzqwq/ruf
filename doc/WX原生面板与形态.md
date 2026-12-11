@@ -1,5 +1,35 @@
 # WX 原生面板与亚比形态
 
+## FSR EASU 精修、Spine 隔离与呈现 RCAS（阶段 B）
+
+2026 年 12 月 11 日完成画面优化阶段 B，针对 Flash 位图超分、Spine 网格隔离和最终呈现锐化做了定向精修与面板热切换接入：
+
+- **EASU 消除冗余采样**：[bitmap.wgsl](../src/optimization/engine/render/wgpu/shaders/bitmap.wgsl) 取消放大判断前的无条件 `textureSample`（EASU 路径由 13 次采样降至 12 次，小图整数像素保护由 2 次降至 1 次），非放大分支使用 `textureSampleGrad(texture, texture_sampler, in.uv, dx, dy)`，在满足 WGSL 统一控制流校验的前提下完整保留硬件 Mipmap LOD 与 4× 各向异性过滤。
+- **Spine 网格屏蔽 EASU 与管线精简**：为 `bitmap.wgsl` 新增 `override allow_upscale: bool = true;`；[pipelines.rs](../src/optimization/engine/render/wgpu/src/pipelines.rs) 为 Spine `RenderTexturedMesh` 建立独立 `SpineMeshBlend`（覆盖 `Normal`、`Add`、`Multiply`、`Screen`）且固定 `allow_upscale = false`，杜绝 Spine 局部放大时 EASU 越过 2px 图集 padding 渗入邻近部件；普通位图管线移除不可达的 `SpineAdd`/`SpineMultiply` 变体（每组采样数与格式少建 10 条管线），并统一 `bitmap_opaque` 与 `bitmap_opaque_dummy_stencil` 的 `late_saturate = 1.0` + `allow_upscale = 0.0` 常量。
+- **最终 Blit 可选 AMD FSR 1 RCAS 锐化**：[blit.wgsl](../src/optimization/engine/desktop/src/gui/blit.wgsl) 通过 16 字节 uniform（`BlitParams`）接入 5-tap 对比度自适应锐化（`off=0.0` / `low=0.25` / `medium=0.50`，默认 `off`）。在已解析的 `MovieView` 纹理上仅执行一次（sRGB 帧缓冲先锐化再转线性）；当五点 Alpha 覆盖率不一致时自动旁路避免半透明边黑晕，一致时在直通 RGB 空间锐化再回乘 Alpha，且对平坦单色通道免除约束（保证纯红等单通道阶跃与灰阶同等锐化）。
+- **WX 面板热切换与缓存失效**：[wx_host.rs](../src/optimization/engine/desktop/src/wx_host.rs) 与 [index.html](../src/optimization/engine/desktop/src/wx_panel/index.html) 新增「设置 → 画面增强」卡片及 `render.upscale.set`、`render.rcas.set` IPC，原子持久化至 `player-bitmap-upscale.txt`（默认回退 `AOQI_BITMAP_UPSCALE`）与 `player-rcas-sharpness.txt`（默认回退 `AOLA_BLIT_RCAS` 或 `off`）。切换位图超分时，[backend.rs](../src/optimization/engine/render/wgpu/src/backend.rs) 自动失效 [bitmap_cache.rs](../src/optimization/engine/render/wgpu/src/bitmap_cache.rs) 中的已有显示对象缓存并触发当前电影重绘，暂停态和 `cacheAsBitmap` 精灵均即时生效；`aoqi_host` 仍保持位图超分关闭与 RCAS `0.0`。
+
+修改文件：
+- [render/wgpu/shaders/bitmap.wgsl](../src/optimization/engine/render/wgpu/shaders/bitmap.wgsl)
+- [render/wgpu/src/aoqi.rs](../src/optimization/engine/render/wgpu/src/aoqi.rs)
+- [render/wgpu/src/backend.rs](../src/optimization/engine/render/wgpu/src/backend.rs)
+- [render/wgpu/src/bitmap_cache.rs](../src/optimization/engine/render/wgpu/src/bitmap_cache.rs)
+- [render/wgpu/src/blend.rs](../src/optimization/engine/render/wgpu/src/blend.rs)
+- [render/wgpu/src/lib.rs](../src/optimization/engine/render/wgpu/src/lib.rs)
+- [render/wgpu/src/pipelines.rs](../src/optimization/engine/render/wgpu/src/pipelines.rs)
+- [render/wgpu/src/surface/commands.rs](../src/optimization/engine/render/wgpu/src/surface/commands.rs)
+- [render/wgpu/src/easu_isolation_tests.rs](../src/optimization/engine/render/wgpu/src/easu_isolation_tests.rs)（新增）
+- [desktop/src/gui/blit.wgsl](../src/optimization/engine/desktop/src/gui/blit.wgsl)
+- [desktop/src/gui/movie.rs](../src/optimization/engine/desktop/src/gui/movie.rs)
+- [desktop/src/gui/controller.rs](../src/optimization/engine/desktop/src/gui/controller.rs)
+- [desktop/src/player.rs](../src/optimization/engine/desktop/src/player.rs)
+- [desktop/src/app.rs](../src/optimization/engine/desktop/src/app.rs)
+- [desktop/src/wx_host.rs](../src/optimization/engine/desktop/src/wx_host.rs)
+- [desktop/src/wx_panel/index.html](../src/optimization/engine/desktop/src/wx_panel/index.html)
+- [src/tools/test_wx_tools_panel.py](../src/tools/test_wx_tools_panel.py)
+
+验证方式：两轮独立 GPT 复审（第 2 轮零 Critical/High/Medium 问题）；宿主机独立复跑 Release 回归，`ruffle_render_wgpu` **49 项通过（0 失败）**（覆盖 Spine 图集 2× 放大无渗色、EASU 热切换与缓存失效重建、小图整数像素保护、Spine `Screen` 叠加及 Stage3D 遮罩一致性）、`ruffle_core aola_spine` **28 项通过（0 失败）**、`ruffle_desktop` **161 项通过（0 失败）**（含 `blit.wgsl` 完整 Naga 校验、线性/sRGB 帧缓冲 RCAS 阶跃/单通道/半透明边缘 DX12 读回及持久化回滚），`python src/tools/test_wx_tools_panel.py` 离线面板回归通过；正式 Release 播放器（`45,748,224` 字节）已部署至 `dist/aola-wx/aola-native-test.exe`。
+
 ## Spine 纹理 GPU Mipmap 与三线性采样（阶段 A）
 
 2026 年 12 月 11 日在 Spine 图集纹理上传链路接入 GPU 端自动 Mipmap 生成与三线性／4× 各向异性采样，用于消除 2048／4096 高清骨骼图集在背包和战斗中缩小显示时的闪烁、噪点与断线：

@@ -13,6 +13,7 @@ struct VertexOutput {
 @group(2) @binding(0) var texture: texture_2d<f32>;
 @group(2) @binding(1) var texture_sampler: sampler;
 override late_saturate: bool = false;
+override allow_upscale: bool = true;
 
 fn safe_reciprocal(value: f32) -> f32 {
     if (value > 0.00000001) {
@@ -174,19 +175,24 @@ fn main_vertex(in: common__VertexInputUv, @builtin(instance_index) instanceIndex
 
 @fragment
 fn main_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(texture));
-    let dx = dpdx(in.uv);
-    let dy = dpdy(in.uv);
-    let step_x = length(dx * size);
-    let step_y = length(dy * size);
-    var color = textureSample(texture, texture_sampler, in.uv);
-    if (in.upscale > 0.5 && step_x > 0.0 && step_y > 0.0 && step_x < 0.999 && step_y < 0.999) {
-        if (integer_small_bitmap_scale(in.uv, dx, dy, size)) {
+    var color: vec4<f32>;
+    if (!allow_upscale) {
+        color = textureSample(texture, texture_sampler, in.uv);
+    } else {
+        let size = vec2<f32>(textureDimensions(texture));
+        let dx = dpdx(in.uv);
+        let dy = dpdy(in.uv);
+        let step_x = length(dx * size);
+        let step_y = length(dy * size);
+        let magnified = in.upscale > 0.5 && step_x > 0.0 && step_y > 0.0 && step_x < 0.999 && step_y < 0.999;
+        if (magnified && integer_small_bitmap_scale(in.uv, dx, dy, size)) {
             // Exact source texels even when the movie requests a linear sampler.
             let center = (floor(in.uv * size) + 0.5) / size;
             color = textureSampleLevel(texture, texture_sampler, center, 0.0);
-        } else if (in.upscale > 1.5) {
+        } else if (magnified && in.upscale > 1.5) {
             color = easu_sample(in.uv);
+        } else {
+            color = textureSampleGrad(texture, texture_sampler, in.uv, dx, dy);
         }
     }
     // Texture is premultiplied by alpha.

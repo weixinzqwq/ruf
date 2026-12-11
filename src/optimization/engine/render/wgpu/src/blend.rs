@@ -72,8 +72,6 @@ pub enum TrivialBlend {
     Add,
     Subtract,
     Screen,
-    SpineAdd,
-    SpineMultiply,
 }
 
 impl TrivialBlend {
@@ -81,28 +79,6 @@ impl TrivialBlend {
         // out = <src_factor> * src <operation> <dst_factor> * dst
         match self {
             TrivialBlend::Normal => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            // The Spine 3.7 renderer adds both the color and the alpha.
-            TrivialBlend::SpineAdd => {
-                let additive = wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::One,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::Add,
-                };
-                wgpu::BlendState { color: additive, alpha: additive }
-            }
-            // Spine's PMA slot multiply leaves the destination alpha unchanged.
-            TrivialBlend::SpineMultiply => wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Dst,
-                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                alpha: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Zero,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::Add,
-                },
-            },
             TrivialBlend::Add => wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::One,
@@ -126,6 +102,45 @@ impl TrivialBlend {
                     operation: wgpu::BlendOperation::ReverseSubtract,
                 },
                 alpha: wgpu::BlendComponent::OVER,
+            },
+        }
+    }
+}
+
+#[derive(Enum, Debug, Copy, Clone)]
+pub enum SpineMeshBlend {
+    Normal,
+    Add,
+    Multiply,
+    Screen,
+}
+
+impl SpineMeshBlend {
+    pub fn blend_state(self) -> wgpu::BlendState {
+        match self {
+            Self::Normal => TrivialBlend::Normal.blend_state(),
+            Self::Screen => TrivialBlend::Screen.blend_state(),
+            // The Spine 3.7 renderer adds both the color and the alpha.
+            Self::Add => {
+                let additive = wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                };
+                wgpu::BlendState { color: additive, alpha: additive }
+            }
+            // Spine's PMA slot multiply leaves the destination alpha unchanged.
+            Self::Multiply => wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Dst,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
             },
         }
     }

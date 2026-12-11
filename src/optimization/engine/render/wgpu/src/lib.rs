@@ -42,6 +42,8 @@ mod render_work_tests;
 mod backend_work_tests;
 #[cfg(all(test, windows))]
 mod spine_mipmap_tests;
+#[cfg(all(test, windows))]
+mod easu_isolation_tests;
 mod pipelines;
 mod pixel_bender;
 pub mod target;

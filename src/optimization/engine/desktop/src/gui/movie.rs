@@ -109,6 +109,7 @@ pub struct MovieViewRenderer {
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    params: wgpu::Buffer,
     vertices: wgpu::Buffer,
 }
 
@@ -160,6 +161,16 @@ impl MovieViewRenderer {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
                     count: None,
                 },
             ],
@@ -228,12 +239,23 @@ impl MovieViewRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
 
+        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Movie blit parameters"),
+            contents: bytemuck::cast_slice(&[0.0f32; 4]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         Self {
+            params,
             bind_group_layout,
             pipeline,
             sampler,
             vertices,
         }
+    }
+
+    pub fn set_rcas_sharpness(&self, descriptors: &Descriptors, sharpness: f32) {
+        let params = [sharpness.clamp(0.0, 1.0), 0.0, 0.0, 0.0];
+        descriptors.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
     }
 
     pub fn update_resolution(
@@ -296,6 +318,10 @@ impl MovieView {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&renderer.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: renderer.params.as_entire_binding(),
                 },
             ],
         });
@@ -384,6 +410,152 @@ impl RenderTargetFrame for MovieViewFrame {
 
     fn view(&self) -> &wgpu::TextureView {
         &self.0
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn blit_shader_validates_with_full_uniformity_checks() {
+    use wgpu::naga::{front::wgsl, valid::{Capabilities, ValidationFlags, Validator}};
+
+    let source = include_str!("blit.wgsl");
+    let module = wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    Validator::new(ValidationFlags::all(), Capabilities::all())
+        .validate(&module).expect("production blit shader");
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn final_blit_rcas_preserves_flats_and_sharpens_step_on_dx12() {
+    use ruffle_render::{
+        backend::RenderBackend,
+        bitmap::{Bitmap, BitmapFormat, PixelRegion, PixelSnapping},
+        commands::{CommandHandler, CommandList},
+    };
+    use ruffle_render_wgpu::{
+        aoqi::BitmapUpscale,
+        backend::{WgpuRenderBackend, create_wgpu_instance, request_adapter_and_device},
+        utils::{BufferDimensions, capture_image},
+    };
+
+    let backends = wgpu::Backends::DX12;
+    let instance = create_wgpu_instance(backends, Default::default(), None);
+    let (adapter, device, queue) = futures::executor::block_on(request_adapter_and_device(
+        backends, &instance, None, wgpu::PowerPreference::HighPerformance,
+    )).expect("DX12 device");
+    println!("DX12 blit adapter: {}", adapter.get_info().name);
+    let descriptors = Arc::new(Descriptors::new(instance, adapter, device, queue));
+    let device = &descriptors.device;
+    let (w, h) = (16, 16);
+    let presentation = MoviePresentation::new(w, h, 0.0, PresentationMode::Stretch);
+    let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+    let source: Vec<u8> = (0..w * h).flat_map(|i| {
+        let (x, y) = (i % w, i / w);
+        let c = if x < 8 { 64 } else { 192 };
+        match y / 4 {
+            0 => match x {
+                12 | 15 => [255; 4],
+                13 => [0; 4],
+                14 => [0, 0, 0, 255],
+                _ => [c, c, c, 255],
+            },
+            1 => [c, 0, 0, 255],
+            2 if (x, y) == (8, 10) => [64, 64, 64, 128],
+            2 => [128, 128, 128, 255],
+            _ => [c / 2, 0, 0, 128],
+        }
+    }).collect();
+
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        let blit = Arc::new(MovieViewRenderer::new(device, format, w, h, presentation));
+        let movie = MovieView::new(blit.clone(), device, w, h, PresentationMode::Stretch,
+            #[cfg(feature = "tracy_images")]
+            crate::tracy::FrameCapturesHolder::new(device),
+        );
+        let mut renderer = WgpuRenderBackend::new_with_quality(
+            descriptors.clone(), movie, ruffle_render::quality::StageQuality::High,
+        ).expect("movie renderer");
+        renderer.set_bitmap_upscale(BitmapUpscale::Off);
+        let bitmap = renderer.register_bitmap(Bitmap::new(w, h, BitmapFormat::Rgba, source.clone())).expect("step");
+        let mut commands = CommandList::new();
+        commands.render_bitmap(bitmap, Default::default(), false, PixelSnapping::Never, PixelRegion::for_whole_size(w, h));
+        renderer.submit_frame(ruffle_core::swf::Color::TRANSPARENT, commands, vec![]);
+
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("blit test framebuffer"), size, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format, view_formats: &[],
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        });
+        let dimensions = BufferDimensions::new(w as usize, h as usize, format);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("blit readback"), size: dimensions.size(), mapped_at_creation: false,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        });
+        let draw = || {
+            let view = output.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None, depth_slice: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            }).forget_lifetime();
+            renderer.target().render(&blit, &mut pass);
+            drop(pass);
+            encoder.copy_texture_to_buffer(output.as_image_copy(), wgpu::TexelCopyBufferInfo {
+                buffer: &readback, layout: wgpu::TexelCopyBufferLayout {
+                    bytes_per_row: Some(dimensions.padded_bytes_per_row), ..Default::default()
+                },
+            }, size);
+            let index = descriptors.queue.submit([encoder.finish()]);
+            capture_image(device, &readback, &dimensions, Some(index), |bytes, pitch| {
+                bytes.chunks_exact(pitch as usize).flat_map(|row| &row[..w as usize * 4]).copied().collect::<Vec<_>>()
+            })
+        };
+        let off = draw();
+        for (p, original) in off.chunks_exact(4).zip(source.chunks_exact(4)) {
+            assert_eq!(p[3], original[3]);
+            if !format.is_srgb() || matches!(original[3], 0 | 255) {
+                assert_eq!(p, original, "{format:?} initial off");
+            }
+        }
+        blit.set_rcas_sharpness(&descriptors, 0.50);
+        let sharpened = draw();
+        let pixel = |x, y| {
+            let offset = (y * w + x) as usize * 4;
+            &sharpened[offset..offset + 4]
+        };
+        // An sRGB attachment encodes the premultiplied linear result on store.
+        // Undo that transfer before dividing by coverage to recover straight sRGB.
+        let straight = |encoded: u8, alpha: u8| {
+            let c = f32::from(encoded) / 255.0;
+            let a = f32::from(alpha) / 255.0;
+            if !format.is_srgb() { return c / a; }
+            let linear = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            let v = linear / a;
+            if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+        };
+        for x in 0..w {
+            let gray = pixel(x, 2);
+            let expected = match x { 7 => 58, 8 => 198, _ => source[(x * 4) as usize] };
+            assert!(gray[..3].iter().all(|c| c.abs_diff(expected) <= u8::from(x == 7 || x == 8)));
+            assert_eq!(gray[3], source[(x * 4 + 3) as usize]);
+            if x < 12 {
+                assert_eq!(pixel(x, 6), [gray[0], 0, 0, 255], "{format:?} red at {x}");
+                let translucent = pixel(x, 14);
+                assert_eq!(translucent[1..], [0, 0, 128]);
+                assert!((straight(translucent[0], 128) * 255.0 - f32::from(gray[0])).abs() <= 2.0);
+            }
+        }
+        for (x, y) in [(8, 10), (7, 10), (9, 10), (8, 9), (8, 11)] {
+            let p = pixel(x, y);
+            let offset = (y * w + x) as usize * 4;
+            assert_eq!(p, &off[offset..offset + 4], "{format:?} coverage edge at {x},{y}");
+            assert!(p[..3].iter().all(|&c| (straight(c, p[3]) - 0.5).abs() <= 0.006));
+        }
+        blit.set_rcas_sharpness(&descriptors, 0.0);
+        assert_eq!(draw(), off, "{format:?} restored off");
     }
 }
 

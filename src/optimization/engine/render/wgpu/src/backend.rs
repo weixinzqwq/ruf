@@ -94,6 +94,7 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     profiler: GpuProfiler,
     bitmap_cache_budget: u64,
     bitmap_caches: BitmapCachePool,
+    bitmap_upscale: BitmapUpscale,
     #[cfg(windows)]
     cache_pressure: Option<crate::dxgi_cache_pressure::CachePressure>,
 }
@@ -375,6 +376,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             profiler,
             bitmap_cache_budget,
             bitmap_caches: BitmapCachePool::default(),
+            bitmap_upscale: mode,
         })
     }
 
@@ -444,6 +446,11 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
     }
 
     pub fn set_bitmap_upscale(&mut self, mode: BitmapUpscale) {
+        if self.bitmap_upscale == mode {
+            return;
+        }
+        self.bitmap_upscale = mode;
+        self.bitmap_caches.invalidate_all();
         self.texture_pool.set_bitmap_upscale(mode);
         self.offscreen_texture_pool.set_bitmap_upscale(mode);
     }

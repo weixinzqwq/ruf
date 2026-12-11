@@ -14,10 +14,23 @@ pub enum BitmapUpscale {
 
 impl BitmapUpscale {
     pub fn from_setting(value: Option<&str>) -> Self {
-        match value.map(str::trim) {
-            Some("1" | "pixel" | "pixel-art") => Self::PixelArt,
-            Some("2" | "easu") => Self::Easu,
-            _ => Self::Off,
+        value.and_then(Self::parse_setting).unwrap_or_default()
+    }
+
+    pub fn parse_setting(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" => Some(Self::Off),
+            "1" | "pixel" | "pixel-art" => Some(Self::PixelArt),
+            "2" | "easu" => Some(Self::Easu),
+            _ => None,
+        }
+    }
+
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::PixelArt => "pixel",
+            Self::Easu => "easu",
         }
     }
 

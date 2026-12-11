@@ -674,7 +674,14 @@ impl ApplicationHandler<RuffleEvent> for App {
             )
             .expect("GUI controller should be created");
             #[cfg(windows)]
-            { gui.aola_performance = self.aola_performance.take(); }
+            {
+                gui.aola_performance = self.aola_performance.take();
+                if preferences.cli.aola_host && !preferences.cli.aoqi_host
+                    && let Some(root) = preferences.cli.aola_data_dir.as_deref()
+                {
+                    gui.set_rcas_sharpness(crate::wx_host::saved_rcas_preset(root).sharpness());
+                }
+            }
 
             let mut player = PlayerController::new(
                 event_loop_proxy.clone(),
@@ -806,7 +813,7 @@ impl ApplicationHandler<RuffleEvent> for App {
             }
             RuffleEvent::WxRequest(generation, body) => {
                 if let (Some(host), Some(main)) = (&mut self.wx_host, &self.main_window) {
-                    host.request(generation, &body, &main.player, main.gui.window());
+                    host.request(generation, &body, &main.player, &main.gui);
                 }
                 return;
             }

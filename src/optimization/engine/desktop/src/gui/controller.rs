@@ -420,6 +420,11 @@ impl GuiController {
         PhysicalPosition::new(x, y)
     }
 
+    #[cfg(windows)]
+    pub fn set_rcas_sharpness(&self, sharpness: f32) {
+        self.movie_view_renderer.set_rcas_sharpness(&self.descriptors, sharpness);
+    }
+
     pub fn presentation_stats(&self) -> PresentationStats { self.presentation_stats }
 
     pub fn render(&mut self, mut player: Option<MutexGuard<Player>>) {
