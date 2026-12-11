@@ -40,6 +40,7 @@ class Fixture:
         self.theme = 0
         self.applied_theme = 0
         self.theme_status = "Applied"
+        self.window_scale = 1.5
         self.frame_rate = 60
         self.patch_mismatches = []
         self.plans = []
@@ -70,17 +71,23 @@ class Fixture:
                             "packets.clear", "battle.snapshot", "battle.details", "panel_capture.toggle",
                             "panel_capture.clear", "panel_capture.list", "morph.rules.read",
                             "morph.rules.replace", "morph.restore", "morph.models.list", "morph.models.openDir", "morph.models.importPoster"]
-            capabilities += ["session.frameRate.set", "settings.read", "settings.patch", "background.read", "background.choose",
+            capabilities += ["window.scale.set", "session.frameRate.set", "settings.read", "settings.patch", "background.read", "background.choose",
                              "background.clear", "battle.auto.read", "battle.auto.set"]
             capabilities += ["workshop.validate", "workshop.start", "workshop.status", "workshop.stop",
                              "workshop.readOwnBag", "game.panels", "game.panel.open", "theme.read", "theme.apply",
                              "lineups.read", "lineups.refresh", "lineups.save", "lineups.restore"]
             return {"hasMovie": True, "playing": True, "sessionId": self.session, "targetFps": self.frame_rate,
+                    "windowScale": self.window_scale, "fullscreen": False,
                     "patchVersionMismatches": self.patch_mismatches,
                     "workshopRunning": self.workshop["state"] == "running",
-                    "viewport": {"width": 1200, "height": 700}, "coreBuild": "offline",
+                    "viewport": {"width": int(960 * self.window_scale), "height": int(560 * self.window_scale)}, "coreBuild": "offline",
                     "capabilities": {key: {"available": True} for key in capabilities}}
         assert message["sessionId"] == self.session
+        if command == "window.scale.set":
+            assert args["scale"] in (1.25, 1.5, 1.75)
+            self.window_scale = args["scale"]
+            return {"windowScale": self.window_scale,
+                    "viewport": {"width": int(960 * self.window_scale), "height": int(560 * self.window_scale)}}
         if command == "session.frameRate.set":
             assert args["targetFps"] in (60, 90, 120)
             self.frame_rate = args["targetFps"]
@@ -703,6 +710,14 @@ def main():
         packets(page, fixture)
         battle(page, fixture)
         presentation(page, fixture)
+        scale = page.locator("#window-scale")
+        expect(scale).to_have_value("1.5")
+        assert page.locator("#settings").evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        scale.select_option("1.75")
+        expect(page.locator("#window-scale-status")).to_contain_text("1680 × 980")
+        expect(scale).to_have_value("1.75")
+        assert fixture.window_scale == 1.75
         for rate in (120, 90, 60):
             page.locator("#frame-rate").select_option(str(rate))
             expect(page.locator("#frame-rate-status")).to_have_text(f"当前播放目标 {rate} FPS")

@@ -102,8 +102,26 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 }
 
 fn asset() -> DecodedAsset {
-    // The residency tests use two fixed 32-byte GPU pages.
+    // Residency fixture with mirrored 4x2 and 2x4 pages.
     fixed_size_asset(&skeleton("3.8.99"), ATLAS, &[png(4, 2), png(2, 4)], 4)
+}
+
+// NullRenderer implements single-level registration. The fixture has two 4x2 RGBA8 pages.
+const FIXTURE_PAGE_BYTES: u64 = 4 * 2 * 4;
+const FIXTURE_MODEL_BYTES: u64 = 2 * FIXTURE_PAGE_BYTES;
+
+#[test]
+fn single_level_backend_reserves_only_base_texels() {
+    use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
+    let renderer = NullRenderer::new(ViewportDimensions { width: 8, height: 8, scale_factor: 1.0 });
+    for levels in [1, 4, 16] {
+        assert_eq!(renderer.mipmapped_bitmap_bytes(4, 2, levels), FIXTURE_PAGE_BYTES);
+    }
+    let mut manager = NativeSpineManager::default();
+    let req = request(31, false);
+    waiting(&mut manager, &req, Epochs { toggle: 1, rules: 0 });
+    manager.admit(&req.key, FIXTURE_MODEL_BYTES, &renderer);
+    assert_eq!(manager.stats.reserved_bytes, FIXTURE_MODEL_BYTES);
 }
 
 fn fixed_size_asset(json: &[u8], atlas: &str, pages: &[Vec<u8>], edge: u32) -> DecodedAsset {
@@ -295,23 +313,23 @@ fn cross_frame_group_reservations_eviction_and_partial_cancellation() {
     for req in [&a, &b, &c] {
         waiting(&mut m, req, epochs);
     }
-    m.admit(&c.key, 63);
+    m.admit(&c.key, FIXTURE_MODEL_BYTES - 1, &renderer);
     assert_eq!(m.stats.fallback_exceeds_budget, 1);
-    m.admit(&a.key, 64);
-    assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (64, 0));
+    m.admit(&a.key, FIXTURE_MODEL_BYTES, &renderer);
+    assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (FIXTURE_MODEL_BYTES, 0));
     assert!(!m.upload(&mut renderer, 1));
     m.frame = 2;
-    m.admit(&b.key, 64);
-    assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (32, 32));
+    m.admit(&b.key, FIXTURE_MODEL_BYTES, &renderer);
+    assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (FIXTURE_PAGE_BYTES, FIXTURE_PAGE_BYTES));
     assert!(m.upload(&mut renderer, 1));
-    assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (0, 64));
+    assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (0, FIXTURE_MODEL_BYTES));
     m.frame = 3;
-    m.admit(&b.key, 64);
+    m.admit(&b.key, FIXTURE_MODEL_BYTES, &renderer);
     assert!(m.entries.contains_key(&a.key)); // Uploaded in the preceding frame.
     m.frame = 4;
-    m.admit(&b.key, 64);
+    m.admit(&b.key, FIXTURE_MODEL_BYTES, &renderer);
     assert!(!m.entries.contains_key(&a.key));
-    assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (64, 0));
+    assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (FIXTURE_MODEL_BYTES, 0));
     m.upload(&mut renderer, 1);
     m.remove(&b.key);
     assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (0, 0));
@@ -327,13 +345,13 @@ fn non_battle_upload_completion_survives_capacity_trim() {
     for id in 1..=4 {
         let req = request(id, false);
         waiting(&mut m, &req, epochs);
-        m.admit(&req.key, 1024);
+        m.admit(&req.key, 1024, &renderer);
         m.upload(&mut renderer, 2);
     }
     waiting(&mut m, &slow, epochs);
     let State::Waiting(asset) = &mut m.entries.get_mut(&slow.key).unwrap().state else { unreachable!() };
     asset.pages.push_back(self::asset().pages.pop_front().unwrap());
-    m.admit(&slow.key, 1024);
+    m.admit(&slow.key, 1024, &renderer);
     for frame in 1..=3 {
         m.frame = frame;
         if frame == 2 {
@@ -366,14 +384,14 @@ fn non_battle_idle_ttl_and_count_release_only_uploaded_idle_models() {
         let req = request(id, id == 8);
         waiting(&mut m, &req, epochs);
         m.frame = u64::from(id);
-        m.admit(&req.key, 1024);
+        m.admit(&req.key, 1024, &renderer);
         m.upload(&mut renderer, 2);
         m.entries.get_mut(&req.key).unwrap().last_used_at = now;
     }
     m.frame = 12;
     assert!(!m.trim_non_battle(now + ttl, Duration::ZERO, 0));
     assert!(m.trim_non_battle(now, Duration::ZERO, 4));
-    assert_eq!(m.stats.resident_bytes, 5 * 64);
+    assert_eq!(m.stats.resident_bytes, 5 * FIXTURE_MODEL_BYTES);
     for id in 1..=7 {
         assert_eq!(m.entries.contains_key(&request(id, false).key), id >= 4);
     }
@@ -381,13 +399,13 @@ fn non_battle_idle_ttl_and_count_release_only_uploaded_idle_models() {
     m.entries.get_mut(&request(7, false).key).unwrap().last_used_frame = m.frame - 1;
     let partial = request(9, false);
     waiting(&mut m, &partial, epochs);
-    m.admit(&partial.key, 1024);
+    m.admit(&partial.key, 1024, &renderer);
     m.upload(&mut renderer, 1);
     let e = m.entries.get_mut(&partial.key).unwrap();
     e.last_used_at = now;
     e.last_used_frame = 1;
     assert!(m.trim_non_battle(now + ttl, ttl, 0));
-    assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (3 * 64 + 32, 32));
+    assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (3 * FIXTURE_MODEL_BYTES + FIXTURE_PAGE_BYTES, FIXTURE_PAGE_BYTES));
     for id in [6, 7, 8, 9] {
         assert!(m.entries.contains_key(&request(id, id == 8).key));
     }
@@ -422,8 +440,8 @@ fn render_thread_checks_final_epochs_and_only_trims_battle() {
     assert!(matches!(m.entries[&pet.key].state, State::Loading));
     waiting(&mut m, &pet, Epochs::current(false).unwrap());
     waiting(&mut m, &battle, frozen);
-    m.admit(&pet.key, 128);
-    m.admit(&battle.key, 128);
+    m.admit(&pet.key, 2 * FIXTURE_MODEL_BYTES, &r);
+    m.admit(&battle.key, 2 * FIXTURE_MODEL_BYTES, &r);
     aola_h5_pet::on_battle_exit();
     m.begin_render(&mut nav, &mut r);
     assert!(!m.entries.contains_key(&battle.key));
@@ -477,7 +495,7 @@ fn render_thread_checks_final_epochs_and_only_trims_battle() {
     assert!(!m.active(&url, &poster, &binding));
     let (_, epochs) = m.wanted.remove(&poster.key).unwrap();
     waiting(&mut m, &poster, epochs);
-    m.admit(&poster.key, 128);
+    m.admit(&poster.key, 2 * FIXTURE_MODEL_BYTES, &r);
     m.upload(&mut r, 2);
     assert!(m.draw(&url, &poster, &binding, (960,560), || None, 1,
         ruffle_render::matrix::Matrix::IDENTITY, &mut CommandList::new(), Transform::default()));
@@ -519,7 +537,7 @@ fn check_pending_draws(renderer: &mut dyn RenderBackend) {
         assert_eq!(draw(&mut m, &pet), cross_target);
         m.receive(PendingSpineAsset { request: pet.clone(), epochs, result: Ok(asset()) });
         assert_eq!(draw(&mut m, &pet), cross_target);
-        m.admit(&pet.key, 64);
+        m.admit(&pet.key, FIXTURE_MODEL_BYTES, renderer);
         assert!(!m.upload(renderer, 1));
         assert_eq!(draw(&mut m, &pet), cross_target);
         if cross_target {
@@ -566,7 +584,7 @@ fn check_pending_draws(renderer: &mut dyn RenderBackend) {
     }
     waiting(&mut m, &pet, epochs);
     assert!(draw(&mut m, &pet));
-    m.admit(&pet.key, 63);
+    m.admit(&pet.key, FIXTURE_MODEL_BYTES - 1, renderer);
     assert!(!draw(&mut m, &pet));
     assert!(m.pending_since.is_empty());
 }
@@ -604,7 +622,7 @@ fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: 
         let battle = request(id, true);
         assert_eq!(m.wanted.remove(&battle.key).is_some(), id < 10006);
         waiting(&mut m, &battle, epochs);
-        m.admit(&battle.key, 1024);
+        m.admit(&battle.key, 1024, renderer);
         assert!(m.upload(renderer, 2));
         m.entries.get_mut(&battle.key).unwrap().last_used_frame = u64::from(id);
     }
@@ -625,7 +643,7 @@ fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: 
         let battle = request(id, true);
         waiting(&mut m, &battle, epochs);
         if upload_pages > 0 {
-            m.admit(&battle.key, 1024);
+            m.admit(&battle.key, 1024, renderer);
             m.upload(renderer, upload_pages);
         }
     }
@@ -634,7 +652,7 @@ fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: 
         boundary();
         assert!(m.begin_render(nav, renderer));
         assert_eq!(m.entries.len(), 6);
-        assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (6 * 64, 0));
+        assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (6 * FIXTURE_MODEL_BYTES, 0));
         for id in 10002..10008 {
             let e = &m.entries[&request(id, true).key];
             assert_eq!(Some(e.epochs), Epochs::current(true));
@@ -847,17 +865,17 @@ fn lru_preserves_recently_used_model_when_an_older_one_fits() {
     let (a, b, c) = (request(51, false), request(52, true), request(53, true));
     for req in [&a, &b] {
         waiting(&mut m, req, epochs);
-        m.admit(&req.key, 128);
+        m.admit(&req.key, 2 * FIXTURE_MODEL_BYTES, &r);
     }
     m.upload(&mut r, 4);
     m.entries.get_mut(&a.key).unwrap().last_used_frame = 4;
     m.entries.get_mut(&b.key).unwrap().last_used_frame = 2;
     m.frame = 7;
     waiting(&mut m, &c, epochs);
-    m.admit(&c.key, 128);
+    m.admit(&c.key, 2 * FIXTURE_MODEL_BYTES, &r);
     assert!(m.entries.contains_key(&a.key));
     assert!(!m.entries.contains_key(&b.key));
-    assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (64, 64));
+    assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (FIXTURE_MODEL_BYTES, FIXTURE_MODEL_BYTES));
 }
 
 #[test]

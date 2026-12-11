@@ -2,7 +2,7 @@ use super::dialogs::export_bundle_dialog::ExportBundleDialogConfiguration;
 use super::{DialogDescriptor, FilePicker};
 use crate::backends::DesktopUiBackend;
 use crate::custom_event::RuffleEvent;
-use crate::gui::movie::{AOQI_RENDER_SIZE as FIXED_MOVIE_SIZE, MoviePresentation, MovieView, MovieViewRenderer};
+use crate::gui::movie::{AOQI_RENDER_SIZE as FIXED_MOVIE_SIZE, MoviePresentation, MovieView, MovieViewRenderer, PresentationMode};
 use crate::gui::theme::ThemeController;
 use crate::gui::{MENU_HEIGHT, RuffleGui};
 use crate::player::{LaunchOptions, PlayerController};
@@ -66,7 +66,7 @@ pub struct GuiController {
     size: PhysicalSize<u32>,
     /// If this is set, we should not render the main menu.
     no_gui: bool,
-    fixed_movie_resolution: bool,
+    presentation_mode: PresentationMode,
     presentation_stats: PresentationStats,
     #[cfg(windows)]
     pub(crate) aola_performance: Option<crate::aola_diagnostics::PerformanceLog>,
@@ -121,7 +121,13 @@ impl GuiController {
             });
         tracing::info!("Using surface format {:?}", surface_format);
         let size = window.inner_size();
-        let fixed_movie_resolution = preferences.cli.aoqi_host;
+        let presentation_mode = if preferences.cli.aoqi_host {
+            PresentationMode::AOQI
+        } else if preferences.cli.aola_host {
+            PresentationMode::AOLA
+        } else {
+            PresentationMode::Stretch
+        };
         surface.configure(
             &device,
             &wgpu::SurfaceConfiguration {
@@ -165,7 +171,7 @@ impl GuiController {
                 if window.fullscreen().is_none() && !no_gui {
                     f64::from(MENU_HEIGHT) * window.scale_factor()
                 } else { 0.0 },
-                fixed_movie_resolution,
+                presentation_mode,
             ),
         ));
         let egui_renderer = egui_wgpu::Renderer::new(
@@ -210,7 +216,7 @@ impl GuiController {
             movie_view_renderer,
             size,
             no_gui,
-            fixed_movie_resolution,
+            presentation_mode,
             presentation_stats: Default::default(),
             #[cfg(windows)]
             aola_performance: None,
@@ -273,7 +279,7 @@ impl GuiController {
         if let WindowEvent::Resized(size) = &event {
             self.resize(*size);
         }
-        if self.fixed_movie_resolution && matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+        if self.presentation_mode != PresentationMode::Stretch && matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
             // DPI can change while the physical surface size stays the same.
             self.resize(self.window.inner_size());
         }
@@ -335,12 +341,13 @@ impl GuiController {
         #[cfg(windows)]
         if let Some(log) = &mut self.aola_performance { log.begin_movie(); }
         self.previous_present = None;
+        let (width, height) = self.presentation().render_size();
         let movie_view = MovieView::new(
             self.movie_view_renderer.clone(),
             &self.descriptors.device,
-            self.size.width,
-            self.size.height,
-            self.fixed_movie_resolution,
+            width,
+            height,
+            self.presentation_mode,
             #[cfg(feature = "tracy_images")]
             self.tracy_frame_captures.clone(),
         );
@@ -365,34 +372,38 @@ impl GuiController {
     pub const AOQI_RENDER_SIZE: (u32, u32) = FIXED_MOVIE_SIZE;
 
     pub fn viewport_dimensions(&self, window_size: PhysicalSize<u32>) -> ViewportDimensions {
-        if self.fixed_movie_resolution {
-            ViewportDimensions { width: FIXED_MOVIE_SIZE.0, height: FIXED_MOVIE_SIZE.1, scale_factor: 1.0 }
-        } else {
-            ViewportDimensions {
+        match self.presentation_mode {
+            PresentationMode::Fixed(width, height) => ViewportDimensions { width, height, scale_factor: 1.0 },
+            PresentationMode::AspectFit { .. } => {
+                let (width, height) = MoviePresentation::new(window_size.width, window_size.height,
+                    self.height_offset(), self.presentation_mode).render_size();
+                ViewportDimensions { width, height, scale_factor: self.window.scale_factor() }
+            }
+            PresentationMode::Stretch => ViewportDimensions {
                 width: window_size.width,
                 height: window_size.height.saturating_sub(self.height_offset() as u32),
                 scale_factor: self.window.scale_factor(),
-            }
+            },
         }
     }
 
     fn presentation(&self) -> MoviePresentation {
-        MoviePresentation::new(self.size.width, self.size.height, self.height_offset(), self.fixed_movie_resolution)
+        MoviePresentation::new(self.size.width, self.size.height, self.height_offset(), self.presentation_mode)
     }
 
     /// Physical client rectangle occupied by the fixed 1200x700 movie. Native
     /// overlays use this same transform, then divide by the window DPI for DIPs.
     pub fn aoqi_presentation_rect(size: PhysicalSize<u32>, menu_height: f64) -> [f64; 4] {
-        MoviePresentation::new(size.width, size.height, menu_height, true).rect
+        MoviePresentation::new(size.width, size.height, menu_height, PresentationMode::AOQI).rect
     }
 
     /// `rect` is in internal movie pixels, after the Flash stage view matrix.
     pub fn aoqi_movie_rect_to_window(size: PhysicalSize<u32>, menu_height: f64, rect: [f64; 4]) -> [f64; 4] {
-        MoviePresentation::new(size.width, size.height, menu_height, true).movie_rect_to_window(rect)
+        MoviePresentation::new(size.width, size.height, menu_height, PresentationMode::AOQI).movie_rect_to_window(rect)
     }
 
     pub fn window_to_movie_position(&self, position: PhysicalPosition<f64>) -> (f64, f64) {
-        if self.fixed_movie_resolution {
+        if self.presentation_mode != PresentationMode::Stretch {
             return self.presentation().window_to_movie(position.x, position.y);
         }
         let x = position.x;
@@ -401,7 +412,7 @@ impl GuiController {
     }
 
     pub fn movie_to_window_position(&self, x: f64, y: f64) -> PhysicalPosition<f64> {
-        if self.fixed_movie_resolution {
+        if self.presentation_mode != PresentationMode::Stretch {
             let (x, y) = self.presentation().movie_to_window(x, y);
             return PhysicalPosition::new(x, y);
         }
@@ -413,16 +424,6 @@ impl GuiController {
 
     pub fn render(&mut self, mut player: Option<MutexGuard<Player>>) {
         let presentation_started = Instant::now();
-        if self.fixed_movie_resolution {
-            // Fullscreen can change the menu inset even without a surface-size
-            // event. Keep the blit rectangle identical to the live input map.
-            self.movie_view_renderer.update_resolution(
-                &self.descriptors,
-                self.size.width,
-                self.size.height,
-                self.presentation(),
-            );
-        }
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(surface_texture) => surface_texture,
             wgpu::CurrentSurfaceTexture::Suboptimal(surface_texture) => {
@@ -552,10 +553,23 @@ impl GuiController {
         //
         // TODO This does not match how Flash renders the movie, maybe put that
         //      behind a setting?
-        if let Some(player) = player.as_deref_mut()
-            && player.debug_ui().has_open_windows()
-        {
-            player.render();
+        let presentation = self.presentation();
+        if let Some(player) = player.as_deref_mut() {
+            let update = if matches!(self.presentation_mode, PresentationMode::AspectFit { .. }) {
+                presentation.viewport_update(player.renderer().viewport_dimensions(), self.window.scale_factor())
+            } else { None };
+            if let Some(dimensions) = update {
+                // An inset-only change needs fresh movie pixels even while playback is paused.
+                player.set_viewport_dimensions(dimensions);
+            }
+            if update.is_some() || player.debug_ui().has_open_windows() {
+                player.render();
+            }
+        }
+        if self.presentation_mode != PresentationMode::Stretch {
+            self.movie_view_renderer.update_resolution(
+                &self.descriptors, self.size.width, self.size.height, presentation,
+            );
         }
 
         let movie_view = if let Some(player) = player.as_deref_mut() {
@@ -671,7 +685,7 @@ impl GuiController {
     }
 
     pub fn set_ime_cursor_area(&self, cursor_area: ImeCursorArea) {
-        let size = if self.fixed_movie_resolution {
+        let size = if self.presentation_mode != PresentationMode::Stretch {
             let rect = self.presentation().movie_rect_to_window([
                 cursor_area.x, cursor_area.y, cursor_area.width, cursor_area.height,
             ]);

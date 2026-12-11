@@ -14,19 +14,22 @@ use std::{fs, io};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
 use windows_sys::core::w;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, HFONT};
-use windows_sys::Win32::UI::HiDpi::SystemParametersInfoForDpi;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, GetMonitorInfoW, HFONT, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_SHIFT};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowPlacement, SetWindowPlacement, WINDOWPLACEMENT, GetWindowLongW, GWL_EXSTYLE, GWL_STYLE, IsIconic, IsZoomed, SetWindowPos, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOWNA,
+    SWP_NOACTIVATE, SWP_NOSENDCHANGING, SWP_NOZORDER, WM_NCDESTROY, WM_SIZING, WS_CAPTION, WMSZ_LEFT, WMSZ_RIGHT,
+    WMSZ_TOP, WMSZ_BOTTOM, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT,
     BN_CLICKED, CreateWindowExW, DestroyWindow, GetWindowLongPtrW, MoveWindow, SendMessageW, SetPropW,
     GWLP_HINSTANCE, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, WM_COMMAND, WM_KEYDOWN, WM_KILLFOCUS,
     WM_SETFOCUS, WM_SETFONT, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
@@ -37,6 +40,10 @@ const BATTLE_ICONS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/battl
 const PANEL_URL: &str = "wx://localhost/index.html";
 // The locked Wry Windows backend maps the custom scheme to this local origin.
 const PANEL_ORIGIN_URL: &str = "http://wx.localhost/index.html";
+pub const AOLA_STAGE_WIDTH: u32 = 960;
+pub const AOLA_STAGE_HEIGHT: u32 = 560;
+const WINDOW_SCALE_FILE: &str = "player-window-scale.txt";
+const SIZING_SUBCLASS: usize = 0x5758;
 const TOOLBAR_HEIGHT: f64 = 36.0;
 const MAX_POSTER_REQUEST_BYTES: usize = 32 * 1024 * 1024 + 16 * 1024;
 const MAX_REQUEST_BYTES: usize = 512 * 1024;
@@ -106,6 +113,173 @@ fn toolbar_height(scale: f64) -> u32 {
     (TOOLBAR_HEIGHT * scale).round() as u32
 }
 
+fn valid_window_scale(scale: f64) -> bool {
+    matches!(scale, 1.25 | 1.5 | 1.75)
+}
+
+pub fn saved_window_scale(root: &Path) -> f64 {
+    fs::read_to_string(root.join(WINDOW_SCALE_FILE)).ok()
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|&scale| valid_window_scale(scale))
+        .unwrap_or(1.5)
+}
+
+pub fn window_size_for_scale(scale: f64) -> (u32, u32) {
+    let scale = if valid_window_scale(scale) { scale } else { 1.5 };
+    ((f64::from(AOLA_STAGE_WIDTH) * scale) as u32, (f64::from(AOLA_STAGE_HEIGHT) * scale) as u32)
+}
+
+fn fit_game_size_in_work_area(desired: (u32, u32), work: (u32, u32), frame: (u32, u32),
+                              toolbar: u32, min_game: (u32, u32)) -> (u32, u32) {
+    let w = work.0.saturating_sub(frame.0).max(1);
+    let h = work.1.saturating_sub(frame.1.saturating_add(toolbar)).max(1);
+    let desired = (desired.0.max(min_game.0), desired.1.max(min_game.1));
+    if desired.0 <= w && desired.1 <= h {
+        return desired;
+    }
+    let units = (f64::from(w) / 12.0).min(f64::from(h) / 7.0);
+    // Below one 12x7 unit, use the nearest nonempty physical-pixel rectangle.
+    let units = if units >= 1.0 { units.floor() } else { units };
+    ((12.0 * units).round().max(1.0) as u32, (7.0 * units).round().max(1.0) as u32)
+}
+
+fn centered_origin(work: RECT, width: i32, height: i32) -> (i32, i32) {
+    (work.left + (work.right - work.left - width).max(0) / 2,
+     work.top + (work.bottom - work.top - height).max(0) / 2)
+}
+
+fn constrain_sizing_rect(edge: u32, rect: &mut RECT, frame_w: i32, frame_h: i32, toolbar: i32,
+                         min_game_w: i32, min_game_h: i32) {
+    let extra_h = frame_h + toolbar;
+    let mut w = rect.right - rect.left - frame_w;
+    let mut h = rect.bottom - rect.top - extra_h;
+    match edge {
+        WMSZ_TOP | WMSZ_BOTTOM => {
+            h = h.max(min_game_h);
+            w = (h * 12 + 3) / 7;
+        }
+        WMSZ_LEFT | WMSZ_RIGHT => {
+            w = w.max(min_game_w);
+            h = (w * 7 + 6) / 12;
+        }
+        WMSZ_TOPLEFT | WMSZ_TOPRIGHT | WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT => {
+            // Project the proposed corner onto the aspect ray, then round to physical pixels.
+            let t = (12.0 * f64::from(w) + 7.0 * f64::from(h)) / (12.0 * 12.0 + 7.0 * 7.0);
+            let t = t.max(f64::from(min_game_w) / 12.0).max(f64::from(min_game_h) / 7.0);
+            w = (12.0 * t).round() as i32;
+            h = (w * 7 + 6) / 12;
+        }
+        _ => return,
+    }
+    if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+        rect.left = rect.right - w - frame_w;
+    } else {
+        rect.right = rect.left + w + frame_w;
+    }
+    if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+        rect.top = rect.bottom - h - extra_h;
+    } else {
+        rect.bottom = rect.top + h + extra_h;
+    }
+}
+
+// Frame metrics and toolbar must use the DPI of the parent HWND, including during a monitor move.
+fn frame_metrics(window: HWND) -> io::Result<(u32, u32, u32)> {
+    let dpi = match unsafe { GetDpiForWindow(window) } { 0 => 96, dpi => dpi };
+    let mut rect = RECT::default();
+    let ok = unsafe {
+        AdjustWindowRectExForDpi(&mut rect, GetWindowLongW(window, GWL_STYLE) as u32, 0,
+            GetWindowLongW(window, GWL_EXSTYLE) as u32, dpi)
+    };
+    if ok == 0 { return Err(io::Error::last_os_error()); }
+    Ok(((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32, dpi))
+}
+
+unsafe extern "system" fn parent_sizing(window: HWND, msg: u32, w: WPARAM, l: LPARAM, id: usize, _: usize) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        unsafe { RemoveWindowSubclass(window, Some(parent_sizing), id); }
+    } else if msg == WM_SIZING && l != 0
+        && unsafe { IsZoomed(window) == 0 && GetWindowLongW(window, GWL_STYLE) as u32 & WS_CAPTION != 0
+            && GetKeyState(i32::from(VK_SHIFT)) >= 0 }
+        && let Ok((fw, fh, dpi)) = frame_metrics(window)
+    {
+        let bar = toolbar_height(f64::from(dpi) / 96.0);
+        constrain_sizing_rect(w as u32, unsafe { &mut *(l as *mut RECT) }, fw as i32, fh as i32, bar as i32, 480, 280);
+        return 1;
+    }
+    unsafe { DefSubclassProc(window, msg, w, l) }
+}
+
+pub(crate) fn apply_window_scale(parent: &Window, scale: f64, inset_dip: f64) -> io::Result<(u32, u32)> {
+    apply_window_scale_to_hwnd(hwnd(parent), scale, inset_dip)
+}
+
+fn apply_window_scale_to_hwnd(window: HWND, scale: f64, inset_dip: f64) -> io::Result<(u32, u32)> {
+    let (fw, fh, dpi) = frame_metrics(window)?;
+    let inset = (inset_dip * f64::from(dpi) / 96.0).round() as u32;
+    let mut info = MONITORINFO::default();
+    info.cbSize = std::mem::size_of_val(&info) as u32;
+    if unsafe { GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let work = info.rcWork;
+    let (w, h) = (work.right - work.left, work.bottom - work.top);
+    let game = fit_game_size_in_work_area(window_size_for_scale(scale), (w as u32, h as u32), (fw, fh), inset, (480, 280));
+    let (outer_w, outer_h) = ((game.0 + fw) as i32, (game.1 + fh + inset) as i32);
+    let (x, y) = centered_origin(work, outer_w, outer_h);
+    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    if game.0 < 480 || game.1 < 280 {
+        // DefWindowProc would otherwise enlarge this preset to the interactive tracking minimum.
+        flags |= SWP_NOSENDCHANGING;
+    }
+    if unsafe { SetWindowPos(window, std::ptr::null_mut(), x, y, outer_w, outer_h, flags) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(game)
+}
+
+fn window_placement(window: HWND) -> io::Result<WINDOWPLACEMENT> {
+    let mut placement = WINDOWPLACEMENT::default();
+    placement.length = std::mem::size_of_val(&placement) as u32;
+    if unsafe { GetWindowPlacement(window, &mut placement) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(placement)
+}
+
+fn resize_windowed(window: HWND, current: &mut f64, path: &Path, scale: f64) -> Result<(), String> {
+    let placement = window_placement(window).map_err(|err| err.to_string())?;
+    commit_window_scale(current, path, scale, || {
+        unsafe {
+            if IsIconic(window) != 0 { ShowWindow(window, SW_RESTORE); }
+            // A minimized window may restore to maximized first.
+            if IsZoomed(window) != 0 { ShowWindow(window, SW_RESTORE); }
+        }
+        apply_window_scale_to_hwnd(window, scale, TOOLBAR_HEIGHT).map(|_| ())
+    }, || {
+        if unsafe { SetWindowPlacement(window, &placement) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
+// Publish the preset only after both the native resize and atomic file replacement succeed.
+fn commit_window_scale(
+    current: &mut f64, path: &Path, scale: f64,
+    resize: impl FnOnce() -> io::Result<()>, restore: impl FnOnce() -> io::Result<()>,
+) -> Result<(), String> {
+    let result = resize().map_err(|err| err.to_string()).and_then(|()| {
+        crate::aoqi_storage::atomic_write(path, scale.to_string().as_bytes())
+    });
+    if let Err(err) = result {
+        restore().map_err(|rollback| format!("{err} (window restore failed: {rollback})"))?;
+        return Err(err);
+    }
+    *current = scale;
+    Ok(())
+}
+
 struct Request<'a> {
     protocol_version: u64,
     bridge_generation: u64,
@@ -145,6 +319,9 @@ pub struct ToolsHost {
     visual_spine_generation: Option<u64>,
     backpack_list_effects_simplified: bool,
     next_native_auto_sample: Instant,
+    window_scale_path: PathBuf,
+    window_scale: f64,
+    min_toolbar_height: u32,
     frame_rate_path: PathBuf,
     changed_frame_rate: Option<u16>,
     services: ToolsService,
@@ -265,21 +442,32 @@ impl Drop for GameInput {
     }
 }
 
+impl Drop for ToolsHost {
+    fn drop(&mut self) {
+        unsafe { RemoveWindowSubclass(hwnd(&self.parent), Some(parent_sizing), SIZING_SUBCLASS); }
+    }
+}
+
 impl ToolsHost {
     pub fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<RuffleEvent>, root: PathBuf,
                attributes: WindowAttributes) -> anyhow::Result<Self> {
         let features_root = features_directory(&root)?;
         let parent = Arc::new(event_loop.create_window(attributes.clone()
             .with_clip_children(true)
-            .with_title("奥拉星 · WX 播放器")
-            .with_min_inner_size(LogicalSize::new(480.0, 280.0)))?);
-        let _ = parent.request_inner_size(PhysicalSize::new(1200, 700 + toolbar_height(parent.scale_factor())));
+            .with_title("奥拉星 · WX 播放器"))?);
+        let min_toolbar_height = toolbar_height(parent.scale_factor());
+        parent.set_min_inner_size(Some(PhysicalSize::new(480, 280 + min_toolbar_height)));
+        let window_scale = saved_window_scale(&root);
+        apply_window_scale(&parent, window_scale, TOOLBAR_HEIGHT)?;
         anyhow::ensure!(unsafe { SetPropW(hwnd(&parent), w!("AolaRuffleWindowRole"), 1usize as _) } != 0,
             "Unable to mark player window role");
         let toolbar = Toolbar::new(&parent, proxy.clone())?;
         let instance = unsafe { GetWindowLongPtrW(hwnd(&parent), GWLP_HINSTANCE) } as usize;
         let panel_ui = PanelUi::new(root.join("wx-webview"), instance, proxy)?;
+        anyhow::ensure!(unsafe { SetWindowSubclass(hwnd(&parent), Some(parent_sizing), SIZING_SUBCLASS, 0) } != 0,
+            "Unable to constrain WX player resizing");
         Ok(Self { input: None, panel_ui, toolbar, parent,
+            window_scale_path: root.join(WINDOW_SCALE_FILE), window_scale, min_toolbar_height,
             ready: 0, last_request: 0, session: None, event_sequence: 0,
             background_revision: 0, visual_morph_revision: 0, visual_spine_generation: None, backpack_list_effects_simplified: false,
             services: ToolsService::new(root.clone()),
@@ -292,9 +480,12 @@ impl ToolsHost {
 
     pub fn child_attributes(&self, attributes: WindowAttributes) -> anyhow::Result<WindowAttributes> {
         let handle = self.parent.window_handle()?.as_raw();
+        let size = self.parent.inner_size();
+        let bar = toolbar_height(self.parent.scale_factor());
         // App keeps this parent alive until after the child GUI, surface and PlayerController are dropped.
         Ok(unsafe { attributes.with_parent_window(Some(handle)) }
-            .with_position(PhysicalPosition::new(0, toolbar_height(self.parent.scale_factor()) as i32))
+            .with_position(PhysicalPosition::new(0, bar as i32))
+            .with_inner_size(PhysicalSize::new(size.width, size.height.saturating_sub(bar).max(1)))
             .with_decorations(false).with_resizable(false).with_skip_taskbar(true)
             .with_min_inner_size(PhysicalSize::new(1, 1)).with_clip_children(true))
     }
@@ -345,12 +536,50 @@ impl ToolsHost {
     }
 
     pub fn layout(&mut self, game: &Window) {
+        let scale = self.parent.scale_factor();
+        let fullscreen = self.parent.fullscreen().is_some();
+        let toolbar = toolbar_height(scale);
+        if !fullscreen && toolbar != self.min_toolbar_height {
+            self.min_toolbar_height = toolbar;
+            self.parent.set_min_inner_size(Some(PhysicalSize::new(480, 280 + toolbar)));
+        }
         let size = self.parent.inner_size();
         if size.width == 0 || size.height == 0 || self.parent.is_minimized() == Some(true) { return; }
-        let scale = self.parent.scale_factor();
-        let bar = toolbar_height(scale).min(size.height.saturating_sub(1));
-        self.toolbar.layout(size.width, bar, scale);
+        unsafe { ShowWindow(self.toolbar.bar, if fullscreen { SW_HIDE } else { SW_SHOWNA }); }
+        let bar = if fullscreen { 0 } else {
+            let bar = toolbar.min(size.height.saturating_sub(1));
+            self.toolbar.layout(size.width, bar, scale);
+            bar
+        };
         unsafe { MoveWindow(hwnd(game), 0, bar as i32, size.width as i32, (size.height - bar) as i32, 1); }
+    }
+
+    pub fn exit_fullscreen(&mut self, game: &Window, player: &PlayerController) {
+        self.parent.set_fullscreen(None);
+        self.layout(game);
+        game.request_redraw();
+        if let Some(mut movie) = player.get() { movie.set_fullscreen(false); }
+    }
+
+    fn set_window_scale(&mut self, scale: f64, game: &Window, player: &PlayerController) -> Result<Value, String> {
+        // Leaving fullscreen reveals winit's saved normal rectangle and maximized state.
+        let was_minimized = self.parent.is_minimized() == Some(true);
+        let fullscreen = self.parent.fullscreen();
+        self.parent.set_fullscreen(None);
+        let result = resize_windowed(hwnd(&self.parent), &mut self.window_scale, &self.window_scale_path, scale);
+        if result.is_err() {
+            if fullscreen.is_some() {
+                self.parent.set_fullscreen(fullscreen);
+                if was_minimized { self.parent.set_minimized(true); }
+            }
+        } else if fullscreen.is_some() && let Some(mut movie) = player.get() {
+            movie.set_fullscreen(false);
+        }
+        self.layout(game);
+        game.request_redraw();
+        result?;
+        let size = game.inner_size();
+        Ok(json!({"windowScale":scale,"viewport":{"width":size.width,"height":size.height}}))
     }
 
     pub fn open(&self) {
@@ -461,7 +690,7 @@ impl ToolsHost {
         let workshop_ready = playing.is_some() && Self::workshop_ready(player);
         capabilities["workshop.start"] = json!({"available":workshop_ready,
             "reason":if workshop_ready {""} else {"游戏 Socket 尚未就绪"}});
-        for name in ["workshop.stop", "workshop.status"] {
+        for name in ["workshop.stop", "workshop.status", "window.scale.set"] {
             capabilities[name] = json!({"available":true,"reason":""});
         }
         for additional in [self.services.capabilities(), self.features.capabilities()] {
@@ -475,6 +704,7 @@ impl ToolsHost {
             .collect();
         json!({"sessionId":session,"hasMovie":playing.is_some(),"playing":playing.unwrap_or(false),
             "logicalFrames":state.map(|s| s.1),"targetFps":state.map(|s| s.2),
+            "windowScale":self.window_scale,"fullscreen":self.parent.fullscreen().is_some(),
             "workshopRunning":self.workshop.is_running(),
             "patchVersionMismatches":patch_mismatches,
             "viewport":{"width":size.width,"height":size.height},"capabilities":capabilities,
@@ -558,6 +788,9 @@ impl ToolsHost {
             Err("StaleContext".into())
         } else { match req.command {
             "app.snapshot" => Ok(self.snapshot(player, game, &session)),
+            "window.scale.set" => req.payload["scale"].as_f64().filter(|&s| valid_window_scale(s))
+                .ok_or_else(|| "InvalidArguments: expected 1.25, 1.5 or 1.75".to_string())
+                .and_then(|scale| self.set_window_scale(scale, game, player)),
             "session.pause" | "session.resume" => player.get().map(|mut p| {
                 p.set_is_playing(req.command == "session.resume");
                 json!({"playing":p.is_playing()})
@@ -680,7 +913,193 @@ mod tests {
     }
 
     #[test]
-    fn wx_native_game_has_700_physical_pixels_below_dpi_scaled_toolbar() {
+    fn window_scale_presets_and_corrupt_settings() {
+        let root = std::env::temp_dir().join(format!("wx-scale-test-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join(WINDOW_SCALE_FILE);
+        assert_eq!(saved_window_scale(&root), 1.5);
+        for (stored, scale, size) in [("1.25", 1.25, (1200,700)), ("1.50\n", 1.5, (1440,840)),
+            ("1.75", 1.75, (1680,980)), ("2", 1.5, (1440,840)), ("bad", 1.5, (1440,840))] {
+            fs::write(&path, stored).unwrap();
+            assert_eq!(saved_window_scale(&root), scale);
+            assert_eq!(window_size_for_scale(scale), size);
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn window_presets_fit_inside_frame_and_toolbar_in_work_area() {
+        for (work, expected) in [((1920,1152),(1680,980)), ((1300,1100),(1284,749)),
+            ((1920,800),(1224,714)), ((496,365),(480,280))] {
+            let size = fit_game_size_in_work_area((1680,980), work, (16,40), 45, (480,280));
+            assert_eq!(size, expected);
+            assert_eq!(size.0 * 7, size.1 * 12);
+            assert!(size.0 + 16 <= work.0 && size.1 + 85 <= work.1);
+        }
+    }
+
+    #[test]
+    fn small_work_area_caps_the_game_minimum_and_centers_inside_the_monitor() {
+        let work = RECT { left: -800, top: 48, right: 0, bottom: 368 };
+        let frame = (16, 40);
+        let menu = 24;
+        let game = fit_game_size_in_work_area((1440, 840), (800, 320), frame, menu, (480, 280));
+        assert_eq!(game, (432, 252));
+        let (width, height) = ((game.0 + frame.0) as i32, (game.1 + frame.1 + menu) as i32);
+        let (x, y) = centered_origin(work, width, height);
+        assert_eq!((x, y, width, height), (-624, 50, 448, 316));
+        assert!(x >= work.left && y >= work.top && x + width <= work.right && y + height <= work.bottom);
+
+        // Even if the decorations alone exhaust the monitor, keep the origin on the work area.
+        assert_eq!(fit_game_size_in_work_area((1440, 840), (15, 60), frame, menu, (480, 280)), (1, 1));
+        assert_eq!(centered_origin(work, 801, 325), (work.left, work.top));
+    }
+
+    #[test]
+    fn standalone_menu_is_part_of_the_work_area_fit() {
+        let work = (1456, 880);
+        let frame = (16, 40);
+        let desired = (1440, 840);
+        assert_eq!(fit_game_size_in_work_area(desired, work, frame, 0, (480,280)), desired);
+        // At 125% DPI a 24-DIP menu occupies 30 physical pixels.
+        let (w, h) = fit_game_size_in_work_area(desired, work, frame, 30, (480,280));
+        assert_eq!((w, h), (1380, 805));
+        assert!(h + 30 + frame.1 <= work.1);
+    }
+
+    #[test]
+    fn all_sizing_edges_keep_the_opposite_edge_or_corner_anchored() {
+        for (width, height) in [(1017, 654), (50, 45)] {
+            for edge in [WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_BOTTOM, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
+                         WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT] {
+                let mut r = RECT { left: -100, top: 50, right: width - 100, bottom: height + 50 };
+                let before = r;
+                constrain_sizing_rect(edge, &mut r, 16, 40, 45, 480, 280);
+                let (w, h) = (r.right - r.left - 16, r.bottom - r.top - 85);
+                assert!(w >= 480 && h >= 280 && (w * 7 - h * 12).abs() <= 6);
+                if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+                    assert_eq!(r.right, before.right);
+                } else { assert_eq!(r.left, before.left); }
+                if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+                    assert_eq!(r.bottom, before.bottom);
+                } else { assert_eq!(r.top, before.top); }
+            }
+        }
+    }
+
+    #[test]
+    fn both_axes_drive_corner_resizing() {
+        let (fw, fh, bar) = (16, 40, 45);
+        let base = RECT { left: 40, top: 70, right: 40 + 1200 + fw, bottom: 70 + 700 + fh + bar };
+        for edge in [WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT] {
+            let left = matches!(edge, WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT);
+            let top = matches!(edge, WMSZ_TOPLEFT | WMSZ_TOPRIGHT);
+            for (dx, dy) in [(96, 0), (0, 96), (-96, 0), (0, -96)] {
+                let mut r = base;
+                if left { r.left -= dx; } else { r.right += dx; }
+                if top { r.top -= dy; } else { r.bottom += dy; }
+                constrain_sizing_rect(edge, &mut r, fw, fh, bar, 480, 280);
+                let (w, h) = (r.right - r.left - fw, r.bottom - r.top - fh - bar);
+                assert_eq!((w - 1200).signum(), (dx + dy).signum());
+                assert_eq!((h - 700).signum(), (dx + dy).signum());
+                assert!((7 * w - 12 * h).abs() <= 6);
+                assert!(if left { r.right == base.right } else { r.left == base.left });
+                assert!(if top { r.bottom == base.bottom } else { r.top == base.top });
+            }
+        }
+    }
+
+    #[test]
+    fn failed_window_resize_rolls_back_before_publishing_or_saving() {
+        let root = std::env::temp_dir().join(format!("wx-rollback-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("timestamp").as_nanos()));
+        fs::create_dir(&root).expect("settings directory");
+        let path = root.join(WINDOW_SCALE_FILE);
+        fs::write(&path, "1.25").expect("previous preset");
+        let mut current = saved_window_scale(&root);
+        let restored = std::cell::Cell::new(false);
+        let result = commit_window_scale(&mut current, &path, 1.75,
+            || Err(io::Error::other("simulated resize failure")), || { restored.set(true); Ok(()) });
+        assert!(result.is_err() && restored.get());
+        assert_eq!(current, 1.25);
+        assert_eq!(fs::read_to_string(&path).expect("saved preset"), "1.25");
+
+        restored.set(false);
+        let result = commit_window_scale(&mut current, &root.join("missing").join(WINDOW_SCALE_FILE), 1.75,
+            || Ok(()), || { restored.set(true); Ok(()) });
+        assert!(result.is_err() && restored.get());
+        assert_eq!(current, 1.25);
+        assert_eq!(saved_window_scale(&root), 1.25);
+
+        commit_window_scale(&mut current, &path, 1.75, || Ok(()), || panic!("unexpected rollback"))
+            .expect("commit resized window");
+        assert_eq!(current, 1.75);
+        assert_eq!(saved_window_scale(&root), current);
+        fs::remove_file(path).expect("remove test preference");
+        fs::remove_dir(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn minimized_preset_updates_normal_placement_and_rolls_back_failed_persistence() {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+        };
+
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) { unsafe { DestroyWindow(self.0); } }
+        }
+        let window = TestWindow(unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"), w!("WX preset test"), WS_OVERLAPPEDWINDOW, 20, 20, 320, 210,
+            null_mut(), null_mut(), null_mut(), null_mut()) });
+        assert!(!window.0.is_null(), "{}", io::Error::last_os_error());
+        let normal_rect = || {
+            let r = window_placement(window.0).expect("window placement").rcNormalPosition;
+            (r.left, r.top, r.right, r.bottom)
+        };
+        let original = normal_rect();
+        let root = std::env::temp_dir().join(format!("wx-minimized-scale-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("timestamp").as_nanos()));
+        fs::create_dir(&root).expect("settings directory");
+        let path = root.join(WINDOW_SCALE_FILE);
+        fs::write(&path, "1.25").expect("previous preset");
+        let mut current = saved_window_scale(&root);
+
+        for maximized in [false, true] {
+            unsafe {
+                if maximized { ShowWindow(window.0, SW_SHOWMAXIMIZED); }
+                ShowWindow(window.0, SW_SHOWMINNOACTIVE);
+            }
+            assert_ne!(unsafe { IsIconic(window.0) }, 0);
+            let missing = root.join("missing").join(WINDOW_SCALE_FILE);
+            assert!(resize_windowed(window.0, &mut current, &missing, 1.5).is_err());
+            assert_eq!((current, saved_window_scale(&root)), (1.25, 1.25));
+            assert_ne!(unsafe { IsIconic(window.0) }, 0, "rollback must re-minimize");
+            assert_eq!(normal_rect(), original);
+            unsafe { ShowWindow(window.0, SW_RESTORE); }
+            assert_eq!(unsafe { IsZoomed(window.0) } != 0, maximized);
+        }
+
+        // Compare a preset applied from minimized/maximized with the normal-window result.
+        unsafe { ShowWindow(window.0, SW_SHOWMINNOACTIVE); }
+        resize_windowed(window.0, &mut current, &path, 1.5).expect("apply preset while minimized");
+        assert_eq!((current, saved_window_scale(&root)), (1.5, 1.5));
+        assert_eq!(unsafe { IsIconic(window.0) | IsZoomed(window.0) }, 0);
+        let applied = normal_rect();
+        assert_ne!(applied, original);
+        unsafe { ShowWindow(window.0, SW_SHOWMINNOACTIVE); ShowWindow(window.0, SW_RESTORE); }
+        assert_eq!(normal_rect(), applied);
+        apply_window_scale_to_hwnd(window.0, 1.5, TOOLBAR_HEIGHT).expect("normal-window preset");
+        assert_eq!(normal_rect(), applied);
+        fs::remove_file(path).expect("remove preset");
+        fs::remove_dir(root).expect("remove settings directory");
+    }
+
+    #[test]
+    fn wx_toolbar_scales_in_physical_pixels() {
         for (scale, bar) in [(1.0,36),(1.25,45),(1.5,54),(2.0,72)] {
             assert_eq!(toolbar_height(scale), bar);
         }

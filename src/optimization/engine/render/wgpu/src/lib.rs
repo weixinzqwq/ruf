@@ -40,6 +40,8 @@ mod dxgi_cache_pressure;
 mod render_work_tests;
 #[cfg(all(test, windows))]
 mod backend_work_tests;
+#[cfg(all(test, windows))]
+mod spine_mipmap_tests;
 mod pipelines;
 mod pixel_bender;
 pub mod target;
@@ -319,7 +321,11 @@ impl Texture {
             BitmapBinds::new(
                 device,
                 layout,
-                samplers.get_sampler(repeating, smoothed),
+                if self.texture.mip_level_count() > 1 {
+                    samplers.get_mipmapped_sampler(repeating, smoothed)
+                } else {
+                    samplers.get_sampler(repeating, smoothed)
+                },
                 self.texture.create_view(&Default::default()),
                 create_debug_label!("Bitmap {:?} bind group (smoothed: {})", handle.0, smoothed),
                 self._resource_lease.clone().map(resource_metrics::BindingLease::new),

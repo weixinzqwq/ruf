@@ -22,6 +22,7 @@ pub struct Descriptors {
     pub bitmap_samplers: BitmapSamplers,
     pub bind_layouts: BindLayouts,
     pub quad: Quad,
+    mipmap_pipelines: Mutex<FnvHashMap<wgpu::TextureFormat, wgpu::RenderPipeline>>,
     copy_pipeline: Mutex<FnvHashMap<(u32, wgpu::TextureFormat), wgpu::RenderPipeline>>,
     pub shaders: Shaders,
     pipelines: Mutex<FnvHashMap<(u32, wgpu::TextureFormat), Arc<Pipelines>>>,
@@ -61,11 +62,45 @@ impl Descriptors {
             bitmap_samplers,
             bind_layouts,
             quad,
+            mipmap_pipelines: Default::default(),
             copy_pipeline: Default::default(),
             shaders,
             pipelines: Default::default(),
             filters,
         }
+    }
+
+    pub(crate) fn mipmap_pipeline(&self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        let mut pipelines = self.mipmap_pipelines.lock().expect("mipmap pipeline cache");
+        pipelines.entry(format).or_insert_with(|| {
+            let shader = self.device.create_shader_module(wgpu::include_wgsl!("../shaders/mipmap.wgsl"));
+            let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Spine mipmap layout"),
+                bind_group_layouts: &[Some(&self.bind_layouts.bitmap)],
+                immediate_size: 0,
+            });
+            self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Spine mipmap pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader, entry_point: Some("vs"), buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader, entry_point: Some("fs"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format, blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        }).clone()
     }
 
     pub fn copy_pipeline(

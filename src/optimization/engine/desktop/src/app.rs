@@ -118,7 +118,7 @@ impl MainWindow {
                     self.loaded = LoadingState::Loaded;
                 }
             }
-            WindowEvent::ScaleFactorChanged { .. } if self.preferences.cli.aoqi_host || self.is_tools_child => {
+            WindowEvent::ScaleFactorChanged { .. } if self.preferences.cli.aola_host || self.preferences.cli.aoqi_host || self.is_tools_child => {
                 if let Some(mut player) = self.player.get() {
                     player.set_viewport_dimensions(self.gui.viewport_dimensions(self.gui.window().inner_size()));
                 }
@@ -220,7 +220,7 @@ impl MainWindow {
                 use winit::event::MouseScrollDelta;
                 let delta = match delta {
                     MouseScrollDelta::LineDelta(_, dy) => MouseWheelDelta::Lines(dy.into()),
-                    MouseScrollDelta::PixelDelta(pos) if self.preferences.cli.aoqi_host => {
+                    MouseScrollDelta::PixelDelta(pos) if self.preferences.cli.aoqi_host || self.preferences.cli.aola_host => {
                         let (_, y) = self.gui.window_to_movie_position(PhysicalPosition::new(0.0, pos.y));
                         let (_, origin) = self.gui.window_to_movie_position(PhysicalPosition::new(0.0, 0.0));
                         MouseWheelDelta::Pixels(y - origin)
@@ -257,7 +257,7 @@ impl MainWindow {
                     state: ElementState::Pressed,
                     logical_key: Key::Named(NamedKey::Escape),
                     ..
-                } = event
+                } = event && !self.is_tools_child
                 {
                     let _ = self
                         .event_loop_proxy
@@ -396,7 +396,7 @@ impl MainWindow {
         self.gui.window().set_visible(true);
 
         if let Some(mut player) = self.player.get() {
-            let dimensions = if self.preferences.cli.aoqi_host {
+            let dimensions = if self.preferences.cli.aoqi_host || self.preferences.cli.aola_host {
                 self.gui.viewport_dimensions(viewport_size)
             } else {
                 let viewport_scale_factor = self.gui.window().scale_factor();
@@ -591,8 +591,16 @@ impl ApplicationHandler<RuffleEvent> for App {
                 .with_window_icon(Some(icon))
                 .with_min_inner_size(min_window_size);
 
+            #[cfg(windows)]
+            let window_scale = self.preferences.cli.aola_data_dir.as_deref()
+                .filter(|_| self.preferences.cli.aola_host)
+                .map(crate::wx_host::saved_window_scale).unwrap_or(1.5);
             let (preferred_width, preferred_height) = if self.preferences.cli.aola_host {
-                let size = PhysicalSize::new(1200.0, 700.0);
+                #[cfg(windows)]
+                let (w, h) = crate::wx_host::window_size_for_scale(window_scale);
+                #[cfg(not(windows))]
+                let (w, h) = (1440, 840);
+                let size = PhysicalSize::new(f64::from(w), f64::from(h));
                 window_attributes = window_attributes
                     .with_title("奥拉星 · 原生迁移测试版")
                     .with_inner_size(size);
@@ -630,6 +638,18 @@ impl ApplicationHandler<RuffleEvent> for App {
             let window = event_loop
                 .create_window(window_attributes)
                 .expect("Window should be created");
+            #[cfg(windows)]
+            let (preferred_width, preferred_height) = if preferences.cli.aola_host && self.wx_host.is_none() {
+                // Keep metadata-driven startup sizing within the same monitor work area.
+                let menu_dip = if no_gui { 0.0 } else { f64::from(MENU_HEIGHT) };
+                match crate::wx_host::apply_window_scale(&window, window_scale, menu_dip) {
+                    Ok((w, h)) => (Some(f64::from(w)), Some(f64::from(h))),
+                    Err(err) => {
+                        tracing::warn!("Unable to center Aola window: {err}");
+                        (preferred_width, preferred_height)
+                    }
+                }
+            } else { (preferred_width, preferred_height) };
             let max_window_size = get_screen_size(&window);
             window.set_max_inner_size(Some(max_window_size));
             let window = Arc::new(window);
@@ -717,6 +737,9 @@ impl ApplicationHandler<RuffleEvent> for App {
             #[cfg(windows)]
             if let Some(host) = &mut self.wx_host {
                 host.attach_game(window.clone(), self.event_loop_proxy.clone()).expect("Native game focus handler");
+                if start_fullscreen {
+                    host.parent.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                }
                 host.layout(&window);
                 host.parent.set_visible(true);
             }
@@ -774,8 +797,10 @@ impl ApplicationHandler<RuffleEvent> for App {
                 return;
             }
             RuffleEvent::WxFullscreen(full) => {
-                if let Some(host) = &self.wx_host {
+                if let (Some(host), Some(main)) = (&mut self.wx_host, &self.main_window) {
                     host.parent.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
+                    host.layout(main.gui.window());
+                    main.gui.window().request_redraw();
                 }
                 return;
             }
@@ -891,6 +916,11 @@ impl ApplicationHandler<RuffleEvent> for App {
             }
 
             (Some(main_window), RuffleEvent::ExitFullScreen) => {
+                #[cfg(windows)]
+                if let Some(host) = &mut self.wx_host {
+                    host.exit_fullscreen(main_window.gui.window(), &main_window.player);
+                    return;
+                }
                 if let Some(mut player) = main_window.player.get()
                     && player.is_playing()
                 {
@@ -944,11 +974,16 @@ impl ApplicationHandler<RuffleEvent> for App {
         #[cfg(windows)]
         if let (Some(tools), Some(main)) = (&mut self.wx_host, &mut self.main_window) {
             if let WindowEvent::KeyboardInput { event: key, .. } = &event
-                && key.logical_key == Key::Named(NamedKey::F8)
                 && (window_id == tools.parent.id() || window_id == main.gui.window().id())
             {
-                if key.state == ElementState::Pressed && !key.repeat { tools.toggle(); }
-                return;
+                if key.logical_key == Key::Named(NamedKey::F8) {
+                    if key.state == ElementState::Pressed && !key.repeat { tools.toggle(); }
+                    return;
+                }
+                if key.logical_key == Key::Named(NamedKey::Escape) && key.state == ElementState::Pressed
+                    && tools.parent.fullscreen().is_some() {
+                    tools.exit_fullscreen(main.gui.window(), &main.player);
+                }
             }
             if window_id == tools.parent.id() {
                 match event {

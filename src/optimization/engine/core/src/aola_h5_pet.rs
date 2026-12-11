@@ -111,6 +111,16 @@ pub fn texture_edge() -> u32 {
     })
 }
 
+pub(crate) fn mip_levels() -> u32 {
+    static LEVELS: OnceLock<u32> = OnceLock::new();
+    *LEVELS.get_or_init(|| {
+        std::env::var("AOLA_SPINE_MIP_LEVELS")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(4).clamp(1, 16) as u32
+    })
+}
+
 pub(crate) fn uploads_per_frame() -> usize {
     static LIMIT: OnceLock<usize> = OnceLock::new();
     *LIMIT.get_or_init(|| {

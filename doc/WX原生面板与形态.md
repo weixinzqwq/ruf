@@ -1,5 +1,33 @@
 # WX 原生面板与亚比形态
 
+## Spine 纹理 GPU Mipmap 与三线性采样（阶段 A）
+
+2026 年 12 月 11 日在 Spine 图集纹理上传链路接入 GPU 端自动 Mipmap 生成与三线性／4× 各向异性采样，用于消除 2048／4096 高清骨骼图集在背包和战斗中缩小显示时的闪烁、噪点与断线：
+
+- **专用上传接口与层级上限**：在 `RenderBackend` 新增带默认回退的 `register_bitmap_mipmapped` 与 `mipmapped_bitmap_bytes`，`aola_spine.rs` 按 `AOLA_SPINE_MIP_LEVELS`（默认 `4`，限制 `1..=16`，`1` 可关闭做对照）上传静态预乘 Alpha（PMA）图集页；默认限制 4 级以兼顾缩小清晰度并避免跨过 Spine 常见的 2px 附件 padding 产生图集渗色。
+- **GPU 面积加权生成与旧 Mip 刷新**：新增全屏三角形着色器 [mipmap.wgsl](../src/optimization/engine/render/wgpu/shaders/mipmap.wgsl)，偶尺寸或 1px 轴走单次硬件线性 `textureSampleLevel` 精确 2×2 盒滤波，奇数非二次幂轴按覆盖比例做精确整数面积加权，避免 `3×1 → 1×1` 等奇数缩减丢弃边缘纹素。同时修复 `clamp_bitmap` 对极端细长图集（如 `8192×1` 在 4096 上限下）将短边算成 0 的隐患，并在 `update_texture` 写入多级纹理后自动重建下级 mip。
+- **三线性 + 4× 各向异性采样与预算一致**：修复 [bitmaps.rs](../src/optimization/engine/render/wgpu/src/bitmaps.rs) 中 `create_sampler` 硬编码 `anisotropy_clamp: 1` 的问题，对 `mip_level_count > 1` 且平滑不重复的纹理自动绑定 `clamp_trilinear_aniso`（三线性 + 4× 各向异性）。`aola_spine.rs` 的准入、上传与驱逐统一向后端查询裁剪后的实际 mip 链字节数，保证 `reserved_bytes`／`resident_bytes` 与 `ResourceLease` 记账一致。
+
+修改文件：
+- [render/src/backend.rs](../src/optimization/engine/render/src/backend.rs)
+- [render/wgpu/src/backend.rs](../src/optimization/engine/render/wgpu/src/backend.rs)
+- [render/wgpu/src/bitmaps.rs](../src/optimization/engine/render/wgpu/src/bitmaps.rs)
+- [render/wgpu/src/descriptors.rs](../src/optimization/engine/render/wgpu/src/descriptors.rs)
+- [render/wgpu/src/lib.rs](../src/optimization/engine/render/wgpu/src/lib.rs)
+- [render/wgpu/shaders/mipmap.wgsl](../src/optimization/engine/render/wgpu/shaders/mipmap.wgsl)（新增）
+- [render/wgpu/src/spine_mipmap_tests.rs](../src/optimization/engine/render/wgpu/src/spine_mipmap_tests.rs)（新增）
+- [core/src/aola_h5_pet.rs](../src/optimization/engine/core/src/aola_h5_pet.rs)
+- [core/src/aola_spine.rs](../src/optimization/engine/core/src/aola_spine.rs)
+- [core/src/aola_spine/tests.rs](../src/optimization/engine/core/src/aola_spine/tests.rs)
+
+验证方式：宿主机独立复跑 Release 回归，`ruffle_render_wgpu` **43 项通过（0 失败）**（含 6 项 DX12 实机读回：64×64 棋盘 0.25× 缩小均匀中灰、上红下蓝 1/2 级方向直读、`3×1 → 1×1` 白黑白精确均值 `[170,170,170,255]`、`101×53` NPOT 预乘透明边缘无黑边、`8192×1 / 1×8192` 4096 裁剪与预算核对、`update_texture` 红转蓝 0.25× 刷新）、`ruffle_core aola_spine` **28 项通过（0 失败）**。
+
+## 7588 高清战斗星环
+
+`7588/battle@hd/model-2.png` 的 16 张 `fx_ring` 特效帧含黑底。加法混合把不透明黑像素的 Alpha 累加进模型的透明层，随后该层覆盖战场。对星环重算 Alpha，并反算 RGB，使每个像素经引擎预乘后的 RGB 与原图逐通道相等。图集中完全不透明的纯黑像素由 1,059,858 降为 0。重新打包此模型时应使用修正过的星环分图。[运行包图集](../dist/aola-wx/aola-data/models/aoqi/7588/battle@hd/model-2.png)
+
+以 Ruffle 原生求姿和 WGPU DX12 离屏渲染对比原图、修正图及隐藏星环的对照图。动作 `1_7` 和 `2_7` 各取 18 个时刻，均覆盖 16 张星环帧。在对照图显示蓝色底色的区域，原图两侧各有 9 帧出现近黑像素（所有 RGB 通道均小于 4），修正后均为 0 帧。该验证覆盖本地图集和离屏合成，实战画面由玩家重新载入模型后复核。
+
 ## 12 月 11 日第四轮审查修正
 
 JPEG 海报先验证首个 SOS 的分量数与段长度。SOF2 和首个 SOS 只含部分分量的 SOF0／SOF1 都需要整图 i16 系数。所有路径均计入 MCU 行、上采样与色彩转换所用的堆缓冲，包括水平上采样目的缓冲可能发生的扩容。顺序分扫描还要同时保留外层扫描和最终 IDCT 的两份 scratch。窄行颜色转换的固定数组在栈上。[预检与边界测试](../src/optimization/engine/core/src/aola_spine/decode.rs)

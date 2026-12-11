@@ -436,6 +436,8 @@ fn battle_anchor_rank(binding: &ClassBinding) -> u8 {
 }
 
 struct GpuModel {
+    mip_levels: u32,
+    page_bytes: Box<[u64]>,
     targets: HashMap<(usize, bool), FlashTarget>,
     asset: DecodedAsset,
     textures: Vec<BitmapHandle>,
@@ -556,7 +558,7 @@ impl NativeSpineManager {
         }
     }
 
-    fn admit(&mut self, key: &AssetKey, budget: u64) {
+    fn admit(&mut self, key: &AssetKey, budget: u64, renderer: &dyn RenderBackend) {
         let Some(Entry {
             state: State::Waiting(asset),
             ..
@@ -564,7 +566,11 @@ impl NativeSpineManager {
         else {
             return;
         };
-        let group = asset.pages.iter().map(|p| p.rgba.len() as u64).sum::<u64>();
+        let mip_levels = aola_h5_pet::mip_levels();
+        let page_bytes: Box<[_]> = asset.pages.iter()
+            .map(|p| renderer.mipmapped_bitmap_bytes(p.width, p.height, mip_levels))
+            .collect();
+        let group = page_bytes.iter().sum::<u64>();
         if group > budget {
             self.entries.get_mut(key).unwrap().state = State::ExceedsBudget;
             self.pending_since.remove(key);
@@ -590,6 +596,8 @@ impl NativeSpineManager {
         entry.last_used_frame = self.frame;
         entry.last_used_at = Instant::now();
         entry.state = State::Admitted(GpuModel {
+            mip_levels,
+            page_bytes,
             targets: HashMap::new(),
             asset,
             textures: Vec::new(),
@@ -611,10 +619,10 @@ impl NativeSpineManager {
                 && let Some(page) = gpu.asset.pages.pop_front()
             {
                 left -= 1;
-                let bytes = page.rgba.len() as u64;
+                let bytes = gpu.page_bytes[gpu.textures.len()];
                 let bitmap = Bitmap::new(page.width, page.height, BitmapFormat::Rgba, page.rgba);
                 let started = Instant::now();
-                let result = renderer.register_bitmap(bitmap);
+                let result = renderer.register_bitmap_mipmapped(bitmap, gpu.mip_levels);
                 self.stats.upload_ns += started.elapsed().as_nanos() as u64;
                 match result {
                     Ok(texture) => {
@@ -937,7 +945,7 @@ impl NativeSpineManager {
             .map(|(k, _)| k.clone())
             .collect();
         for key in waiting {
-            self.admit(&key, aola_h5_pet::gpu_budget());
+            self.admit(&key, aola_h5_pet::gpu_budget(), renderer);
         }
         if self.upload(renderer, aola_h5_pet::uploads_per_frame()) {
             aola_h5_pet::invalidate_visuals();

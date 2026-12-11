@@ -21,6 +21,7 @@ use ruffle_render::backend::{
     BitmapCacheEntry, Context3D, Context3DProfile, PixelBenderOutput, PixelBenderTarget,
     RenderResourceStats, RenderDriverStats,
 };
+pub use ruffle_render::backend::{mip_chain_bytes, mip_level_count};
 use ruffle_render::backend::{RenderBackend, ShapeHandle, ViewportDimensions};
 use ruffle_render::bitmap::{
     Bitmap, BitmapCacheHandle, BitmapFormat, BitmapHandle, BitmapSource, PixelRegion, RgbaBufRead, SyncHandle,
@@ -585,30 +586,130 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         }
     }
 
-    fn clamp_bitmap(&self, bitmap: &mut Bitmap) -> bool {
-        let max_size = self.descriptors.limits.max_texture_dimension_2d;
-        if bitmap.width() > max_size || bitmap.height() > max_size {
-            let image =
-                image::RgbaImage::from_raw(bitmap.width(), bitmap.height(), bitmap.data().to_vec())
-                    .expect("Width and height of bitmap must match bitmap data");
-
-            let ratio = bitmap.width() as f32 / bitmap.height() as f32;
-            let mut width = bitmap.width();
-            let mut height = bitmap.height();
-            if width > max_size {
-                width = max_size;
-                height = (max_size as f32 / ratio) as u32;
-            }
-            if height > max_size {
-                height = max_size;
-                width = (max_size as f32 * ratio) as u32;
-            }
-            let resized = image::imageops::resize(&image, width, height, FilterType::CatmullRom);
-            *bitmap = Bitmap::new(width, height, BitmapFormat::Rgba, resized.into_raw());
-            true
-        } else {
-            false
+    fn generate_mipmaps(&self, texture: &wgpu::Texture) {
+        let descriptors = &self.descriptors;
+        let device = &descriptors.device;
+        let pipeline = descriptors.mipmap_pipeline(texture.format());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Generate Spine mipmaps"),
+        });
+        let level_view = |level| texture.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: level, mip_level_count: Some(1), ..Default::default()
+        });
+        let mut source = level_view(0);
+        for level in 1..texture.mip_level_count() {
+            let destination = level_view(level);
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Spine mip source"),
+                layout: &descriptors.bind_layouts.bitmap,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&source) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&descriptors.bitmap_samplers.clamp_linear) },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Downsample Spine mip"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &destination, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            source = destination;
         }
+        descriptors.queue.submit([encoder.finish()]);
+    }
+
+    fn register_bitmap_rgba(&mut self, bitmap: Bitmap<'_>, max_levels: u32) -> Result<BitmapHandle, BitmapError> {
+        let creation_started = web_time::Instant::now();
+        let mut bitmap = bitmap.to_rgba();
+
+        self.clamp_bitmap(&mut bitmap);
+
+        let levels = mip_level_count(bitmap.width(), bitmap.height(), max_levels);
+        let extent = wgpu::Extent3d {
+            width: bitmap.width(),
+            height: bitmap.height(),
+            depth_or_array_layers: 1,
+        };
+
+        let texture_label = create_debug_label!("Bitmap");
+        let texture = self
+            .descriptors
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: texture_label.as_deref(),
+                size: extent,
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC,
+            });
+
+        self.active_frame.small_upload_slots = 0;
+        self.descriptors.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: Default::default(),
+                aspect: wgpu::TextureAspect::All,
+            },
+            bitmap.data(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * extent.width),
+                rows_per_image: None,
+            },
+            extent,
+        );
+
+        if levels > 1 {
+            self.generate_mipmaps(&texture);
+        }
+        let bytes = mip_chain_bytes(extent.width, extent.height, levels);
+        let allocated = crate::resource_metrics::allocation_bytes(&self.descriptors.device, &texture, bytes);
+        let handle = BitmapHandle(Arc::new(Texture {
+            texture,
+            repeating_linear: Default::default(),
+            repeating_nearest: Default::default(),
+            clamped_linear: Default::default(),
+            clamped_nearest: Default::default(),
+            copy_count: Cell::new(0),
+            _resource_lease: Some(Arc::new(self.descriptors.resource_metrics.texture_lease(ResourceKind::UploadedBitmap, bytes, allocated, creation_started.elapsed()))),
+        }));
+
+        Ok(handle)
+    }
+
+    fn clamped_bitmap_dimensions(&self, width: u32, height: u32) -> (u32, u32) {
+        let limit = self.descriptors.limits.max_texture_dimension_2d;
+        let longest = width.max(height);
+        if longest <= limit {
+            return (width, height);
+        }
+        let fit = |edge| (u64::from(edge) * u64::from(limit) / u64::from(longest)).max(1) as u32;
+        (fit(width), fit(height))
+    }
+
+    fn clamp_bitmap(&self, bitmap: &mut Bitmap) -> bool {
+        let (width, height) = self.clamped_bitmap_dimensions(bitmap.width(), bitmap.height());
+        if (width, height) == (bitmap.width(), bitmap.height()) {
+            return false;
+        }
+        let image = image::RgbaImage::from_raw(bitmap.width(), bitmap.height(), bitmap.data().to_vec())
+            .expect("Width and height of bitmap must match bitmap data");
+        let resized = image::imageops::resize(&image, width, height, FilterType::CatmullRom);
+        *bitmap = Bitmap::new(width, height, BitmapFormat::Rgba, resized.into_raw());
+        true
     }
 
     pub fn descriptors(&self) -> &Arc<Descriptors> {
@@ -1034,65 +1135,21 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
 
     #[instrument(level = "debug", skip_all)]
     fn register_bitmap(&mut self, bitmap: Bitmap<'_>) -> Result<BitmapHandle, BitmapError> {
-        let creation_started = web_time::Instant::now();
-        let mut bitmap = bitmap.to_rgba();
+        self.register_bitmap_rgba(bitmap, 1)
+    }
 
-        self.clamp_bitmap(&mut bitmap);
+    fn mipmapped_bitmap_bytes(&self, width: u32, height: u32, max_levels: u32) -> u64 {
+        let (w, h) = self.clamped_bitmap_dimensions(width, height);
+        mip_chain_bytes(w, h, mip_level_count(w, h, max_levels))
+    }
 
-        let extent = wgpu::Extent3d {
-            width: bitmap.width(),
-            height: bitmap.height(),
-            depth_or_array_layers: 1,
-        };
-
-        let texture_label = create_debug_label!("Bitmap");
-        let texture = self
-            .descriptors
-            .device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: texture_label.as_deref(),
-                size: extent,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::COPY_SRC,
-            });
-
-        self.active_frame.small_upload_slots = 0;
-        self.descriptors.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: Default::default(),
-                aspect: wgpu::TextureAspect::All,
-            },
-            bitmap.data(),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * extent.width),
-                rows_per_image: None,
-            },
-            extent,
-        );
-
-        let bytes = u64::from(extent.width) * u64::from(extent.height) * 4;
-        let allocated = crate::resource_metrics::allocation_bytes(&self.descriptors.device, &texture, bytes);
-        let handle = BitmapHandle(Arc::new(Texture {
-            texture,
-            repeating_linear: Default::default(),
-            repeating_nearest: Default::default(),
-            clamped_linear: Default::default(),
-            clamped_nearest: Default::default(),
-            copy_count: Cell::new(0),
-            _resource_lease: Some(Arc::new(self.descriptors.resource_metrics.texture_lease(ResourceKind::UploadedBitmap, bytes, allocated, creation_started.elapsed()))),
-        }));
-
-        Ok(handle)
+    #[instrument(level = "debug", skip_all)]
+    fn register_bitmap_mipmapped(
+        &mut self,
+        bitmap: Bitmap<'_>,
+        max_levels: u32,
+    ) -> Result<BitmapHandle, BitmapError> {
+        self.register_bitmap_rgba(bitmap, max_levels)
     }
 
     #[instrument(level = "debug", skip_all)]
@@ -1145,6 +1202,9 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             extent,
         );
 
+        if texture.texture.mip_level_count() > 1 {
+            self.generate_mipmaps(&texture.texture);
+        }
         Ok(())
     }
 

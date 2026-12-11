@@ -182,6 +182,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
     </select></label>
     <p class="hint" id="frame-rate-status" role="status"></p>
   </article>
+  <article class="card"><h2>窗口尺寸</h2>
+    <label class="field">游戏区域<select id="window-scale" disabled>
+      <option value="1.25">1.25× (1200×700 紧凑)</option>
+      <option value="1.5">1.5× (1440×840 推荐)</option>
+      <option value="1.75">1.75× (1680×980 大窗)</option>
+    </select></label>
+    <p class="hint">拖动时保持 12:7，按住 Shift 可自由调整。全屏自动隐藏工具栏，按 F8 开关面板。</p>
+    <p class="hint" id="window-scale-status" role="status"></p>
+  </article>
   <article class="card"><h2>游戏主题</h2>
     <label class="field">控制栏外观<select id="theme-choice"></select></label>
     <button class="btn controls" id="theme-apply" disabled>切换主题</button>
@@ -427,7 +436,7 @@ async function updateSession() {
     resetCapture(); resetPackets(); resetBattle(); resetWorkshop(); resetGameTools();
     ++epoch; ++morphRequest; ++settingsQuery;
   }
-  snapshot=s; showOverview(); showFrameRate(); return true;
+  snapshot=s; showOverview(); showFrameRate(); showWindowScale(); return true;
 }
 function timeLabel(value) {
   if (!Number.isFinite(value)) return "—";
@@ -678,6 +687,24 @@ $("frame-rate").onchange=operation(async()=>{
     if(version===sessionVersion && snapshot) snapshot.targetFps=result.targetFps;
   } finally {
     settingFrameRate=false; showFrameRate(); requestRefresh();
+  }
+});
+let settingWindowScale=false;
+function showWindowScale() {
+  if(settingWindowScale) return;
+  $("window-scale").disabled=!cap("window.scale.set");
+  $("window-scale").value=String(snapshot?.windowScale ?? "");
+  $("window-scale-status").textContent=snapshot?.fullscreen ? "全屏中，选择尺寸后返回窗口" :
+    snapshot?.viewport ? "当前游戏区域 "+snapshot.viewport.width+" × "+snapshot.viewport.height : "";
+}
+$("window-scale").onchange=operation(async()=>{
+  const version=sessionVersion;
+  settingWindowScale=true; $("window-scale").disabled=true;
+  try {
+    const result=await command("window.scale.set",{scale:Number($("window-scale").value)});
+    if(version===sessionVersion && snapshot) Object.assign(snapshot,result,{fullscreen:false});
+  } finally {
+    settingWindowScale=false; showWindowScale(); requestRefresh();
   }
 });
 let themeQuery=0, themeEditing=false;

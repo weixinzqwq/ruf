@@ -5,6 +5,7 @@ pub struct BitmapSamplers {
     pub repeat_linear: wgpu::Sampler,
     pub repeat_nearest: wgpu::Sampler,
     pub clamp_linear: wgpu::Sampler,
+    pub clamp_trilinear_aniso: wgpu::Sampler,
     pub clamp_nearest: wgpu::Sampler,
     pub clamp_u_repeat_v_linear: wgpu::Sampler,
     pub clamp_u_repeat_v_nearest: wgpu::Sampler,
@@ -25,6 +26,7 @@ fn create_sampler(
     address_mode_u: wgpu::AddressMode,
     address_mode_v: wgpu::AddressMode,
     filter: wgpu::FilterMode,
+    anisotropy_clamp: u16,
     sampler_label: Option<String>,
 ) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
@@ -42,7 +44,7 @@ fn create_sampler(
         lod_min_clamp: 0.0,
         lod_max_clamp: 100.0,
         compare: None,
-        anisotropy_clamp: 1,
+        anisotropy_clamp,
         border_color: None,
     })
 }
@@ -54,6 +56,7 @@ impl BitmapSamplers {
             wgpu::AddressMode::Repeat,
             wgpu::AddressMode::Repeat,
             wgpu::FilterMode::Linear,
+            1,
             create_debug_label!("Repeat & Linear sampler"),
         );
         let repeat_nearest = create_sampler(
@@ -61,6 +64,7 @@ impl BitmapSamplers {
             wgpu::AddressMode::Repeat,
             wgpu::AddressMode::Repeat,
             wgpu::FilterMode::Nearest,
+            1,
             create_debug_label!("Repeat & Nearest sampler"),
         );
         let clamp_linear = create_sampler(
@@ -68,6 +72,7 @@ impl BitmapSamplers {
             wgpu::AddressMode::ClampToEdge,
             wgpu::AddressMode::ClampToEdge,
             wgpu::FilterMode::Linear,
+            1,
             create_debug_label!("Clamp & Linear sampler"),
         );
         let clamp_nearest = create_sampler(
@@ -75,6 +80,7 @@ impl BitmapSamplers {
             wgpu::AddressMode::ClampToEdge,
             wgpu::AddressMode::ClampToEdge,
             wgpu::FilterMode::Nearest,
+            1,
             create_debug_label!("Clamp & Nearest sampler"),
         );
 
@@ -83,6 +89,7 @@ impl BitmapSamplers {
             wgpu::AddressMode::ClampToEdge,
             wgpu::AddressMode::Repeat,
             wgpu::FilterMode::Linear,
+            1,
             create_debug_label!("Clamp U, Repeat V & Linear sampler"),
         );
 
@@ -91,6 +98,7 @@ impl BitmapSamplers {
             wgpu::AddressMode::ClampToEdge,
             wgpu::AddressMode::Repeat,
             wgpu::FilterMode::Nearest,
+            1,
             create_debug_label!("Clamp U, Repeat V & Nearest sampler"),
         );
 
@@ -99,6 +107,7 @@ impl BitmapSamplers {
             wgpu::AddressMode::Repeat,
             wgpu::AddressMode::ClampToEdge,
             wgpu::FilterMode::Linear,
+            1,
             create_debug_label!("Repeat U, Clamp V & Linear sampler"),
         );
 
@@ -107,6 +116,7 @@ impl BitmapSamplers {
             wgpu::AddressMode::Repeat,
             wgpu::AddressMode::ClampToEdge,
             wgpu::FilterMode::Nearest,
+            1,
             create_debug_label!("Repeat U, Clamp V & Nearest sampler"),
         );
 
@@ -119,6 +129,7 @@ impl BitmapSamplers {
                         u_mode,
                         v_mode,
                         wgpu::FilterMode::Linear,
+                        u16::from(anisotropy),
                         create_debug_label!(
                             "Anisotropic {}x, u_mode={:?}, v_mode={:?} sampler",
                             anisotropy,
@@ -142,12 +153,25 @@ impl BitmapSamplers {
             repeat_linear,
             repeat_nearest,
             clamp_linear,
+            clamp_trilinear_aniso: anisotropic[&WgpuSamplerConfig {
+                anisotropy_clamp: 4,
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+            }].clone(),
             clamp_nearest,
             clamp_u_repeat_v_linear,
             clamp_u_repeat_v_nearest,
             repeat_u_clamp_v_linear,
             repeat_u_clamp_v_nearest,
             anisotropic,
+        }
+    }
+
+    pub fn get_mipmapped_sampler(&self, is_repeating: bool, is_smoothed: bool) -> &wgpu::Sampler {
+        if !is_repeating && is_smoothed {
+            &self.clamp_trilinear_aniso
+        } else {
+            self.get_sampler(is_repeating, is_smoothed)
         }
     }
 

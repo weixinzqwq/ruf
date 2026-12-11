@@ -24,6 +24,22 @@ pub fn aola_long_run_maintenance() -> bool {
     *ENABLED.get_or_init(|| std::env::var("AOLA_LONG_RUN_MAINTENANCE").as_deref() == Ok("1"))
 }
 
+/// Number of levels in a 2D texture, including level zero.
+pub fn mip_level_count(width: u32, height: u32, max_levels: u32) -> u32 {
+    max_levels.clamp(1, width.max(height).max(1).ilog2() + 1)
+}
+
+/// RGBA8 texel storage, before native allocation alignment.
+pub fn mip_chain_bytes(mut width: u32, mut height: u32, levels: u32) -> u64 {
+    let mut bytes = 0;
+    for _ in 0..levels {
+        bytes += u64::from(width) * u64::from(height) * 4;
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
+    bytes
+}
+
 pub struct BitmapCacheEntry {
     pub handle: BitmapHandle,
     pub commands: CommandList,
@@ -271,6 +287,19 @@ pub trait RenderBackend: Any {
     }
 
     fn register_bitmap(&mut self, bitmap: Bitmap<'_>) -> Result<BitmapHandle, Error>;
+
+    /// RGBA8 texel bytes that register_bitmap_mipmapped will allocate, before device alignment.
+    fn mipmapped_bitmap_bytes(&self, width: u32, height: u32, _max_mip_levels: u32) -> u64 {
+        u64::from(width) * u64::from(height) * 4
+    }
+
+    fn register_bitmap_mipmapped(
+        &mut self,
+        bitmap: Bitmap<'_>,
+        _max_mip_levels: u32,
+    ) -> Result<BitmapHandle, Error> {
+        self.register_bitmap(bitmap)
+    }
     fn update_texture(
         &mut self,
         handle: &BitmapHandle,
