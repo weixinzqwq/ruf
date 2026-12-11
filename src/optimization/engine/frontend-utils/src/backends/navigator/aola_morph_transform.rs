@@ -7,9 +7,10 @@ use ruffle_core::swf::{SymbolClassLink, Tag, TagCode};
 use std::error::Error;
 use std::io::{self, Cursor};
 use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 use tokio::sync::Semaphore;
 
-static TRANSFORM_SEMAPHORE: Semaphore = Semaphore::const_new(2);
+pub(super) static TRANSFORM_SEMAPHORE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 const MAX_MOVIE_SIZE: usize = 128 * 1024 * 1024;
 const MAX_LZMA_DICTIONARY: usize = 64 * 1024 * 1024;
 

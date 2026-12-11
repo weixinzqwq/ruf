@@ -436,6 +436,11 @@ impl<'gc> TDisplayObject<'gc> for Bitmap<'gc> {
                 spine.observe_draw(&request.key);
             }
             let data = self.bitmap_data();
+            let target_key = if binding.is_battle {
+                parent.parent().unwrap_or(parent).as_ptr() as usize
+            } else {
+                parent.as_ptr() as usize
+            };
             let native = (spine.stats.enabled || binding.is_poster) && spine.draw(
                 &url, &request, &binding, (data.width(), data.height()),
                 || {
@@ -445,7 +450,7 @@ impl<'gc> TDisplayObject<'gc> for Bitmap<'gc> {
                     let pixels = data.read_area(area, context.renderer);
                     crate::aola_spine::bitmap_bounds(data.width(), pixels.pixels_rgba())
                 },
-                parent.as_ptr() as usize, self.base().matrix(),
+                target_key, self.base().matrix(),
                 &mut context.commands, context.transform_stack.transform(),
             );
             if (profile || native || binding.is_poster) && let Some(hosts) = context.native_spine_hosts.as_deref_mut()

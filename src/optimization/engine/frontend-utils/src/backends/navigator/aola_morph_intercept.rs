@@ -8,12 +8,13 @@ use quick_xml::{Reader, events::Event};
 use ruffle_core::backend::navigator::{NavigationMethod, Request, SuccessResponse};
 use ruffle_core::wx_observer;
 use ruffle_core::swf::{self, Tag};
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
 const OFFICIAL_HOST: &str = "aola.100bt.com";
@@ -183,15 +184,95 @@ impl ModelGroup {
     }
 }
 
-type ModelGroups = HashMap<(u32, u32, ModelGroup), Option<Vec<ModelPart>>>;
+type ModelGroups = HashMap<(u32, u32, ModelGroup), Arc<tokio::sync::Mutex<GroupState>>>;
+
+#[derive(Default)]
+enum GroupState {
+    #[default]
+    Unchecked,
+    Official,
+    Custom(Vec<ModelPart>),
+}
+
+// ModelGroup and part together identify the full MorphKind, including battle face.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TransformKey {
+    source: u32,
+    target: u32,
+    group: ModelGroup,
+    part: u8,
+    length: u64,
+    modified: SystemTime,
+}
+
+#[derive(Default)]
+struct TransformedCache {
+    entries: VecDeque<(TransformKey, Arc<Vec<u8>>)>,
+    bytes: usize,
+}
+
+impl TransformedCache {
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    const MAX_ENTRIES: usize = 16;
+
+    fn get(&mut self, key: TransformKey) -> Option<Arc<Vec<u8>>> {
+        let index = self.entries.iter().position(|(k, _)| *k == key)?;
+        let entry = self.entries.remove(index).unwrap();
+        let bytes = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(bytes)
+    }
+
+    // The per-group lock serializes a miss and its insertion for this key.
+    fn insert(&mut self, key: TransformKey, value: Arc<Vec<u8>>) {
+        if value.len() > Self::MAX_BYTES { return; }
+        self.bytes += value.len();
+        self.entries.push_back((key, value));
+        while self.bytes > Self::MAX_BYTES || self.entries.len() > Self::MAX_ENTRIES {
+            self.bytes -= self.entries.pop_front().unwrap().1.len();
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct CustomModels {
     root: PathBuf,
-    groups: Arc<tokio::sync::Mutex<ModelGroups>>,
+    groups: Arc<Mutex<ModelGroups>>,
+    transformed: Arc<Mutex<TransformedCache>>,
+    permits: Arc<Semaphore>,
+    #[cfg(test)]
+    probe: Option<tokio::sync::mpsc::UnboundedSender<TransformEvent>>,
 }
 
+#[cfg(test)]
+#[derive(Debug)]
+enum TransformEvent { Waiting, Entered(std::sync::mpsc::Sender<()>) }
+
 impl CustomModels {
+    #[cfg(test)]
+    fn pause_in_transform(&self) {
+        if let Some(probe) = &self.probe {
+            let (resume, paused) = std::sync::mpsc::channel();
+            probe.send(TransformEvent::Entered(resume)).unwrap();
+            paused.recv().unwrap();
+        }
+    }
+
+    async fn transform_permit(&self) -> Result<OwnedSemaphorePermit, tokio::sync::AcquireError> {
+        let permit = self.permits.clone().acquire_owned();
+        #[cfg(test)]
+        if let Some(probe) = &self.probe {
+            let mut permit = std::pin::pin!(permit);
+            if let Some(ready) = futures_lite::future::poll_once(&mut permit).await {
+                return ready;
+            }
+            // Report only a real Pending poll; resume the same queued acquisition.
+            probe.send(TransformEvent::Waiting).unwrap();
+            return permit.await;
+        }
+        permit.await
+    }
+
     pub(super) fn for_aola(cache_root: &Path) -> Option<Self> {
         let root = std::env::var_os("AOLA_CUSTOM_MODEL_DIR")
             .filter(|value| !value.is_empty())
@@ -201,7 +282,12 @@ impl CustomModels {
     }
 
     pub(super) fn new(root: PathBuf) -> Option<Self> {
-        root.is_dir().then(|| Self { root, groups: Default::default() })
+        root.is_dir().then(|| Self {
+            root, groups: Default::default(), transformed: Default::default(),
+            permits: aola_morph_transform::TRANSFORM_SEMAPHORE.clone(),
+            #[cfg(test)]
+            probe: None,
+        })
     }
 
     pub(super) async fn replace(
@@ -211,30 +297,46 @@ impl CustomModels {
         let selection = morph.unwrap_or(Selection { source, target: source, kind });
         let (group, part) = ModelGroup::from_kind(kind)?;
         let result: Result<Option<Vec<u8>>, FetchError> = spawn_tokio(async move {
-            let mut groups = self.groups.lock_owned().await;
-            tokio::task::spawn_blocking(move || {
-                let entry = groups.entry((selection.source, selection.target, group));
-                match entry {
-                    Entry::Vacant(entry) => match check_model_group(&self.root, selection, group, part) {
-                        Ok(Some((files, bytes))) => {
-                            entry.insert(Some(files));
-                            Ok(Some(bytes))
-                        }
-                        result => {
-                            // Pin the official decision too, even if the group is published while loading.
-                            entry.insert(None);
-                            result.map(|_| None)
-                        }
-                    },
-                    Entry::Occupied(mut entry) => {
-                        let Some(files) = entry.get() else { return Ok(None); };
-                        let result = read_checked_model(files, selection, part);
-                        if result.is_err() {
-                            entry.insert(None);
-                        }
-                        result.map(Some)
-                    }
+            let slot = self.groups.lock().unwrap()
+                .entry((selection.source, selection.target, group)).or_default().clone();
+            let mut state = slot.lock_owned().await;
+            let cached = match &*state {
+                GroupState::Official => return Ok(None),
+                GroupState::Unchecked => {
+                    // Missing, incomplete or invalid candidates stay official for this group.
+                    *state = GroupState::Official;
+                    let root = self.root.clone();
+                    let candidates = tokio::task::spawn_blocking(move ||
+                        probe_model_group(&root, selection.target, group)).await??;
+                    let Some(files) = candidates else { return Ok(None); };
+                    let permit = self.transform_permit().await?;
+                    return tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        #[cfg(test)]
+                        self.pause_in_transform();
+                        let bytes = check_model_group(&files, selection, group, part)?;
+                        self.cache_model(selection, group, part, &files, &bytes);
+                        *state = GroupState::Custom(files);
+                        Ok(Some(bytes))
+                    }).await?;
                 }
+                GroupState::Custom(_) if selection.source == selection.target => None,
+                GroupState::Custom(files) => {
+                    let key = files[usize::from(part)].key(selection, group, part);
+                    self.transformed.lock().unwrap().get(key)
+                }
+            };
+            let permit = if selection.source != selection.target && cached.is_none() {
+                Some(self.transform_permit().await?)
+            } else {
+                None
+            };
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let GroupState::Custom(files) = &*state else { unreachable!() };
+                let result = self.read_checked_model(files, selection, group, part, cached);
+                if result.is_err() { *state = GroupState::Official; }
+                result.map(Some)
             }).await?
         }).await;
         match result {
@@ -251,6 +353,28 @@ impl CustomModels {
                 None
             }
         }
+    }
+
+    fn cache_model(&self, selection: Selection, group: ModelGroup, part: u8, files: &[ModelPart], bytes: &[u8]) {
+        if selection.source != selection.target && bytes.len() <= TransformedCache::MAX_BYTES {
+            let key = files[usize::from(part)].key(selection, group, part);
+            let value = Arc::new(bytes.to_vec());
+            self.transformed.lock().unwrap().insert(key, value);
+        }
+    }
+
+    fn read_checked_model(&self, files: &[ModelPart], selection: Selection, group: ModelGroup, part: u8, cached: Option<Arc<Vec<u8>>>)
+        -> Result<Vec<u8>, FetchError>
+    {
+        for file in files { file.check()?; }
+        let file = &files[usize::from(part)];
+        if selection.source == selection.target { return Ok(file.read()?); }
+        if let Some(bytes) = cached { return Ok((*bytes).clone()); }
+        #[cfg(test)]
+        self.pause_in_transform();
+        let bytes = aola_morph_transform::transform_movie(file.read()?, selection.source, selection.target, selection.kind)?;
+        self.cache_model(selection, group, part, files, &bytes);
+        Ok(bytes)
     }
 }
 
@@ -309,6 +433,11 @@ struct ModelPart {
 }
 
 impl ModelPart {
+    fn key(&self, selection: Selection, group: ModelGroup, part: u8) -> TransformKey {
+        TransformKey { source: selection.source, target: selection.target, group, part,
+            length: self.length, modified: self.modified }
+    }
+
     fn matches(&self, metadata: &Metadata) -> bool {
         metadata.is_file() && metadata.len() == self.length && metadata.modified().ok() == Some(self.modified)
     }
@@ -335,26 +464,26 @@ impl ModelPart {
     }
 }
 
-fn check_model_group(
-    root: &Path, selection: Selection, group: ModelGroup, requested: u8,
-) -> Result<Option<(Vec<ModelPart>, Vec<u8>)>, FetchError> {
-    let directory = resolve_custom_model_path(root, selection.target, group)?;
-    let mut missing = false;
+fn probe_model_group(root: &Path, target: u32, group: ModelGroup) -> io::Result<Option<Vec<ModelPart>>> {
+    let directory = resolve_custom_model_path(root, target, group)?;
     let mut files = Vec::new();
-    for name in group.filenames(selection.target) {
+    for name in group.filenames(target) {
         let path = directory.join(name);
         let Some(metadata) = local_metadata(&path)? else {
-            missing = true;
-            continue;
+            return Ok(None);
         };
         let length = metadata.len();
         if !metadata.is_file() || !(9..=MAX_TARGET_BYTES as u64).contains(&length) {
-            return Err(io::Error::other("Invalid custom model file size or type").into());
+            return Err(io::Error::other("Invalid custom model file size or type"));
         }
         files.push(ModelPart { path, length, modified: metadata.modified()? });
     }
-    if files.is_empty() && directory == root { return Ok(None); }
-    if missing { return Err(io::Error::other("Incomplete custom model group").into()); }
+    Ok(Some(files))
+}
+
+fn check_model_group(
+    files: &[ModelPart], selection: Selection, group: ModelGroup, requested: u8,
+) -> Result<Vec<u8>, FetchError> {
 
     // Validate every sibling before selecting a local group. The complete SWF
     // container and export classes are checked with the same parser as morphing.
@@ -371,15 +500,8 @@ fn check_model_group(
             selected = adapted;
         }
     }
-    for file in &files { file.check()?; }
-    Ok(Some((files, selected)))
-}
-
-fn read_checked_model(files: &[ModelPart], selection: Selection, part: u8) -> Result<Vec<u8>, FetchError> {
     for file in files { file.check()?; }
-    let bytes = files[usize::from(part)].read()?;
-    if selection.source == selection.target { return Ok(bytes); }
-    aola_morph_transform::transform_movie(bytes, selection.source, selection.target, selection.kind)
+    Ok(selected)
 }
 
 impl Selection {
@@ -615,6 +737,140 @@ fn parse_versions(xml: &[u8], source: CatalogSource) -> Result<Versions, FetchEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transformed_lru_bounds_and_recency() {
+        let key = |source| TransformKey { source, target: 6044, group: ModelGroup::Backpack,
+            part: 0, length: 99, modified: SystemTime::UNIX_EPOCH };
+        let mut cache = TransformedCache::default();
+        for id in 1..=16 { cache.insert(key(id), Arc::new(vec![0])); }
+        assert!(cache.get(key(1)).is_some());
+        cache.insert(key(17), Arc::new(vec![0]));
+        assert!(cache.get(key(2)).is_none());
+        assert!(cache.get(key(1)).is_some());
+        assert_eq!((cache.entries.len(), cache.bytes), (16, 16));
+        cache.insert(key(18), Arc::new(vec![0; TransformedCache::MAX_BYTES]));
+        assert_eq!((cache.entries.len(), cache.bytes), (1, TransformedCache::MAX_BYTES));
+        assert!(cache.get(key(1)).is_none());
+        cache.insert(key(19), Arc::new(vec![0; TransformedCache::MAX_BYTES + 1]));
+        assert!(cache.get(key(19)).is_none());
+        assert!(cache.get(key(18)).is_some());
+    }
+
+    fn custom_backpack_fixture() -> (tempfile::TempDir, CustomModels, Selection, Url) {
+        use super::aola_morph_transform::tests::fixture;
+        use ruffle_core::swf::{Compression, TagCode};
+        let temp = tempfile::tempdir().unwrap();
+        let group = ModelGroup::Backpack;
+        for (part, name) in group.filenames(6044).enumerate() {
+            let frame = format!("mmo.peticon.movie.type0.PetMovie6044_{part}");
+            let data = fixture(Compression::Zlib, TagCode::DoAbc2, &[&frame, "mmo.peticon.movie.type0.PetMovie6044Config"]);
+            fs::write(temp.path().join(name), data).unwrap();
+        }
+        let models = CustomModels::new(temp.path().to_owned()).unwrap();
+        let selection = Selection { source: 31, target: 6044, kind: group.kind(0) };
+        let url = Url::parse(&format!("https://{OFFICIAL_HOST}/play/{}~1210.swf", asset_name(31, selection.kind))).unwrap();
+        (temp, models, selection, url)
+    }
+
+    #[tokio::test]
+    async fn custom_model_transform_permits_gate_cold_and_miss_but_allow_hits() {
+        use tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
+        use TransformEvent::{Entered, Waiting};
+
+        let (_temp, mut models, selection, url) = custom_backpack_fixture();
+        let permits = Arc::new(Semaphore::new(2));
+        models.permits = permits.clone();
+        let (probe, mut events) = unbounded_channel();
+        models.probe = Some(probe);
+        let fetch = || models.clone().replace(&url, Some(selection));
+        let mut held = permits.acquire_many(2).await.unwrap();
+        let mut first = None;
+        for _ in 0..2 {
+            // First validate the group cold, then repeat with only the transformed cache cleared.
+            let mut pending = Box::pin(fetch());
+            tokio::select! {
+                event = events.recv() => assert!(matches!(event, Some(Waiting))),
+                _ = &mut pending => panic!("request completed while both permits were held"),
+            }
+            assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+            drop(held.split(1).unwrap());
+            let resume = tokio::select! {
+                event = events.recv() => match event {
+                    Some(Entered(resume)) => resume,
+                    other => panic!("expected blocked transform, got {other:?}"),
+                },
+                _ = &mut pending => panic!("request completed before the transform probe"),
+            };
+            assert!(permits.try_acquire().is_err());
+            resume.send(()).unwrap();
+            let bytes = pending.await.unwrap().body().await.unwrap();
+            assert!(permits.try_acquire().is_ok());
+            if let Some(expected) = &first { assert_eq!(&bytes, expected); }
+
+            held.merge(permits.acquire().await.unwrap());
+            let hit = tokio::select! {
+                result = fetch() => result.unwrap().body().await.unwrap(),
+                event = events.recv() => panic!("cache hit entered transform path: {event:?}"),
+            };
+            assert_eq!(hit, bytes);
+            assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+            first = Some(bytes);
+            *models.transformed.lock().unwrap() = TransformedCache::default();
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_model_absent_or_incomplete_group_bypasses_full_semaphore() {
+        let (temp, mut models, selection, url) = custom_backpack_fixture();
+        let permits = Arc::new(Semaphore::new(2));
+        models.permits = permits.clone();
+        let (probe, mut events) = tokio::sync::mpsc::unbounded_channel();
+        models.probe = Some(probe);
+        let _held = permits.acquire_many(2).await.unwrap();
+        fs::write(temp.path().join("petmovie6046_0.swf"), b"FWS partial group").unwrap();
+        for target in [6045, 6046] {
+            let request = Selection { target, ..selection };
+            tokio::select! {
+                result = models.clone().replace(&url, Some(request)) => assert!(result.is_none()),
+                event = events.recv() => panic!("official fallback entered transform path: {event:?}"),
+            }
+            let slot = models.groups.lock().unwrap()[&(request.source, target, ModelGroup::Backpack)].clone();
+            assert!(matches!(*slot.lock().await, GroupState::Official));
+            assert!(matches!(events.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
+        }
+    }
+
+    #[tokio::test]
+    async fn transformed_hit_reuses_bytes_and_changed_sibling_pins_official() {
+        let (temp, models, selection, url) = custom_backpack_fixture();
+        let group = ModelGroup::Backpack;
+        let fetch = || models.clone().replace(&url, Some(selection));
+        let (first, concurrent) = tokio::join!(fetch(), fetch());
+        let expected = first.unwrap().body().await.unwrap();
+        assert_eq!(concurrent.unwrap().body().await.unwrap(), expected);
+        // Deliberately hold this group while an unrelated source validates the same files.
+        let slot = models.groups.lock().unwrap()[&(31, 6044, group)].clone();
+        let held = slot.lock().await;
+        let direct_url = Url::parse(&format!("https://{OFFICIAL_HOST}/play/{}~1210.swf", asset_name(6044, selection.kind))).unwrap();
+        let direct = tokio::time::timeout(Duration::from_secs(5), models.clone().replace(&direct_url, None)).await.unwrap();
+        assert!(direct.is_some());
+        drop(held);
+        // A distinctive cached payload proves the hit bypasses reading and transforming.
+        {
+            let mut cache = models.transformed.lock().unwrap();
+            assert_eq!(cache.entries.len(), 1);
+            cache.entries[0].1 = Arc::new(vec![42; expected.len()]);
+        }
+        assert_eq!(fetch().await.unwrap().body().await.unwrap(), vec![42; expected.len()]);
+        let sibling = temp.path().join("petmovie6044_1.swf");
+        let original = fs::read(&sibling).unwrap();
+        fs::write(&sibling, b"changed").unwrap();
+        assert!(fetch().await.is_none());
+        fs::write(&sibling, original).unwrap();
+        assert!(matches!(*slot.lock().await, GroupState::Official));
+        assert!(fetch().await.is_none());
+    }
 
     #[tokio::test]
     async fn cold_target_fetch_is_anonymous_and_cached() {

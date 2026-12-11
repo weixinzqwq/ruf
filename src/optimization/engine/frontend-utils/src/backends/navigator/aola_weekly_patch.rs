@@ -58,7 +58,8 @@ impl Resource {
     fn presentation_markers(self) -> &'static [&'static [u8]] {
         match self {
             Self::Battle => &BATTLE_PRESENTATION_MARKERS,
-            Self::Backpack => &[b"aolaWxBackpackTarget", b"aolaWxHasBackpackMorph", b"aola/tools/WxBackpackMorph/smooth-v1\0"],
+            Self::Backpack => &[b"aolaWxBackpackTarget", b"aolaWxCustomPosterTarget", b"aolaWxHasBackpackMorph",
+                b"aola/tools/WxBackpackMorph/smooth-v1\0", b"disposeHead", b"seenOnStage", b"headAddedToStage", b"reloadOnStageHead"],
             Self::Control => &[b"aola.tools.WxGameUiDomain\0"],
             Self::Start => &[b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"],
             Self::Notice => &[],
@@ -523,12 +524,12 @@ mod tests {
         let version = "2026111953323155";
         let resource = Resource::Backpack;
         let (get, url) = request(resource, version);
-        for current in [false, true] {
+        for missing in [Some(b"reloadOnStageHead".as_slice()), Some(b"aolaWxCustomPosterTarget"), None] {
             let mut candidate = movie(2);
             let end = candidate.split_off(candidate.len() - 4);
             let markers = resource.presentation_markers();
-            let marker_count = if current { markers.len() } else { markers.len() - 1 };
-            for marker in &markers[..marker_count] {
+            for &marker in markers {
+                if Some(marker) == missing { continue; }
                 let label = marker.strip_suffix(b"\0").unwrap_or(marker);
                 let tag = (43 << 6) | (label.len() + 1) as u16;
                 candidate.extend_from_slice(&tag.to_le_bytes());
@@ -544,7 +545,28 @@ mod tests {
             fs::write(patches.join(file), &candidate).unwrap();
             let manifest = Arc::new(Manifest::read(data.path()).unwrap());
             let selection = manifest.requested(&get, &url, &[], false, false).unwrap();
-            assert_eq!(selection.external(&original).is_some(), current);
+            assert_eq!(selection.external(&original).is_some(), missing.is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires both generated backpack candidate directories"]
+    fn backpack_generated_candidates_follow_current_recipe() {
+        let root = tempfile::tempdir().unwrap();
+        let original = movie(1);
+        let resource = Resource::Backpack;
+        let version = "2026111953323155";
+        let (get, url) = request(resource, version);
+        for (var, accepted) in [("AOLA_OLD_BACKPACK_DIR", false), ("AOLA_NEW_BACKPACK_DIR", true)] {
+            let directory = PathBuf::from(std::env::var_os(var).expect(var));
+            for name in ["supplied-wx.swf", "archived-wx.swf"] {
+                let candidate = fs::read(directory.join(name)).unwrap();
+                let patches = write_manifest(root.path(), &[entry(resource, version, name, &original, &candidate)]);
+                fs::write(patches.join(name), &candidate).unwrap();
+                let manifest = Arc::new(Manifest::read(root.path()).unwrap());
+                let selection = manifest.requested(&get, &url, &[], false, false).unwrap();
+                assert_eq!(selection.external(&original).is_some(), accepted, "{var}/{name}");
+            }
         }
     }
 

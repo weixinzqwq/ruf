@@ -97,7 +97,7 @@ pub fn generation() -> Option<u64> {
 
 pub(crate) fn gpu_budget() -> u64 {
     static BUDGET: OnceLock<u64> = OnceLock::new();
-    *BUDGET.get_or_init(|| mib_from_env("AOLA_SPINE_GPU_BUDGET_MIB", 512))
+    *BUDGET.get_or_init(|| mib_from_env("AOLA_SPINE_GPU_BUDGET_MIB", 384))
 }
 
 pub fn texture_edge() -> u32 {
@@ -129,6 +129,18 @@ pub(crate) fn pending_hide_timeout() -> Duration {
     ))
 }
 
+pub(crate) fn non_battle_idle_ttl() -> Duration {
+    static TTL: OnceLock<Duration> = OnceLock::new();
+    *TTL.get_or_init(|| Duration::from_secs(std::env::var("AOLA_SPINE_NON_BATTLE_IDLE_SECS")
+        .ok().and_then(|v| v.parse().ok()).unwrap_or(45)))
+}
+
+pub(crate) fn retained_non_battle_models() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| std::env::var("AOLA_SPINE_RETAINED_NON_BATTLE_MODELS")
+        .ok().and_then(|v| v.parse().ok()).unwrap_or(4))
+}
+
 pub(crate) fn retained_battle_models() -> usize {
     static LIMIT: OnceLock<usize> = OnceLock::new();
     *LIMIT.get_or_init(|| std::env::var("AOLA_SPINE_RETAINED_BATTLE_MODELS")
@@ -143,6 +155,11 @@ fn mib_from_env(name: &str, default: u64) -> u64 {
         .saturating_mul(1024 * 1024)
 }
 
+pub(crate) fn cpu_budget() -> u64 {
+    static BUDGET: OnceLock<u64> = OnceLock::new();
+    *BUDGET.get_or_init(|| mib_from_env("AOLA_SPINE_CPU_PENDING_BUDGET_MIB", 192))
+}
+
 /// Moves with the job and with the decoded pixels, including across cancellation.
 pub(crate) struct CpuReservation {
     bytes: u64,
@@ -151,9 +168,7 @@ pub(crate) struct CpuReservation {
 
 impl CpuReservation {
     pub fn acquire(bytes: u64) -> Option<Self> {
-        static BUDGET: OnceLock<u64> = OnceLock::new();
-        let budget = *BUDGET.get_or_init(|| mib_from_env("AOLA_SPINE_CPU_PENDING_BUDGET_MIB", 256));
-        Self::from_pool(&CPU_RESERVED, bytes, budget)
+        Self::from_pool(&CPU_RESERVED, bytes, cpu_budget())
     }
 
     pub(crate) fn from_pool(pool: &'static AtomicU64, bytes: u64, budget: u64) -> Option<Self> {

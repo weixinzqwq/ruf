@@ -32,6 +32,7 @@ pub enum LoadError {
     UnsupportedVersion,
     InvalidAsset(String),
     CpuBudget,
+    ExceedsCpuBudget,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +49,7 @@ impl fmt::Display for LoadError {
         match self {
             Self::Fetch(reason) | Self::InvalidAsset(reason) => f.write_str(reason),
             Self::UnsupportedVersion => f.write_str("Unsupported Spine version"),
+            Self::ExceedsCpuBudget => f.write_str("Spine asset exceeds decode budget"),
             Self::CpuBudget => f.write_str("Spine decode budget exhausted"),
         }
     }
@@ -397,6 +399,7 @@ struct Entry {
     battle: bool,
     state: State,
     last_used_frame: u64,
+    last_used_at: Instant,
 }
 
 enum State {
@@ -414,7 +417,22 @@ struct FlashTarget {
     bounds: registration::Bounds,
     x: swf::Twips,
     y: swf::Twips,
+    anchor_rank: u8,
     last_frame: u64,
+}
+
+fn battle_anchor_rank(binding: &ClassBinding) -> u8 {
+    if !binding.is_battle {
+        return 3;
+    }
+    let is_idle = matches!(binding.animation.as_str(), "1_0" | "1_1" | "2_0" | "2_1");
+    let is_first_frame = matches!(binding.frame_idx, None | Some(0));
+    match (is_idle, is_first_frame) {
+        (true, true) => 3,
+        (true, false) => 2,
+        (false, true) => 1,
+        (false, false) => 0,
+    }
 }
 
 struct GpuModel {
@@ -503,6 +521,10 @@ impl NativeSpineManager {
         }
         entry.state = match pending.result {
             Ok(asset) => State::Waiting(asset),
+            Err(LoadError::ExceedsCpuBudget) => {
+                self.stats.fallback_exceeds_budget += 1;
+                State::ExceedsBudget
+            }
             Err(LoadError::CpuBudget) => {
                 self.stats.fallback_cpu_budget += 1;
                 State::Retry(Instant::now() + Duration::from_secs(1))
@@ -566,6 +588,7 @@ impl NativeSpineManager {
         };
         self.stats.reserved_bytes += group;
         entry.last_used_frame = self.frame;
+        entry.last_used_at = Instant::now();
         entry.state = State::Admitted(GpuModel {
             targets: HashMap::new(),
             asset,
@@ -595,6 +618,8 @@ impl NativeSpineManager {
                 self.stats.upload_ns += started.elapsed().as_nanos() as u64;
                 match result {
                     Ok(texture) => {
+                        entry.last_used_frame = self.frame;
+                        entry.last_used_at = Instant::now();
                         gpu.textures.push(texture);
                         gpu.reserved -= bytes;
                         self.stats.reserved_bytes -= bytes;
@@ -604,7 +629,7 @@ impl NativeSpineManager {
                         if gpu.asset.pages.is_empty() {
                             self.pending_since.remove(key);
                             changed = true;
-                            gpu.since = Instant::now();
+                            gpu.since = entry.last_used_at;
                         }
                     }
                     Err(error) => {
@@ -749,6 +774,36 @@ impl NativeSpineManager {
         }
     }
 
+    fn trim_non_battle(&mut self, now: Instant, ttl: Duration, cap: usize) -> bool {
+        let uploaded = |entry: &Entry| !entry.battle
+            && matches!(&entry.state, State::Admitted(gpu) if gpu.asset.pages.is_empty());
+        let protected_frame = self.frame.saturating_sub(1);
+        let mut victims = Vec::new();
+        let mut retained = 0;
+        for (key, entry) in self.entries.iter().filter(|(_, e)| uploaded(e)) {
+            if entry.last_used_frame < protected_frame && !ttl.is_zero()
+                && now.saturating_duration_since(entry.last_used_at) >= ttl
+            {
+                victims.push(key.clone());
+            } else {
+                retained += 1;
+            }
+        }
+        let mut changed = !victims.is_empty();
+        for key in victims { self.remove(&key); }
+        if cap > 0 && retained > cap {
+            let mut idle: Vec<_> = self.entries.iter()
+                .filter(|(_, e)| uploaded(e) && e.last_used_frame < protected_frame)
+                .map(|(key, e)| (e.last_used_frame, key.clone())).collect();
+            idle.sort_unstable_by_key(|(frame, _)| *frame);
+            for (_, key) in idle.into_iter().take(retained - cap) {
+                self.remove(&key);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn begin_render(
         &mut self,
         navigator: &mut dyn NavigatorBackend,
@@ -869,6 +924,7 @@ impl NativeSpineManager {
                         poster: req.poster(),
                         state: State::Loading,
                         last_used_frame: self.frame,
+                        last_used_at: Instant::now(),
                     },
                 );
                 navigator.request_aola_spine(req, epochs);
@@ -887,6 +943,8 @@ impl NativeSpineManager {
             aola_h5_pet::invalidate_visuals();
             changed = true;
         }
+        changed |= self.trim_non_battle(Instant::now(), aola_h5_pet::non_battle_idle_ttl(),
+            aola_h5_pet::retained_non_battle_models());
         // Repaint cached blank hosts on failure, cancellation and timeout as well as on upload.
         self.pending_since.retain(|key, since| {
             let Some(entry) = self.entries.get_mut(key) else { return false };
@@ -963,22 +1021,41 @@ impl NativeSpineManager {
         let Some(inverse) = local.inverse() else {
             return false;
         };
-        // The Bitmap crop can change on every Flash frame. Retain its first rectangle
+        // The Bitmap crop can change on every Flash frame. Retain the canonical rectangle
         // in the owning container and still follow that container's current transform.
-        gpu.targets
-            .retain(|_, t| self.frame.saturating_sub(t.last_frame) <= 1);
+        // Battle targets persist across action swaps and cutscenes (cleared on battle exit)
+        // and prefer idle frame 0 over shifted mid-loop / attack frames.
+        if !binding.is_battle {
+            gpu.targets
+                .retain(|_, t| self.frame.saturating_sub(t.last_frame) <= 1);
+        }
         let side = binding.is_battle && binding.animation.starts_with("2_");
+        let rank = battle_anchor_rank(binding);
+        let mut visible_bounds = Some(visible_bounds);
         let target = gpu
             .targets
             .entry((parent, side))
             .or_insert_with(|| FlashTarget {
                 action: binding.animation.clone(),
                 action_since: Instant::now(),
-                bounds: visible_bounds().unwrap_or((0.0, 0.0, size.0 as f32, size.1 as f32)),
+                bounds: visible_bounds
+                    .take()
+                    .and_then(|f| f())
+                    .unwrap_or((0.0, 0.0, size.0 as f32, size.1 as f32)),
                 x: local.tx,
                 y: local.ty,
+                anchor_rank: rank,
                 last_frame: self.frame,
             });
+        if binding.is_battle && rank > target.anchor_rank {
+            target.bounds = visible_bounds
+                .take()
+                .and_then(|f| f())
+                .unwrap_or((0.0, 0.0, size.0 as f32, size.1 as f32));
+            target.x = local.tx;
+            target.y = local.ty;
+            target.anchor_rank = rank;
+        }
         target.last_frame = self.frame;
         root.matrix = root.matrix
             * inverse
@@ -1022,7 +1099,10 @@ impl NativeSpineManager {
             self.stats.fallback_mesh_limit_exceeded += 1;
             return false;
         }
-        let mut group = CommandList::new();
+        let needs_layer = batches.iter().any(|b| b.blend != BlendMode::Normal)
+            || root.color_transform.a_multiply != Fixed8::ONE || root.color_transform.a_add != 0;
+        let mut group = needs_layer.then(CommandList::new);
+        let output = group.as_mut().unwrap_or(commands);
         for b in batches {
             let [r, g, blue, a] = b.color;
             let mut transform = root.clone();
@@ -1047,7 +1127,7 @@ impl NativeSpineManager {
                     [x, y, u, v]
                 })
                 .collect();
-            group.render_textured_mesh(TexturedMesh {
+            output.render_textured_mesh(TexturedMesh {
                 bitmap: gpu.textures[b.page].clone(),
                 vertices,
                 indices: b.indices.clone(),
@@ -1056,7 +1136,10 @@ impl NativeSpineManager {
                 blend_mode: b.blend,
             });
         }
-        commands.blend(group, RenderBlendMode::Builtin(BlendMode::Layer));
+        if let Some(group) = group {
+            commands.blend(group, RenderBlendMode::Builtin(BlendMode::Layer));
+        }
+        entry.last_used_at = Instant::now();
         self.stats.takeover_draws += 1;
         true
     }

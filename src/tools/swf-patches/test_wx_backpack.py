@@ -1,25 +1,15 @@
 """Exercise the packaged backpack revision, visual skin and HD scaling with an offline host."""
-import struct
-import sys
-import uuid
+import os
 from pathlib import Path
+import struct
 
 from observe_skin_motion import INTERFACES, abc_tags, iter_tags, unpack_swf
 from patch_wx_backpack import HELPER_TAG_NAME
 from test_notice_patch import probe_args, run_probe
-from sync_weekly import PATCH_MARKERS, same_candidate
+from sync_weekly import PATCH_MARKERS, fingerprint, same_candidate
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1:
-        build = Path(__file__).resolve().parents[3] / "build"
-        runners = [p for profile in ("release", "ci") for p in
-                   sorted((build / "optimization-target" / profile / "deps").glob("tests-*.exe"),
-                          key=lambda f: f.stat().st_mtime, reverse=True)]
-        if not runners:
-            sys.exit("Supply --runner with a built AVM2 regression executable")
-        sys.argv.extend(["--candidate", str(build / "step2-backpack-check/swf-backpack/supplied-wx.swf"),
-                         "--runner", str(runners[0]), "--work", str(build / ("step2-probe-" + uuid.uuid4().hex[:8]))])
     args = probe_args(__doc__)
     body = unpack_swf(args.candidate.read_bytes())
     abcs = [tag for tag in iter_tags(body) if tag[0] == 82]
@@ -31,12 +21,20 @@ if __name__ == "__main__":
     args.work.mkdir(parents=True)
     # A previous installation of the same official version must be rebuilt.
     candidate = args.candidate.read_bytes()
-    marker = b"aolaWxHasBackpackMorph"
-    assert marker in PATCH_MARKERS["backpack"] and all(m in candidate for m in PATCH_MARKERS["backpack"])
+    entry = {"resource": "backpack", "candidateFile": args.candidate.name,
+             "candidateSha256": fingerprint(candidate)}
+    assert same_candidate(args.candidate.parent, entry)
+    if old_dir := os.environ.get("AOLA_OLD_BACKPACK_DIR"):
+        previous = (Path(old_dir) / args.candidate.name).read_bytes()
+        missing = [m for m in PATCH_MARKERS["backpack"] if m not in previous]
+        assert missing == [b"reloadOnStageHead"], missing
+        assert not same_candidate(Path(old_dir), {**entry, "candidateSha256": fingerprint(previous)})
     stale = args.work / "previous-hooks.swf"
-    stale.write_bytes(candidate.replace(marker, b"_" * len(marker)))
-    # An obsolete hook must return before reading the manifest digest.
-    assert not same_candidate(args.work, {"resource":"backpack","candidateFile":stale.name})
+    for marker in (b"reloadOnStageHead", b"aolaWxCustomPosterTarget"):
+        assert marker in PATCH_MARKERS["backpack"]
+        stale.write_bytes(candidate.replace(marker, b"_" * len(marker)))
+        # An obsolete hook must return before reading the manifest digest.
+        assert not same_candidate(args.work, {"resource":"backpack","candidateFile":stale.name})
     args.candidate = args.work / "helper.swf"
     args.candidate.write_bytes(b"FWS\x12" + struct.pack("<I", len(body) + 8) + body)
     scale_classes = {b"mmo/interfaces/pet/peticon/PetIconType", b"mmo/interfaces/pet/peticon/PetIconConfig"}
@@ -54,9 +52,14 @@ if __name__ == "__main__":
               "strip external bg true 0 true 0 true false false true 0 true true true 0 false\n"
               "keep official skin bg false 6044\nstrip official plain bg true 0\n"
               "keep explicit poster bg false 5997\nkeep unmapped bg false 5512\n"
-              "visual refresh callback registered true\nvisual refresh updates active view 1 true\n"
+              "initializing heads false 0,0,0\ndetached head false 1,0,0\nclosed heads false 1,1,1\n"
+              "initializing heads true 0,0,0\ndetached head true 1,0,0\nclosed heads true 1,1,1\n"
+              "pruned on registration 1 1 0\nvisual refresh callback registered true\nstale released before domain 2\n"
+              "visual refresh order reset,release,domain,icon,head\nvisual refresh updates active view 1 true\n"
               "visual refresh updates controls and icons 3 1 1 1 1 0\n"
-              "visual refresh drops closed view 1 3 1 1 1 1 0\n"
+              "visual refresh drops closed view 1 3 1 1 1 2 0 2\n"
+              "refresh before first mount 1 1\nsame head before mount 1 1\nfirst mount reload 2 1\nsame head after mount 2 1\n"
+              "hidden head after refresh 2 2\nrefilled same head 3 2\nclosed pending listener false 4 5\n"
               "visual background guards stale loads current,replacement\n"
               "visual normal voice handled locally true 6044,6044,6044\n"
               "visual mapped unlock stays local true 5997,5997\nvisual official unlock retained false 533601\n"

@@ -391,7 +391,7 @@ async fn prepare(
     .map_err(fetch_error)?;
     match cached {
         Ok(asset) => return Ok(asset),
-        Err(LoadError::CpuBudget) => return Err(LoadError::CpuBudget),
+        Err(err @ (LoadError::CpuBudget | LoadError::ExceedsCpuBudget)) => return Err(err),
         Err(_) => {}
     }
     let client = client.ok_or_else(|| fetch_error("H5 cache miss, HTTPS unavailable"))?;
@@ -456,6 +456,47 @@ mod tests {
         assert!(source.job(req.clone(), epoch).is_some());
         assert!(source.job(req.clone(), epoch).is_none());
         assert!(source.job(req, Epochs { rules: 2, ..epoch }).is_some());
+    }
+
+    #[tokio::test]
+    async fn aola_spine_over_budget_disk_hit_stays_offline() {
+        // The budget is cached process-wide. Isolate the override from parallel tests.
+        const BUDGET: &str = "AOLA_SPINE_CPU_PENDING_BUDGET_MIB";
+        if std::env::var(BUDGET).as_deref() != Ok("0") {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(BUDGET, "0")
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pet411");
+        Files {
+            json: br#"{"skeleton":{"spine":"4.1"},"bones":[{"name":"root"}],"slots":[{"name":"body","bone":"root","attachment":"body"}],"skins":[{"name":"default","attachments":{"body":{"body":{"width":1,"height":1}}}}],"animations":{"0":{}}}"#.to_vec(),
+            atlas: "page.png\nsize: 1,1\nbody\nbounds: 0,0,1,1\n".into(),
+            pages: vec![PIXEL.to_vec()],
+        }.publish(&dir, "pet411").unwrap();
+        let result = prepare(dir.clone(), None, 411, "pet411", "", false).await;
+        assert!(matches!(result, Err(LoadError::ExceedsCpuBudget)));
+
+        let mut corrupt = PIXEL.to_vec();
+        corrupt[16] ^= 0x40;
+        // Valid 1x1 indexed IHDR and IDAT (one zero index), with the required palette absent.
+        let missing_palette: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+            0, 0, 0, 1, 0, 0, 0, 1, 8, 3, 0, 0, 0, 40, 203, 52,
+            187, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 96, 0, 0, 0,
+            2, 0, 1, 72, 175, 164, 113, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+            66, 96, 130,
+        ];
+        for damaged in [corrupt.as_slice(), missing_palette] {
+            std::fs::write(dir.join("page.png"), damaged).unwrap();
+            let result = prepare(dir.clone(), None, 411, "pet411", "", false).await;
+            assert!(matches!(result, Err(LoadError::Fetch(message)) if message.contains("HTTPS unavailable")));
+        }
     }
 
     #[tokio::test]

@@ -24,7 +24,7 @@ package aola.tools {
         private static var updateIcon:Function;
         private static var resetIcon:Function;
         private static var updateControls:Function;
-        private static var updateHeads:Dictionary = new Dictionary();
+        private static var updateHeads:Dictionary = new Dictionary(true);
         private static var refreshingView:Boolean;
         private static var activeBackground:DisplayObject;
         private static var backgroundGeneration:uint;
@@ -71,6 +71,8 @@ package aola.tools {
         }
 
         public static function updateSlotEffects(slot:MovieClip):void {
+            var head:Object = updateHeads[slot];
+            if (head && !head.loaded && slot.visible && slot.stage) reloadOnStageHead(head);
             if (!(slot in slots)) slots[slot] = false;
             if (simplifyListEffects()) applySlotEffects(slot);
             else restoreSlotEffects(slot);
@@ -326,7 +328,11 @@ package aola.tools {
             closedPosters = {};
             view = null;
             updateView = updateIcon = resetIcon = updateControls = null;
-            updateHeads = new Dictionary();
+            for (var registered:Object in updateHeads) {
+                stopWatchingHead(registered);
+                disposeHead(updateHeads[registered]);
+            }
+            updateHeads = new Dictionary(true);
             for (var slot:Object in slots) restoreSlotEffects(MovieClip(slot));
             slots = new Dictionary(true);
             originalSlotEffects = new Dictionary(true);
@@ -355,23 +361,78 @@ package aola.tools {
 
         public static function registerHead(owner:DisplayObject, update:Function, loader:Object):void {
             if (!view || !loader) return;
-            updateHeads[owner] = function():void {
-                loader.dispose();
-                update();
-            };
+            if (view.stage) {
+                for (var other:Object in updateHeads) {
+                    var existing:Object = updateHeads[other];
+                    if (other.stage) {
+                        if (!existing.seenOnStage) stopWatchingHead(other);
+                        existing.seenOnStage = true;
+                    } else if (other !== owner && existing.seenOnStage) {
+                        stopWatchingHead(other);
+                        delete updateHeads[other];
+                        disposeHead(existing);
+                    }
+                }
+            }
+            var previous:Object = updateHeads[owner];
+            if (previous) stopWatchingHead(owner);
+            // updateUI registers after starting the load, sometimes on the same loader.
+            if (previous && previous.loader !== loader) {
+                delete updateHeads[owner];
+                disposeHead(previous);
+            }
+            updateHeads[owner] = {update:update, loader:loader, loaded:true, seenOnStage:Boolean(owner.stage)};
+            if (!owner.stage) owner.addEventListener(Event.ADDED_TO_STAGE, headAddedToStage, false, 0, true);
+        }
+
+        private static function headAddedToStage(event:Event):void {
+            var owner:Object = event.currentTarget;
+            var head:Object = updateHeads[owner];
+            stopWatchingHead(owner);
+            if (!head) return;
+            head.seenOnStage = true;
+            if (view && view.stage && owner.visible) reloadOnStageHead(head);
+        }
+
+        private static function reloadOnStageHead(head:Object):void {
+            if (head.loaded) return;
+            head.loaded = true;
+            head.update();
+        }
+
+        private static function stopWatchingHead(owner:Object):void {
+            owner.removeEventListener(Event.ADDED_TO_STAGE, headAddedToStage);
+        }
+
+        private static function disposeHead(head:Object):void {
+            if (!head.loaded) return;
+            head.loaded = false;
+            try { head.loader.dispose(); } catch (error:Error) {}
         }
 
         private static function refreshView():Boolean {
             if (!view || !view.stage || !updateIcon) return false;
-            refresh();
             stopTalk();
             refreshingView = true;
             try {
                 if (resetIcon) resetIcon();
+                for (var owner:Object in updateHeads) {
+                    var head:Object = updateHeads[owner];
+                    disposeHead(head);
+                    if (owner.stage) {
+                        stopWatchingHead(owner);
+                        head.seenOnStage = true;
+                    } else if (head.seenOnStage) {
+                        stopWatchingHead(owner);
+                        delete updateHeads[owner];
+                    }
+                }
+                refresh();
                 updateIcon(null);
                 if (updateControls) updateControls();
-                for (var owner:Object in updateHeads) {
-                    if (owner.stage && owner.visible) updateHeads[owner]();
+                for (owner in updateHeads) {
+                    head = updateHeads[owner];
+                    if (owner.stage && owner.visible) reloadOnStageHead(head);
                 }
                 updateView();
             } finally {

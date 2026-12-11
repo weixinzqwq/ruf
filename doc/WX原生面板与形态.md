@@ -1,5 +1,153 @@
 # WX 原生面板与亚比形态
 
+## 12 月 11 日第四轮审查修正
+
+JPEG 海报先验证首个 SOS 的分量数与段长度。SOF2 和首个 SOS 只含部分分量的 SOF0／SOF1 都需要整图 i16 系数。所有路径均计入 MCU 行、上采样与色彩转换所用的堆缓冲，包括水平上采样目的缓冲可能发生的扩容。顺序分扫描还要同时保留外层扫描和最终 IDCT 的两份 scratch。窄行颜色转换的固定数组在栈上。[预检与边界测试](../src/optimization/engine/core/src/aola_spine/decode.rs)
+
+下表是同一组 17×9、4:2:0 图像系数的共享 CPU 预留上界，单位为字节。每份夹具都在边界解码成功，预算少 1 字节时返回 `ExceedsCpuBudget`。
+
+| 同时存活的解码分配 | 渐进式 | 顺序分扫描 | 顺序单扫描 |
+| --- | ---: | ---: | ---: |
+| RGB 输出 | 459 | 459 | 459 |
+| 整图 i16 系数 | 1,536 | 1,536 | 0 |
+| IDCT 的 MCU 行 | 1,536 | 1,536 | 1,536 |
+| 上采样行与目的缓冲 | 3,328 | 3,328 | 3,328 |
+| 上采样 scratch | 64 | 576 | 512 |
+| 三个分量记录的预留上界 | 1,920 | 1,920 | 1,920 |
+| `image` 持有的压缩输入副本 | 523 | 651 | 636 |
+| **预留峰值** | **9,366** | **10,006** | **8,391** |
+
+像素对照发现一项既有解码差异。当前 `image`／`zune-jpeg` 对这张顺序分扫描夹具的第 9 行输出 RGB `(0, 6, 48)`，同系数单扫描版本为 `(42, 79, 121)`。Pillow 对两份夹具均输出后者。分扫描回归逐字节对照同一文件直接调用 `image` 的结果，覆盖预算改动前后的像素一致性。
+
+4096×4096、4:4:4 的头部测试在 RGB 输出和整图系数外，还计入 MCU 行、分量记录与输入副本，合计 151,193,995 字节。压缩副本和元数据只计入解码阶段。`read_image` 返回后解码器已释放，随后按 RGB 转 RGBA 与缩放阶段的用量取最大值。`decode_jpeg` 在创建解码器前调用 `CpuReservation::acquire(layout.peak)`。[image 的输入副本与生命周期](../deps/vendor/image-0.25.10/src/codecs/jpeg/decoder.rs) · [顺序路径](../deps/vendor/zune-jpeg-0.5.15/src/mcu.rs) · [渐进路径](../deps/vendor/zune-jpeg-0.5.15/src/mcu_prog.rs)
+
+预检也检查扫描之间的 APP 段。APP1、APP2、APP13 按保留数据、扩展 XMP 重组、分段记录和读取暂存的保守上界预留。给渐进夹具加入 16,384 字节负载，COM 的预留边界为 25,754 字节，APP1 为 107,930 字节。APP1 放在首个 SOS 前或两次扫描之间均有解码回归。[元数据读取](../deps/vendor/zune-jpeg-0.5.15/src/headers.rs) · [读取暂存](../deps/vendor/zune-core-0.5.3/src/bytestream/reader.rs)
+
+索引 PNG 必须在首个 IDAT 前具有非空、长度为 3 的倍数且不超过 768 字节的 PLTE。零预算下，核心将缺失和非法长度均判为 `InvalidAsset`。前端以 CRC 正确、仅缺调色板的磁盘缓存验证 `prepare` 进入重新获取，离线返回 `Fetch`。[核心预检](../src/optimization/engine/core/src/aola_spine/decode.rs) · [前端回归](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_spine.rs)
+
+背包挂台重载方法改名为 `reloadOnStageHead`。周更与运行时的 8 个必需标记顺序一致。两份真实 r3 候选都只缺此标记。两张 Rust 差分表各 165 项，逐字节回放得到 supplied 的 2,220,767 字节和 archived 的 2,220,802 字节。[周更校验与差分回放](../build/review5-r5-candidates.log) · [候选生成](../build/review5-r5-backpack.log)
+
+Python 探针读取 `AOLA_OLD_BACKPACK_DIR` 中的同名候选。Rust 的实物回归读取该变量和 `AOLA_NEW_BACKPACK_DIR`，用与各候选匹配的清单调用 `Selection::external`。本轮分别指向 `build/review5-backpack-r3/swf-backpack` 与 `build/review5-backpack-r5/swf-backpack`。两种校验均拒绝两份 r3、接受两份 r5。两份 r5 的 FFDec 回读与独立 AVM2 探针均通过。[Rust 实物回归](../build/review5-r5-real-candidates.log) · [supplied 回读](../build/review5-r5-ffdec-supplied.log) · [archived 回读](../build/review5-r5-ffdec-archived.log) · [supplied 探针](../build/review5-probe-r5-final-supplied/runner.log) · [archived 探针](../build/review5-probe-r5-final-archived/runner.log)
+
+| Rust 1.99.1 离线 Release 回归 | 通过项次 |
+| --- | ---: |
+| [核心 aola_spine，默认长边 4096](../build/review5-r5-core-final.log) | 27 |
+| [核心 aola_spine，长边 2](../build/review5-r5-edge2.log) | 27 |
+| [前端 aola_spine](../build/review5-r5-aola_spine.log) | 5 |
+| [前端 aola_morph_intercept](../build/review5-r5-aola_morph_intercept.log) | 7 |
+| [前端 custom_model](../build/review5-r5-custom_model.log) | 4 |
+| [前端 aola_weekly_patch](../build/review5-r5-aola_weekly_patch.log) | 7 |
+| [提供实物目录后以 `--ignored` 单独运行的周更回归](../build/review5-r5-real-candidates.log) | 1 |
+| [桌面 aola_memory_governor](../build/review5-r5-governor.log) | 2 |
+
+以上 80 项次全部通过。快速检查和使用 `--release --locked --offline` 的桌面构建均成功。桌面产物为 45,965,312 字节，`--version` 返回 `Ruffle 0.8.0-nightly.2026.10.17-local`。宿主机已独立复跑全部离线 Release 测试及 AVM2 背包探针（全部通过，`AOLA_SPINE_MAX_TEX_DIM` 默认值保持 `4096`，`Cargo.lock` 未改动），已将播放器原地部署至 `dist/aola-wx/aola-native-test.exe`，并通过 `sync-weekly-swfs.ps1` 将新版 `newpetpackage~2026111953323155` 校验发布至 `dist/aola-wx/aola-data/patches/manifest.json`（其余 4 个周更资源保持 `keep`）。[快速检查](../build/review5-r5-fast-check.log) · [桌面构建](../build/review5-r5-desktop.log) · [Release 可执行文件](../build/optimization-target/release/ruffle_desktop.exe) · [周更报告](../build/weekly-sync-report.json)
+
+## 12 月 11 日第三轮审查修正
+
+1. **PNG 解码预算。** 背包图集和静态海报共用同一预检。预检按块长度跳过辅助数据，统计签名和像素块的切片数量。取得当页预留后，`FilteredPng` 仅向解码器提供签名、IHDR、PLTE、tRNS、IDAT 和 IEND 的原始切片。解码阶段计入展开像素、切片表、反滤波窗口、行缓冲、调色板和 DEFLATE 解码表。与 RGBA 转换及缩放阶段取最大值后，该值同时用于 `CpuReservation` 和 `limits.max_alloc`。多页还要计入前页留存的 RGBA。1×1 回归同时放入 9 MiB 文本和解压后 9 MiB 的配置，验证过滤后的字节与干净 PNG 完全相同，并在相同预留下解码成功。低于预检峰值一个字节时，预留回调调用次数为零。[实现与回归](../src/optimization/engine/core/src/aola_spine/decode.rs)
+2. **渐进式 JPEG。** 本轮加入按 MCU 对齐的整图系数预检。含输入副本、元数据和 MCU 行缓冲的完整预算边界见[第四轮修正](#12-月-11-日第四轮审查修正)。
+3. **损坏缓存。** 读取尺寸前验证 IHDR 的 CRC、压缩方法、过滤方法和隔行标记。零预算下，完整缓存仍可返回永久超限。翻转缓存宽度高位后，核心返回 `InvalidAsset`，前端 `prepare` 进入重新获取分支，离线时返回 `Fetch`。[缓存路径与离线回归](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_spine.rs)
+4. **头像回填。** `updateSlotEffects` 检查加载状态、可见性与实际挂台状态。面板已挂台时，头像在台下刷新、台下同 ID 回填、首次挂台、挂台后同 ID 回填四个时点的加载／释放计数依次为 `1/1 → 1/1 → 2/1 → 2/1`。[生命周期实现](../src/tools/swf-patches/WxBackpackMorph.as) · [AVM2 场景](../src/tools/swf-patches/harness/WxBackpackProbe.as)
+5. **候选校验。** Rust 运行时和 Python 周更脚本均要求背包具备 `aolaWxCustomPosterTarget`。两端的回归各构造仅缺少该标记的候选并验证拒绝。背包探针使用公共必填参数解析，调用者必须显式指定 `--candidate`。[运行时](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_weekly_patch.rs) · [周更](../src/tools/swf-patches/sync_weekly.py) · [探针入口](../src/tools/swf-patches/test_wx_backpack.py)
+
+两张差分表各 165 项。从对应基线回放后，与 supplied（2,220,768 字节）和 archived（2,220,803 字节）候选分别逐字节相等。两份候选均通过 FFDec 回读与 Release AVM2 探针。[差分回放](../build/review5-r4-overlay.log) · [supplied 探针](../build/review5-probe-r4-supplied/runner.log) · [archived 探针](../build/review5-probe-r4-archived/runner.log)
+
+| Rust 1.99.1 离线 Release 回归 | 通过次数 |
+| --- | ---: |
+| [核心 aola_spine，默认长边 4096](../build/review5-r4-core-final.log) | 24 |
+| [核心 aola_spine，进程长边设为 2](../build/review5-r4-edge2.log) | 24 |
+| [前端 aola_spine](../build/review5-r4-frontend-spine-final.log) | 5 |
+| [前端 aola_morph_intercept](../build/review5-r4-aola_morph_intercept.log) | 7 |
+| [前端 custom_model](../build/review5-r4-custom_model.log) | 4 |
+| [前端 aola_weekly_patch](../build/review5-r4-aola_weekly_patch.log) | 7 |
+| [桌面 aola_memory_governor](../build/review5-r4-governor.log) | 2 |
+
+`AOLA_SPINE_MAX_TEX_DIM=2` 时复跑了整个核心筛选。GPU 驻留测试显式使用每页 32 字节的夹具，6044 轮廓校准使用生成参照数据时的 4096 长边。静态海报测试按进程配置断言缩放尺寸，渐进式 JPEG 用例另在长边 2 和 4096 验证同一解码峰值。两侧背包标记的 8 个值及顺序已逐项比对，无参调用探针按预期退出。[候选入口与标记核对](../build/review5-r4-candidate-check.log)
+
+指定的 Cargo 回归共通过 73 项次。前端 Spine 首次编译遇到磁盘空间不足，压缩本地构建缓存后复跑通过。快速检查与离线 Release 构建通过，桌面产物为 45,948,928 字节，运行 `--version` 返回 `Ruffle 0.8.0-nightly.2026.10.17-local`。[快速检查](../build/review5-r4-fast-check.log) · [桌面构建](../build/review5-r4-desktop.log) · [可执行文件](../build/optimization-target/release/ruffle_desktop.exe)
+
+## 12 月 11 日第二轮审查修正
+
+1. **背包头像。** `WxBackpackMorph.refreshView` 释放旧加载器。对尚未首次挂台的头像，保留记录和一次性监听；对已离台的旧头像，移除监听和记录。首次挂台时，若视图在台上且槽位可见，`headAddedToStage` 会重载已释放的头像。同一 `viewId` 回填、可见槽位刷新与首次挂台共用 `reloadDisposedHead`，该方法也是周更候选的新标记。关闭视图仍逐项移除监听并释放加载器。[头像生命周期](../src/tools/swf-patches/WxBackpackMorph.as) · [AVM2 场景](../src/tools/swf-patches/harness/WxBackpackProbe.as)
+2. **PNG 解码。** `png_header` 读取签名、IHDR 和 IDAT 前的块头，根据位深、色彩类型及 tRNS 推算展开后的像素格式。预检只跳过元数据，不解压。整组页面按顺序累计已保留的输出与下一页峰值，单页 PNG 海报复用此计算。预检通过且取得当页预留后，只构造一次解码器，`max_alloc` 设为该页像素峰值加 8 MiB 元数据及工作区余量。像素超预算返回 `ExceedsCpuBudget`，暂时无法预留返回 `CpuBudget`，解码器向上传递的限额错误返回 `InvalidAsset`。当前 PNG 库会丢弃超过解压上限的可选 iCCP 配置，仍可正常读取像素。[实现与色彩、iCCP 回归](../src/optimization/engine/core/src/aola_spine/decode.rs)
+3. **分帧上传。** 测试每帧先将慢条目上次使用时间回拨 60 秒，上传一页后同时断言帧号和时间刷新。以 45 秒 TTL、容量 4 清理，第三帧确认刚完成的条目仍在、一个旧条目被淘汰。[上传回归](../src/optimization/engine/core/src/aola_spine/tests.rs)
+4. **自制模型并发。** 测试在首次资源组校验和后续改写缓存未命中两条阻塞路径分别暂停。测试持有一个许可，回调暂停时第三次获取失败，回调放行且请求结束后获取成功。缓存命中仍能在两个许可均被占用时完成。[阻塞回调与信号量测试](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_morph_intercept.rs)
+
+两个背包差分表各含 165 项修改，从各自优化基线逐字节还原 supplied（2,220,742 字节）和 archived（2,220,777 字节）候选。两份上一轮候选均被周更检查拒绝。两份新候选各通过 1 项 Release AVM2 探针。在面板已挂台、头像台下注册的场景，加载／释放计数在刷新后为 `1/1`，首次挂台后为 `2/1`，同一 ID 回填后仍为 `2/1`。关闭后再挂入待挂台头像，探针确认监听已移除。[重建日志](../build/review5-r3-backpack.log) · [差分回放](../build/review5-r3-overlay.log) · [supplied 探针](../build/review5-probe-r3-supplied/runner.log) · [archived 探针](../build/review5-probe-r3-archived/runner.log)
+
+| 离线 Release 测试 | 通过次数 |
+| --- | ---: |
+| [核心 aola_spine](../build/review5-r3-core-final.log) | 22 |
+| [长边设为 2 的累计峰值复测](../build/review5-r3-edge2-final.log) | 1 |
+| [前端 aola_spine](../build/review5-r3-frontend-spine-final.log) | 5 |
+| [前端 aola_morph_intercept](../build/review5-r3-aola_morph_intercept.log) | 7 |
+| [前端 custom_model](../build/review5-r3-custom_model.log) | 4 |
+| [前端 aola_weekly_patch](../build/review5-r3-aola_weekly_patch.log) | 7 |
+| [桌面 aola_memory_governor](../build/review5-r3-governor.log) | 2 |
+
+指定筛选及小长边复测共执行 48 次，失败 0 次，含重复执行的用例。工作区 Fast 检查和桌面离线 Release 构建通过。播放器输出到 `build`，本轮验收范围为离线测试与构建。[Fast 检查](../build/review5-r3-fast-check.log) · [Release 构建日志](../build/review5-r3-desktop.log) · [播放器](../build/optimization-target/release/ruffle_desktop.exe)
+
+## 12 月 11 日回归修复
+
+1. **背包头像生命周期。** 台下注册的头像用一次性弱引用 `ADDED_TO_STAGE` 监听记录首次挂台。即使随即摘除，下一项注册时也会释放旧加载器。替换记录和关闭视图会移除监听，台下初始化期间的刷新行为见上方第二轮修正。空槽在刷新中释放头像后，原版 `setData` 即使因相同 `viewId` 跳过加载，随后的 `updateSlotEffects` 也会为恢复显示的槽位重载一次。刷新循环和回填入口共用 `loaded` 标记。周更同步与运行时增加 `headAddedToStage` 校验，用于淘汰同一官方版本的旧补丁。[背包实现](../src/tools/swf-patches/WxBackpackMorph.as) · [原版注入位置](../src/tools/swf-patches/WxBackpackVisualPatch.java) · [周更同步](../src/tools/swf-patches/sync_weekly.py) · [运行时校验](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_weekly_patch.rs)
+2. **Spine 混合。** 仅当所有批次均为 Normal 且父级 Alpha 乘数为 1、加数为 0 时直接提交网格。Add、Multiply、Screen 或父级 Alpha 变化时，先在透明 Layer 中合成，避免半透明边缘直接与游戏背景混合。[绘制条件](../src/optimization/engine/core/src/aola_spine.rs) · [渲染命令断言](../src/optimization/engine/core/src/aola_spine/tests.rs)
+3. **分帧上传。** 每页成功上传后，管理器同时更新最近使用帧和时间。三页模型跨三帧上传时，即使另外四个非战斗模型已占满保留名额，完成帧的清理也会保留刚就绪的模型。[上传与淘汰](../src/optimization/engine/core/src/aola_spine.rs) · [容量回归](../src/optimization/engine/core/src/aola_spine/tests.rs)
+4. **CPU 解码预算。** 解码首张图之前逐页读取头部，按解码顺序计算先前保留的 RGBA 字节与当前页转换或缩放峰值之和。模型自身超过预算或计算溢出时，当前代直接进入 `ExceedsBudget`。静态海报使用相同的单页计算。只有能放入预算、但预留空间暂被占用的资产才在一秒后重试。官方磁盘缓存命中时，`prepare` 原样返回两种预算错误，避免固有超限触发下载或 30 秒重试。离线回归在独立进程将预算设为零，用完整缓存走真实的 `prepare`。核心测试用两张 1×1 图验证累计峰值 11 字节及其 10 字节失败边界。CPU 默认预算为 192 MiB，贴图长边默认为 4096。[磁盘缓存与测试](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_spine.rs) · [预算来源](../src/optimization/engine/core/src/aola_h5_pet.rs) · [预检与争用测试](../src/optimization/engine/core/src/aola_spine/decode.rs)
+5. **自制 SWF 并发。** 请求持有资源组锁，在阻塞线程中探查分片元数据。无文件或缺片立即固定为官方资源。完整自制候选的首次校验和后续改写缓存未命中才等待共享的两个许可之一。缓存命中继续核对同组分片。测试注入独立的双许可信号量，分别观察许可获取实际返回 `Pending` 和进入校验或改写的时刻。[资源组与回归测试](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_morph_intercept.rs) · [生产共享信号量](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_morph_transform.rs)
+
+**首轮审查修正后的离线验收。** 重新生成 supplied（2,220,648 字节）和 archived（2,220,683 字节）候选，两个差分表均从各自基线逐字节还原候选。两份上一轮真实候选在周更检查中均被拒绝。两份新候选各通过 1 项 Release AVM2 探针。在面板先挂台和后挂台两种初始化顺序下，首次挂台后直接摘除头像，下一项注册时的释放计数均为 `1,0,0`。空槽刷新后回填同一 `viewId` 两次，总加载次数由 1 变为 2，释放次数保持 1。[重建日志](../build/review5-r2-backpack.log) · [差分表回放](../build/review5-r2-overlay.log) · [supplied 探针](../build/review5-probe-r2/runner.log) · [archived 探针](../build/review5-probe-r2-archived/runner.log)
+
+| 离线 Release 测试 | 通过 | 失败 |
+| --- | ---: | ---: |
+| [核心 aola_spine](../build/review5-r2-core-spine.log) | 20 | 0 |
+| [贴图长边为 2 的 CPU 峰值复测](../build/review5-r2-core-edge2.log) | 1 | 0 |
+| [前端 aola_spine](../build/review5-r2-frontend-spine.log) | 5 | 0 |
+| [前端 aola_morph_intercept](../build/review5-r2-morph.log) | 7 | 0 |
+| [前端 custom_model](../build/review5-r2-custom.log) | 4 | 0 |
+| [前端 aola_weekly_patch](../build/review5-r2-weekly.log) | 7 | 0 |
+| [桌面 aola_memory_governor](../build/review5-r2-governor.log) | 2 | 0 |
+
+指定筛选共执行 46 次测试，其中两项并发用例在两个筛选中执行，CPU 峰值用例在两个环境下执行。三个 crate 的完整单元套件合计 601 项通过，0 项失败，12 项依测试标记忽略。[核心 253 项](../build/review5-r2-core-all.log) · [前端 201 项](../build/review5-r2-frontend-all.log) · [桌面 147 项](../build/review5-r2-desktop-all.log)。桌面 Release 检查与构建通过。产物位于 `build`，登录后的背包与战斗画面尚待实机验证。[检查日志](../build/review5-r2-desktop-check.log) · [构建日志](../build/review5-r2-desktop.log) · [Release 播放器](../build/optimization-target/release/ruffle_desktop.exe)
+
+## 12 月 10 日背包回收与模型绘制
+
+背包模型与海报过去要等显存预算不足才会淘汰。现在渲染线程按空闲时间和最近使用帧回收已上传的非战斗模型，同时扣减驻留字节。战斗模型继续沿用进退场保留策略。该版本曾允许没有 Multiply 的批次直接提交网格，12 月 11 日进一步将直绘条件收紧到全 Normal 且父级 Alpha 保持恒等。[预算](../src/optimization/engine/core/src/aola_h5_pet.rs) · [淘汰与绘制](../src/optimization/engine/core/src/aola_spine.rs) · [命令与字节回归](../src/optimization/engine/core/src/aola_spine/tests.rs)
+
+背包头像表曾强引用列表项，离屏后仍持有更新闭包和加载器。刷新还会先销毁 `PET_VIEW_DOMAIN`，使旧图标跨域存活。现在 `registerHead` 使用弱键，清理离屏项和被替换的加载器。`refreshView` 先停语音、重置大图标并释放头像加载器，再销毁旧域，最后重建图标、控件、可见头像和视图。关闭视图时释放剩余头像。周更同步和运行时识别新辅助方法，避免同一官方版本继续使用旧补丁。[背包实现](../src/tools/swf-patches/WxBackpackMorph.as) · [AVM2 探针](../src/tools/swf-patches/harness/WxBackpackProbe.as) · [预期调用顺序](../src/tools/swf-patches/test_wx_backpack.py) · [周更同步](../src/tools/swf-patches/sync_weekly.py) · [运行时检查](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_weekly_patch.rs) · [supplied 表](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_wx_supplied.rs) · [archived 表](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_wx_archived.rs)
+
+自制 SWF 分组按来源、目标和资源组独立加锁。首次请求验证整组，其它组可同时读取。再次请求先核对所有分片的文件长度和修改时间，命中后复用改写结果。缓存最多保留 16 项、合计 32 MiB。超大结果仅供本次请求使用。任一分片校验或读取失败，该导航器内的整组回退到官方资源。[分组、缓存与单测](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_morph_intercept.rs)
+
+### Release 验证命令
+
+两份官方背包均通过字节码校验与差分表重建。supplied 候选为 2,220,235 字节，archived 为 2,220,270 字节。supplied 候选在 Release AVM2 runner 中通过 1 项探针，实际顺序为重置大图标、释放活动头像、销毁域、更新大图标、重载头像。探针另检查离屏淘汰、替换和关闭时的释放次数。[重建日志](../build/perf-fix-backpack-build.log) · [探针日志](../build/perf-fix-probe/runner.log)
+
+Rust 定向回归共通过 34 项，0 失败。Spine 18 项包含战斗站位和颜色变换，模型拦截 5 项包含缓存复用、分组隔离及失效，原有自制模型集成测试 2 项，周更候选 7 项，桌面内存策略 2 项。最终 EXE 为 45,915,648 字节的 Windows x64 Release 产物；宿主机已完成独立复测，原地更新 `dist/aola-wx/aola-native-test.exe` 及 4 个 `run-*.cmd` 预算默认值（`384 / 192 MiB`，保持 `AOLA_SPINE_MAX_TEX_DIM=4096`），并通过 `sync-weekly-swfs.ps1` 校验发布新版 `newpetpackage` 与 `petfightnew~2026121050380262`。部署后待同场景采样实机帧间隔和内存曲线。[Spine](../build/perf-fix-spine.log) · [模型拦截](../build/perf-fix-morph.log) · [原有集成测试](../build/perf-fix-custom-model.log) · [周更](../build/perf-fix-weekly.log) · [内存策略](../build/perf-fix-governor.log) · [周更同步报告](../build/weekly-sync-report.json) · [EXE](../dist/aola-wx/aola-native-test.exe)
+
+在仓库根目录运行。背包脚本要求两个输出目录都是新目录。本次补建的探针 runner 为 `tests-75647bf7c6a9cb14.exe`。
+
+```powershell
+$env:PATH = "D:\game\aola_ruffle\toolchain\rust-1.99.1\bin;D:\game\aola_ruffle\toolchain\jdk-21.0.12.1+1\bin;$env:PATH"
+$env:CARGO_HOME = 'D:\game\aola_ruffle\build\cargo-home'
+$env:CARGO_TARGET_DIR = 'D:\game\aola_ruffle\build\optimization-target'
+$opts = @('--manifest-path','D:\game\aola_ruffle\src\optimization\engine\Cargo.toml',
+          '--release','--locked','--offline',
+          '--config','D:\game\aola_ruffle\src\optimization\engine\.cargo\vendor.toml',
+          '--config',"source.vendored-sources.directory='D:/game/aola_ruffle/deps/vendor'")
+python src/tools/swf-patches/patch_wx_backpack.py --output-dir build/perf-fix-backpack --emit-table
+cargo test @opts -p tests --test tests --no-run
+$runner = (Get-ChildItem build/optimization-target/release/deps/tests-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+python src/tools/swf-patches/test_wx_backpack.py --candidate build/perf-fix-backpack/swf-backpack/supplied-wx.swf --runner $runner --work build/perf-fix-probe
+$env:CARGO_BUILD_JOBS = '4'
+$env:RUST_MIN_STACK = '8388608'
+cargo test @opts -p ruffle_core --lib aola_spine
+cargo test @opts -p ruffle_frontend_utils --features fs,navigator --lib aola_morph_intercept
+cargo test @opts -p ruffle_frontend_utils --features fs,navigator --lib custom_model
+cargo test @opts -p ruffle_frontend_utils --features fs,navigator --lib aola_weekly_patch
+cargo test @opts -p ruffle_desktop --bin ruffle_desktop aola_memory_governor
+cargo build @opts -p ruffle_desktop --bin ruffle_desktop
+cargo check @opts -j 4 -p ruffle_desktop --bin ruffle_desktop
+```
+
 ## PID 110416 双槽实机验收
 
 11 月 26 日的性能日志记录了两场战斗，保留日志从第一场退场后开始，完整覆盖第二场。关窗到进程退出 5.803 秒。录制段收到 284 条、发出 24 条，序号从 680 增至 988。文件实际含 308 条收发和 59 条战况审计，采集、队列、写盘丢弃与写盘错误均为零。59 条战况可按收发序号、时间及连接逐一对应。[关窗记录](../dist/aola-ruf-pve-dual-20261126/aola-data/diagnostics/close-timing-1795667417919-110416-1647f912976c49f69203aeb4efc4ba51.json)
@@ -246,8 +394,10 @@ Windows `ci` 编译通过，Python 7 项测试包含真实 6044 产物对照。�
 
 | 环境变量 | 默认值 | 作用 |
 | --- | ---: | --- |
-| `AOLA_SPINE_GPU_BUDGET_MIB` | 512 | 接纳时预留整组，逐页上传成功后把对应字节转入驻留量。空间不足时淘汰近期未绘制且已完成上传的模型 |
-| `AOLA_SPINE_CPU_PENDING_BUDGET_MIB` | 256 | 所有解码任务共享的原子字节预算，丢弃过期任务、上传或取消时释放 |
+| `AOLA_SPINE_GPU_BUDGET_MIB` | 384 | 接纳时预留整组，逐页上传成功后把对应字节转入驻留量。空间不足时淘汰近期未绘制且已完成上传的模型 |
+| `AOLA_SPINE_CPU_PENDING_BUDGET_MIB` | 192 | 所有解码任务共享的原子字节预算，丢弃过期任务、上传或取消时释放 |
+| `AOLA_SPINE_NON_BATTLE_IDLE_SECS` | 45 | 背包与海报完成上传后，按最后使用时间回收空闲模型。0 关闭超时回收 |
+| `AOLA_SPINE_RETAINED_NON_BATTLE_MODELS` | 4 | 限制已上传非战斗模型总数，优先淘汰最久未用者。当前帧及上一帧使用的条目受保护，可暂时超限。0 关闭数量限制 |
 | `AOLA_SPINE_MAX_TEX_DIM` | 4096 | 贴图长边上限。4096 × 4096 RGBA 页占 64 MiB，可按需调低 |
 | `AOLA_SPINE_UPLOADS_PER_FRAME` | 2 | 每个渲染帧所有模型合计可上传的页数。两页模型在本帧额度充足时可一次传完 |
 | `AOLA_SPINE_PENDING_HIDE_MS` | 1500 | 跨模型替换等待期间隐藏原位图的最长毫秒数。0 表示等待期间显示 Flash |
@@ -269,11 +419,16 @@ Windows `ci` 编译通过，Python 7 项测试包含真实 6044 产物对照。�
 
 被接管的位图仍登记在 `native_spine_hosts`。渲染前按可见宿主处理缓存，等待期间可绕过普通 `cacheAsBitmap` 祖先，带滤镜的祖先保留离屏合成。最后一页上传完成会使 `begin_render` 报告变化，播放器在本帧绘制前使位图和祖先缓存失效。失败和超时也会触发缓存刷新，以便恢复原位图。[位图登记](../src/optimization/engine/core/src/display_object/bitmap.rs) · [渲染前检查](../src/optimization/engine/core/src/player.rs) · [祖先缓存处理](../src/optimization/engine/core/src/display_object.rs)
 
-进退场时，渲染线程按最后使用帧保留仍匹配战斗规则、同一开关代际且已经传完的模型，并清空其上一场的宿主绑定。默认最多 6 个，共用 512 MiB GPU 预算。背包只查询当前可见宠物的本地战斗映射。当驻留与预留合计低于预算的 70%，且已登记和排队的战斗模型总数低于上限时，才会预热该目标。已上传且仍保留的模型可以在下一场首次绘制时直接提交网格。[模型管理](../src/optimization/engine/core/src/aola_spine.rs) · [环境变量](../src/optimization/engine/core/src/aola_h5_pet.rs)
+进退场时，渲染线程按最后使用帧保留仍匹配战斗规则、同一开关代际且已经传完的模型，并清空其上一场的宿主绑定。默认最多 6 个，共用 384 MiB GPU 预算。背包只查询当前可见宠物的本地战斗映射。当驻留与预留合计低于预算的 70%，且已登记和排队的战斗模型总数低于上限时，才会预热该目标。已上传且仍保留的模型可以在下一场首次绘制时直接提交网格。[模型管理](../src/optimization/engine/core/src/aola_spine.rs) · [环境变量](../src/optimization/engine/core/src/aola_h5_pet.rs)
 
 12 月 10 日工作区快速检查通过。四组 Release 测试共通过 28 项，失败与忽略均为 0。核心渲染回归使用 500 条映射，验证空闲时战斗条目数为 0、预热封顶、8 个已上传映射保留最近 6 个，以及规则删除或更换后的淘汰。保留模型在新战斗首次绘制时产生网格命令，上传页数增量为 0。关闭 H5 模型后，测试中的战斗贴图驻留与预留字节均为 0。[快速检查](../build/anti-flash-verification/check.log) · [核心 Spine 17 项](../build/anti-flash-verification/spine.log) · [规则快照 2 项](../build/anti-flash-verification/observer.log) · [前端加载器 4 项](../build/anti-flash-verification/frontend.log) · [桌面形态 5 项](../build/anti-flash-verification/morph.log)
 
 Release 构建通过，暂存 EXE 与构建产物一致（45,662,720 字节），运行 `--version` 成功。宿主机已将最新 Release 播放器部署为 `dist/aola-wx/aola-native-test.exe`，并将四个 `run-*.cmd` 启动脚本中的 `AOLA_SPINE_UPLOADS_PER_FRAME` 更新为 `2`，待登录实机核验首次开背包、首次进战与连续两场战斗的冷切画面及 RAM／VRAM 峰值。[暂存播放器](../build/anti-flash-release/ruffle_desktop.exe) · [构建日志](../build/anti-flash-verification/build.log) · [启动入口](../dist/aola-wx/run-game.cmd)
+
+12 月 10 日修复战斗替换模型在攻击后向左偏移、放大或不回原位的问题（实测 `5819` 欲望的权杖-祈 → `aoqi:7614@hd`）：
+- **根因**：官方战斗影片 `BitmapPetMovieStrategy` 为每个动作独立缓存 `BitmapMovieClip`（`2_1` 待机、`2_4` 攻击等），而 `aola_spine.rs` 原先以 `Bitmap.parent` 为键且仅在连续 1 帧内保留 `FlashTarget`。当宠物攻击或过场离场超过 1 帧后，旧锚点被清空；复出时若落在 `pet5819` 攻击尾帧（`f45` 偏移 `-813.6, -617`）或带左侧粒子的待机帧（`f07..f16` 偏移 `-524.6, -287`），`FlashTarget` 会把该偏移坐标与巨型特效包围盒永久锁死为基准位置。
+- **改动**：[bitmap.rs](../src/optimization/engine/core/src/display_object/bitmap.rs) 在战斗场景改用 `parent.parent().unwrap_or(parent)`（即持久的 `MCPetContainer`）作为宿主键，使同一槽位的待机、受击、攻击、必杀共用同一基准；[aola_spine.rs](../src/optimization/engine/core/src/aola_spine.rs) 取消战斗锚点的 1 帧淘汰（随 `on_battle_exit` 统一清理），新增 `anchor_rank`（待机第 0 帧 `3` > 待机其它帧 `2` > 非待机第 0 帧 `1` > 非待机中后帧 `0`），允许从低优先级临时帧自动升级至待机第 0 帧并锁稳。
+- **验证**：[tests.rs](../src/optimization/engine/core/src/aola_spine/tests.rs) 新增 `check_battle_anchor_stability` 覆盖跨 20 帧过场、偏移攻击帧（`-813.6, -617`）、带粒子待机帧（`-524.6, -287`）与冷切升级，Release `ruffle_core --lib aola_spine` 17 项全部通过；已重新构建 Release 播放器并原地部署至 `dist/aola-wx/aola-native-test.exe`（45,852,672 字节）。
 
 ### 6044 背包原生 Spine Phase 1
 
@@ -501,7 +656,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\spine-backview\s
 
 两份 Plan A JSON 各 2,828,093 字节。Release 检查器对每套解码一页，并在两个朝向各验证四个动作的顶点、三角索引和非空绘制批次。Python 13 项通过，覆盖已有 11 项及新增的原画槽序、按侧变换。已由宿主机将 Release 播放器部署为 `dist/aola-wx/aola-native-test.exe`，同步更新 `run-game.cmd`、`run-120fps.cmd`、`run-120fps-no-jit.cmd` 与 `run-player-only.cmd` 的默认值，并通过 `switch_5512_mode.ps1 -Mode plan-a` 将 Plan A 安装到 `dist/aola-wx/aola-data/h5-spine-cache/fight-5512/`（自动清理旧 `_back.png`），目标目录两份文件均已通过 `plan_a_release_check.exe` 原生回读验收，待登录实机体验。[原生检查记录](../build/spine-backview/6592/plan_a_release_check.log) · [Release 播放器](../build/optimization-target/release/ruffle_desktop.exe)
 
-四个启动脚本均已写入以下默认值（外层环境变量仍可覆盖）：
+12 月 9 日部署的四个启动脚本写入了以下值。脚本显式设置的预算优先于引擎默认值，12 月 10 日构建的启动脚本更新由宿主机完成。
 
 ```bat
 if not defined AOLA_SPINE_MAX_TEX_DIM set "AOLA_SPINE_MAX_TEX_DIM=4096"
@@ -555,7 +710,7 @@ python $tool --models-root $library --source aoqi --id 7600 --slot battle --inpu
 
 离线验收使用仓库工具链、锁定依赖和 Release Rust 测试。核心引用测试通过 2 项，核心 Spine 通过 16 项，加载器通过 4 项，桌面形态通过 4 项。另用磁盘缓存中的官方 SWF 样例验证目标改写、缓存读取和恢复原型，1 项通过。Edge 面板回归验证了命名空间规则的保存、非法输入、模型库按钮，以及 800 × 1000 窗口的表格与表单宽度。Python 背身和暂存管线通过 14 项。宿主机已将 Release 播放器部署为 `dist/aola-wx/aola-native-test.exe`，将真实 `aoqi:6592`（`backpack`、`battle@scene`［默认］、`battle@plan-a`、`battle@back`）与 `aoqi:7600`（`backpack`、`battle@hd`［默认，114 个高清附件］、`battle@orig`）共 7 个槽位安装至 `dist/aola-wx/aola-data/models/aoqi/`，并清理了旧的 `h5-spine-cache/{fight-5512,petmovie-5512}` 手工覆写。全部 7 个已安装槽位均通过原生 Release 解码与全动作求姿回读（6592 背包自动命中 `"1"`、7600 背包自动命中 `"animation"`，7600 `@hd` 双页外框 `186.6×200.9` 与 `@orig` 一致），待登录实机核验。[已部署 7 槽原生回读日志](../build/spine-backview/step1_models_check.log)
 
-12 月 10 日新增批量打包并安装 13 个奥奇模型至 `dist/aola-wx/aola-data/models/aoqi/`：`7682`、`7662`、`7614`、`7387`、`7260`、`7212`、`6462`、`7588`、`7381`、`7008` 安装 `backpack` + `battle@hd`（默认，复用 `peticon` 图集页 + 特效图集页，双侧 32 动作、必杀复用 `3`，其中 8 个无损、`7212` 轻度共线化压至 `7.17 MiB`、`7008` 清理静止默认骨骼轨道并压至 `5.05 MiB`）；`7530` 安装 `backpack` + `battle@orig`（默认，来自 `models/action7530` 的 Plan A 双侧 32 动作）；`7738` 与 `6617` 安装 `backpack`（无 `Spine_remake` 高清目录且 `models/action*` 为非 Spine 帧表）。24 个槽位全部通过 Release 原生解码与顶点／索引／外框回读。[打包报告](../build/spine-backview/batch_12_pack_report.json) · [22 槽原生回读日志](../build/spine-backview/batch_12_release_check.log) · [7008 回读日志](../build/spine-backview/7008_release_check.log)
+12 月 10 日新增批量打包并安装 16 个奥奇模型至 `dist/aola-wx/aola-data/models/aoqi/`：`7682`、`7662`、`7614`、`7387`、`7260`、`7212`、`6462`、`7588`、`7381`、`7008`、`6680`、`7108`、`7548` 安装 `backpack` + `battle@hd`（默认，复用 `peticon` 图集页 + 特效图集页，双侧 32 动作、必杀复用 `3`，其中 10 个无损、`7212` 轻度共线化压至 `7.17 MiB`、`7008` 与 `7548` 清理静止默认骨骼轨道并压至 `5.05 MiB`／`5.46 MiB`）；`7530` 安装 `backpack` + `battle@orig`（默认，来自 `models/action7530` 的 Plan A 双侧 32 动作）；`7738` 与 `6617` 安装 `backpack`（无 `Spine_remake` 高清目录且 `models/action*` 为非 Spine 帧表）。30 个槽位全部通过 Release 原生解码与顶点／索引／外框回读。[打包报告](../build/spine-backview/batch_12_pack_report.json) · [22 槽原生回读日志](../build/spine-backview/batch_12_release_check.log) · [7008 回读日志](../build/spine-backview/7008_release_check.log) · [6680／7108／7548 回读日志](../build/spine-backview/batch_3_6680_7108_7548_check.log)
 
 [Release 播放器](../build/optimization-target/release/ruffle_desktop.exe) · [Release 构建](../build/step1-release.log) · [快速编译](../build/step1-fast.log) · [引用解析](../build/step1-core-observer.log) · [核心 Spine](../build/step1-core-spine.log) · [加载器](../build/step1-navigator.log) · [官方 SWF 回归](../build/step1-official-swf.log) · [桌面规则](../build/step1-desktop.log) · [面板](../build/step1-panel.log) · [Python 管线](../build/step1-backview.log)
 

@@ -59,6 +59,7 @@ struct Work {
 }
 
 struct Policy {
+    trim_enabled: bool,
     last_check: Instant,
     last_trim: Option<Instant>,
     battle_exits: u64,
@@ -66,8 +67,9 @@ struct Policy {
 }
 
 impl Policy {
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, trim_setting: Option<&str>) -> Self {
         Self {
+            trim_enabled: trim_setting == Some("1"),
             last_check: now,
             last_trim: None,
             battle_exits: 0,
@@ -92,7 +94,7 @@ impl Policy {
         self.after_battle = false;
         Some(Work {
             compact: memory.PrivateUsage > PRIVATE_LIMIT,
-            trim: memory.WorkingSetSize > WORKING_SET_LIMIT
+            trim: self.trim_enabled && memory.WorkingSetSize > WORKING_SET_LIMIT
                 && self.last_trim.is_none_or(|last| {
                     now.saturating_duration_since(last) >= CHECK_INTERVAL
                 }),
@@ -112,7 +114,7 @@ pub(crate) struct MemoryGovernor {
 impl MemoryGovernor {
     pub(crate) fn new() -> Self {
         Self {
-            policy: Policy::new(Instant::now()),
+            policy: Policy::new(Instant::now(), std::env::var("AOLA_MEMORY_GOVERNOR_TRIM_WS").ok().as_deref()),
             worker: None,
             checks: 0,
             compact_attempts: 0,
@@ -207,9 +209,10 @@ mod tests {
     #[test]
     fn periodic_and_post_battle_checks_wait_for_idle() {
         let start = Instant::now();
-        let mut policy = Policy::new(start);
+        let mut policy = Policy::new(start, None);
         let memory = PROCESS_MEMORY_COUNTERS_EX {
             PrivateUsage: PRIVATE_LIMIT + 1,
+            WorkingSetSize: WORKING_SET_LIMIT + 1,
             ..Default::default()
         };
         let after_battle = start + Duration::from_secs(10);
@@ -226,13 +229,16 @@ mod tests {
     #[test]
     fn working_set_pressure_and_cooldown_are_independent_of_private_bytes() {
         let start = Instant::now();
-        let mut policy = Policy::new(start);
+        let mut policy = Policy::new(start, Some("1"));
         let memory = PROCESS_MEMORY_COUNTERS_EX {
             PrivateUsage: PRIVATE_LIMIT,
             WorkingSetSize: WORKING_SET_LIMIT + 1,
             ..Default::default()
         };
         let trim = Some(Work { compact: false, trim: true });
+        for setting in [None, Some("0"), Some("true")] {
+            assert_eq!(Policy::new(start, setting).check(start, 1, true, Some(&memory)), Some(Work::default()));
+        }
         assert_eq!(policy.check(start, 1, true, Some(&memory)), trim);
         policy.last_trim = Some(start);
         let too_soon = start + CHECK_INTERVAL - Duration::from_secs(1);

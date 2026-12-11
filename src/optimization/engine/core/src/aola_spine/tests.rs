@@ -76,9 +76,9 @@ fn phase_one_6044_breathing_pose_and_multiply_window() {
     }
 }
 
-const ATLAS: &str = "body.png\nsize: 4, 2\nbody\nbounds: 0,0,4,2\n\nwing.png\nsize: 2,4\npma: true\nwing\nrotate: 90\nbounds: 0,0,4,2\noffsets: 1,1,6,4\n";
+pub(super) const ATLAS: &str = "body.png\nsize: 4, 2\nbody\nbounds: 0,0,4,2\n\nwing.png\nsize: 2,4\npma: true\nwing\nrotate: 90\nbounds: 0,0,4,2\noffsets: 1,1,6,4\n";
 
-fn skeleton(version: &str) -> Vec<u8> {
+pub(super) fn skeleton(version: &str) -> Vec<u8> {
     use serde_json::json;
     let attachments =
         json!({"a":{"body":{"width":4,"height":2}},"b":{"wing":{"width":6,"height":4}}});
@@ -89,7 +89,7 @@ fn skeleton(version: &str) -> Vec<u8> {
     };
     serde_json::to_vec(&json!({"skeleton":{"spine":version},"bones":[{"name":"root"}],
         "slots":[{"name":"a","bone":"root","attachment":"body"},{"name":"b","bone":"root","attachment":"wing","blend":"multiply","color":"80ff40c0"}],
-        "skins":skins,"animations":{"0":{},"1_2":{"bones":{"root":{"translate":[{"x":1},{"time":1,"x":3}]}}}}
+        "skins":skins,"animations":{"0":{},"1_2":{"bones":{"root":{"translate":[{"x":1},{"time":1,"x":3}]}}},"2_1":{},"2_4":{}}
     })).unwrap()
 }
 
@@ -102,7 +102,13 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 }
 
 fn asset() -> DecodedAsset {
-    decode_spine(&skeleton("3.8.99"), ATLAS, &[png(4, 2), png(2, 4)]).unwrap()
+    // The residency tests use two fixed 32-byte GPU pages.
+    fixed_size_asset(&skeleton("3.8.99"), ATLAS, &[png(4, 2), png(2, 4)], 4)
+}
+
+fn fixed_size_asset(json: &[u8], atlas: &str, pages: &[Vec<u8>], edge: u32) -> DecodedAsset {
+    decode::decode_spine_with_budget(json, atlas, pages, Default::default(), edge,
+        aola_h5_pet::cpu_budget(), aola_h5_pet::CpuReservation::acquire).unwrap()
 }
 
 #[test]
@@ -266,6 +272,7 @@ fn waiting(manager: &mut NativeSpineManager, req: &SpineRequest, epochs: Epochs)
             poster: req.poster(),
             state: State::Waiting(asset()),
             last_used_frame: 0,
+            last_used_at: Instant::now(),
         },
     );
 }
@@ -300,11 +307,90 @@ fn cross_frame_group_reservations_eviction_and_partial_cancellation() {
     assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (0, 64));
     m.frame = 3;
     m.admit(&b.key, 64);
+    assert!(m.entries.contains_key(&a.key)); // Uploaded in the preceding frame.
+    m.frame = 4;
+    m.admit(&b.key, 64);
     assert!(!m.entries.contains_key(&a.key));
     assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (64, 0));
     m.upload(&mut renderer, 1);
     m.remove(&b.key);
     assert_eq!((m.stats.reserved_bytes, m.stats.resident_bytes), (0, 0));
+}
+
+#[test]
+fn non_battle_upload_completion_survives_capacity_trim() {
+    use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
+    let mut renderer = NullRenderer::new(ViewportDimensions { width: 32, height: 32, scale_factor: 1.0 });
+    let mut m = NativeSpineManager::default();
+    let epochs = Epochs { toggle: 1, rules: 0 };
+    let slow = request(5, false);
+    for id in 1..=4 {
+        let req = request(id, false);
+        waiting(&mut m, &req, epochs);
+        m.admit(&req.key, 1024);
+        m.upload(&mut renderer, 2);
+    }
+    waiting(&mut m, &slow, epochs);
+    let State::Waiting(asset) = &mut m.entries.get_mut(&slow.key).unwrap().state else { unreachable!() };
+    asset.pages.push_back(self::asset().pages.pop_front().unwrap());
+    m.admit(&slow.key, 1024);
+    for frame in 1..=3 {
+        m.frame = frame;
+        if frame == 2 {
+            for id in 2..=4 {
+                m.entries.get_mut(&request(id, false).key).unwrap().last_used_frame = frame;
+            }
+        }
+        let expired = Instant::now() - Duration::from_secs(60);
+        m.entries.get_mut(&slow.key).unwrap().last_used_at = expired;
+        assert_eq!(m.upload(&mut renderer, 1), frame == 3);
+        let entry = &m.entries[&slow.key];
+        assert_eq!(entry.last_used_frame, frame);
+        assert!(entry.last_used_at > expired);
+        m.trim_non_battle(Instant::now(), Duration::from_secs(45), 4);
+        assert!(m.entries.contains_key(&slow.key));
+    }
+    assert_eq!(m.entries.len(), 4);
+    assert!(!m.entries.contains_key(&request(1, false).key));
+}
+
+#[test]
+fn non_battle_idle_ttl_and_count_release_only_uploaded_idle_models() {
+    use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
+    let mut renderer = NullRenderer::new(ViewportDimensions { width: 32, height: 32, scale_factor: 1.0 });
+    let mut m = NativeSpineManager::default();
+    let epochs = Epochs { toggle: 1, rules: 0 };
+    let now = Instant::now();
+    let ttl = Duration::from_secs(45);
+    for id in 1..=8 {
+        let req = request(id, id == 8);
+        waiting(&mut m, &req, epochs);
+        m.frame = u64::from(id);
+        m.admit(&req.key, 1024);
+        m.upload(&mut renderer, 2);
+        m.entries.get_mut(&req.key).unwrap().last_used_at = now;
+    }
+    m.frame = 12;
+    assert!(!m.trim_non_battle(now + ttl, Duration::ZERO, 0));
+    assert!(m.trim_non_battle(now, Duration::ZERO, 4));
+    assert_eq!(m.stats.resident_bytes, 5 * 64);
+    for id in 1..=7 {
+        assert_eq!(m.entries.contains_key(&request(id, false).key), id >= 4);
+    }
+    m.entries.get_mut(&request(6, false).key).unwrap().last_used_at = now + ttl;
+    m.entries.get_mut(&request(7, false).key).unwrap().last_used_frame = m.frame - 1;
+    let partial = request(9, false);
+    waiting(&mut m, &partial, epochs);
+    m.admit(&partial.key, 1024);
+    m.upload(&mut renderer, 1);
+    let e = m.entries.get_mut(&partial.key).unwrap();
+    e.last_used_at = now;
+    e.last_used_frame = 1;
+    assert!(m.trim_non_battle(now + ttl, ttl, 0));
+    assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (3 * 64 + 32, 32));
+    for id in [6, 7, 8, 9] {
+        assert!(m.entries.contains_key(&request(id, id == 8).key));
+    }
 }
 
 #[test]
@@ -464,11 +550,17 @@ fn check_pending_draws(renderer: &mut dyn RenderBackend) {
     assert!(!draw(&mut m, &pet));
     assert!(m.pending_since.is_empty());
 
-    for error in [LoadError::CpuBudget, LoadError::UnsupportedVersion] {
+    for error in [LoadError::CpuBudget, LoadError::ExceedsCpuBudget, LoadError::UnsupportedVersion] {
         waiting(&mut m, &pet, epochs);
         m.entries.get_mut(&pet.key).unwrap().state = State::Loading;
         assert!(draw(&mut m, &pet));
+        let transient = matches!(error, LoadError::CpuBudget);
+        let exceeds = matches!(error, LoadError::ExceedsCpuBudget);
         m.receive(PendingSpineAsset { request: pet.clone(), epochs, result: Err(error) });
+        assert_eq!(matches!(m.entries[&pet.key].state, State::Retry(_)), transient);
+        assert_eq!(matches!(m.entries[&pet.key].state, State::ExceedsBudget), exceeds);
+        if transient { assert_eq!(m.stats.fallback_cpu_budget, 1); }
+        if exceeds { assert_eq!(m.stats.fallback_exceeds_budget, 1); }
         assert!(!draw(&mut m, &pet));
         assert!(m.pending_since.is_empty());
     }
@@ -552,6 +644,7 @@ fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: 
         draw_battle(&mut m);
         assert_eq!(m.stats.uploaded_pages, uploads);
     }
+    check_battle_anchor_stability(&mut m, &newest);
     let mut rules = (*crate::wx_observer::morph_rule_snapshot()).clone();
     rules.spine_battle_map.remove(&10002);
     rules.spine_battle_map.insert(10003, ModelRef::Aola(6044));
@@ -564,6 +657,61 @@ fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: 
     m.begin_render(nav, renderer);
     assert!(m.entries.is_empty());
     assert_eq!(m.stats.resident_bytes + m.stats.reserved_bytes, 0);
+}
+
+fn check_battle_anchor_stability(m: &mut NativeSpineManager, pet: &SpineRequest) {
+    let idle0 = resolve_class_binding("pet10007_2_1_0").unwrap();
+    let idle9 = resolve_class_binding("pet10007_2_1_9").unwrap();
+    let atk45 = resolve_class_binding("pet10007_2_4_45").unwrap();
+    let draw_at = |m: &mut NativeSpineManager,
+                   binding: &ClassBinding,
+                   container: usize,
+                   tx: f64,
+                   ty: f64,
+                   bounds: registration::Bounds| {
+        let local = ruffle_render::matrix::Matrix {
+            tx: swf::Twips::from_pixels(tx),
+            ty: swf::Twips::from_pixels(ty),
+            ..ruffle_render::matrix::Matrix::IDENTITY
+        };
+        let mut commands = CommandList::new();
+        assert!(m.draw(
+            "official",
+            pet,
+            binding,
+            (1024, 1024),
+            || Some(bounds),
+            container,
+            local,
+            &mut commands,
+            Transform { matrix: local, ..Transform::default() },
+        ));
+        assert!(!commands.is_empty());
+        let State::Admitted(gpu) = &m.entries[&pet.key].state else { panic!("expected admitted") };
+        let t = &gpu.targets[&(container, true)];
+        (t.x, t.y, t.bounds, t.anchor_rank)
+    };
+    let idle_bounds = (0.0, 0.0, 200.0, 260.0);
+    let atk_bounds = (0.0, 0.0, 900.0, 700.0);
+    let mid_bounds = (0.0, 0.0, 600.0, 260.0);
+    let expected_x = swf::Twips::from_pixels(-125.6);
+    let expected_y = swf::Twips::from_pixels(-293.0);
+
+    // 1. Idle frame 0 locks rank 3 and survives a multi-frame cutscene gap + shifted attack/idle frames.
+    assert_eq!(draw_at(m, &idle0, 101, -125.6, -293.0, idle_bounds), (expected_x, expected_y, idle_bounds, 3));
+    m.frame += 20;
+    assert_eq!(draw_at(m, &atk45, 101, -813.6, -617.0, atk_bounds), (expected_x, expected_y, idle_bounds, 3));
+    m.frame += 5;
+    assert_eq!(draw_at(m, &idle9, 101, -524.6, -287.0, mid_bounds), (expected_x, expected_y, idle_bounds, 3));
+
+    // 2. Cold-starting on a shifted attack frame upgrades cleanly once idle frame 0 arrives.
+    assert_eq!(draw_at(m, &atk45, 202, -813.6, -617.0, atk_bounds).3, 0);
+    m.frame += 1;
+    assert_eq!(draw_at(m, &idle9, 202, -524.6, -287.0, mid_bounds).3, 2);
+    m.frame += 1;
+    assert_eq!(draw_at(m, &idle0, 202, -125.6, -293.0, idle_bounds), (expected_x, expected_y, idle_bounds, 3));
+    m.frame += 10;
+    assert_eq!(draw_at(m, &atk45, 202, -921.6, -692.0, atk_bounds), (expected_x, expected_y, idle_bounds, 3));
 }
 
 // Use the admitted model above so only one test mutates the global toggle and epochs.
@@ -607,6 +755,32 @@ fn check_draw_color_transforms(
         }
     }
     assert_eq!(manager.stats.takeover_draws, before + 5);
+    for (blend, mode, root, layered) in [
+        ("normal", BlendMode::Normal, ColorTransform::IDENTITY, false),
+        ("additive", BlendMode::Add, ColorTransform::IDENTITY, true),
+        ("multiply", BlendMode::Multiply, ColorTransform::IDENTITY, true),
+        ("screen", BlendMode::Screen, ColorTransform::IDENTITY, true),
+        ("normal", BlendMode::Normal, tint, true),
+        ("normal", BlendMode::Normal, ColorTransform { a_add: 1, ..ColorTransform::IDENTITY }, true),
+    ] {
+        let json = String::from_utf8(skeleton("3.8.99")).unwrap().replace("multiply", blend);
+        let State::Admitted(gpu) = &mut manager.entries.get_mut(&pet.key).unwrap().state else { unreachable!() };
+        gpu.asset.model = SpineAsset::parse(json.as_bytes(), ATLAS, &[(4, 2), (2, 4)]).unwrap();
+        let mut commands = CommandList::new();
+        assert!(manager.draw(url, pet, host, (32, 32), || None, 1,
+            ruffle_render::matrix::Matrix::IDENTITY, &mut commands,
+            Transform { color_transform: root, ..Transform::default() }));
+        let meshes = if layered {
+            let [Command::Blend(group, RenderBlendMode::Builtin(BlendMode::Layer))] = &commands.commands[..]
+                else { panic!("expected an isolated Spine layer") };
+            &group.commands[..]
+        } else {
+            &commands.commands[..]
+        };
+        let [Command::RenderTexturedMesh(body), Command::RenderTexturedMesh(wing)] = meshes
+            else { panic!("expected two meshes") };
+        assert_eq!((body.blend_mode, wing.blend_mode), (BlendMode::Normal, mode));
+    }
     assert_eq!(manager.stats.fallback_render_context, 0);
 }
 
@@ -719,7 +893,8 @@ fn registration_6044_matches_official_first_frames() {
         let json = std::fs::read(dir.join(format!("{stem}.json"))).unwrap();
         let atlas = std::fs::read_to_string(dir.join(format!("{stem}.atlas"))).unwrap();
         let png = std::fs::read(dir.join(format!("{stem}.png"))).unwrap();
-        let asset = decode_spine(&json, &atlas, &[png]).unwrap();
+        // The reference silhouettes were calibrated with the original 4096px atlas.
+        let asset = fixed_size_asset(&json, &atlas, &[png], 4096);
         for (label, side, target, offset, silhouette) in [
             (
                 "backpack",
@@ -865,7 +1040,10 @@ fn static_poster_formats_and_fit() {
         let asset = decode_static_poster_with_meta(bytes.get_ref(), Default::default()).unwrap();
         assert_eq!(asset.model.setup_bounds, bounds);
         assert_eq!(asset.model.duration("0"), Some(1.0));
-        assert_eq!(asset.pages[0].rgba.len(), 48);
+        let w = aola_h5_pet::texture_edge().min(6);
+        let h = (w / 3).max(1);
+        assert_eq!((asset.pages[0].width, asset.pages[0].height), (w, h));
+        assert_eq!(asset.pages[0].rgba.len(), (w * h * 4) as usize);
         assert_eq!(EvalScratch::default().evaluate(&asset.model,"0",0.)[0].vertices.len(), 4);
     }
 }

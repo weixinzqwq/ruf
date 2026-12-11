@@ -2,6 +2,7 @@ package {
     import flash.display.BlendMode;
     import flash.display.MovieClip;
     import flash.display.Sprite;
+    import flash.events.Event;
     import flash.filters.BlurFilter;
     import flash.filters.DropShadowFilter;
     import flash.filters.GlowFilter;
@@ -61,7 +62,10 @@ package {
             ModelHost.externalPoster = "";
             trace("poster unmapped", helper.mountPoster(null, pet, bg), helper.posterButton(null, pet, button), bg.numChildren);
             checkStripSourceBackground(helper);
+            checkInitializingHeads(helper, false);
+            checkInitializingHeads(helper, true);
             checkVisualRefresh(helper, sub);
+            checkRefilledHead(helper);
             checkBackgroundLifetime(helper);
             checkVoiceRouting(helper);
             checkRetiredEffects(helper);
@@ -173,6 +177,74 @@ package {
             ModelHost.available = true;
         }
 
+        private function checkInitializingHeads(helper:Object, mounted:Boolean):void {
+            var panel:Sprite = new Sprite();
+            var first:Sprite = new Sprite();
+            var second:Sprite = new Sprite();
+            var third:Sprite = new Sprite();
+            var disposals:Array = [0, 0, 0];
+            var update:Function = function():void {};
+            if (mounted) addChild(panel);
+            helper.registerView(panel, update);
+            helper.registerHead(first, update, {dispose:function():void { disposals[0]++; }});
+            helper.registerHead(second, update, {dispose:function():void { disposals[1]++; }});
+            trace("initializing heads", mounted, disposals.join(","));
+            panel.addChild(first);
+            panel.addChild(second);
+            if (!mounted) addChild(panel);
+            var loader:Object = {dispose:function():void { disposals[2]++; }};
+            panel.removeChild(first);
+            helper.registerHead(third, update, loader);
+            trace("detached head", mounted, disposals.join(","));
+            helper.unregisterView(panel);
+            trace("closed heads", mounted, disposals.join(","));
+            removeChild(panel);
+        }
+
+        private function checkRefilledHead(helper:Object):void {
+            var panel:Sprite = new Sprite();
+            var slot:MovieClip = new MovieClip();
+            addChild(panel);
+            var loads:int = 0;
+            var releases:int = 0;
+            var previousViewId:uint = 0;
+            var load:Function = function():void { loads++; };
+            var loader:Object = {dispose:function():void { releases++; }};
+            var setData:Function = function(viewId:uint):void {
+                slot.visible = true;
+                if (previousViewId != viewId) {
+                    previousViewId = viewId;
+                    load();
+                    helper.registerHead(slot, load, loader);
+                }
+                helper.updateSlotEffects(slot);
+            };
+            helper.registerView(panel, function():void {});
+            helper.registerIcon(function():void {}, function(event:Object):void {});
+            setData(6044);
+            ModelHost.callbacks.onAolaWxVisualRefresh();
+            trace("refresh before first mount", loads, releases);
+            setData(6044);
+            trace("same head before mount", loads, releases);
+            panel.addChild(slot);
+            trace("first mount reload", loads, releases);
+            setData(6044);
+            trace("same head after mount", loads, releases);
+            slot.visible = false; // nullPet keeps the previous viewId.
+            ModelHost.callbacks.onAolaWxVisualRefresh();
+            trace("hidden head after refresh", loads, releases);
+            setData(6044);
+            setData(6044);
+            trace("refilled same head", loads, releases);
+            var pending:Sprite = new Sprite();
+            helper.registerHead(pending, load, loader);
+            ModelHost.callbacks.onAolaWxVisualRefresh();
+            helper.unregisterView(panel);
+            panel.addChild(pending);
+            trace("closed pending listener", pending.hasEventListener(Event.ADDED_TO_STAGE), loads, releases);
+            removeChild(panel);
+        }
+
         private function checkVisualRefresh(helper:Object, sub:SubDomain):void {
             var owner:Sprite = new Sprite();
             var head:Sprite = new Sprite();
@@ -186,25 +258,41 @@ package {
             var iconResets:int = 0;
             var iconUpdates:int = 0;
             var lateHeads:int = 0;
+            var staleDisposals:int = 0;
+            var replacedDisposals:int = 0;
+            var order:Array = [];
             var updateControl:Function = function():void { controls++; };
             helper.registerView(owner, function():void { refreshed++; });
             helper.registerControls(updateControl, updateControl, updateControl);
-            helper.registerIcon(function():void { iconResets++; }, function(event:Object):void {
+            helper.registerIcon(function():void { iconResets++; order.push("reset"); }, function(event:Object):void {
+                order.push("icon");
                 if (event == null) iconUpdates++;
             });
-            helper.registerHead(head, function():void { heads++; }, {
-                dispose: function():void { headDisposals++; }
-            });
+            owner.addChild(offstage);
             helper.registerHead(offstage, function():void { lateHeads++; }, {
-                dispose: function():void { lateHeads++; }
+                dispose: function():void { staleDisposals++; }
+            });
+            owner.removeChild(offstage);
+            helper.registerHead(head, function():void { lateHeads++; }, {
+                dispose: function():void { replacedDisposals++; }
+            });
+            helper.registerHead(head, function():void { heads++; order.push("head"); }, {
+                dispose: function():void { headDisposals++; order.push("release"); }
+            });
+            trace("pruned on registration", staleDisposals, replacedDisposals, lateHeads);
+            helper.registerHead(offstage, function():void { lateHeads++; }, {
+                dispose: function():void { staleDisposals++; }
             });
             var callback:Function = ModelHost.callbacks.onAolaWxVisualRefresh;
             trace("visual refresh callback registered", callback != null);
             if (callback == null) return;
 
             var domain:Object = sub.getPetViewDomain();
+            sub.onDispose = function():void { order.push("domain"); trace("stale released before domain", staleDisposals); };
             ModelHost.revision = 4;
             callback();
+            sub.onDispose = null;
+            trace("visual refresh order", order.join(","));
             trace("visual refresh updates active view", refreshed, domain !== sub.getPetViewDomain());
             trace("visual refresh updates controls and icons", controls, iconResets, iconUpdates, heads, headDisposals,
                   lateHeads);
@@ -213,7 +301,7 @@ package {
             ModelHost.revision = 5;
             callback();
             trace("visual refresh drops closed view", refreshed, controls, iconResets, iconUpdates, heads,
-                  headDisposals, lateHeads);
+                  headDisposals, lateHeads, staleDisposals);
             removeChild(owner);
         }
 
@@ -421,6 +509,7 @@ package mmo.loader.scheduler {
         public static const PET_VIEW_DOMAIN:String = "0";
         private static var instance:SubDomain = new SubDomain();
         private var domain:Object;
+        public var onDispose:Function;
 
         public static function getInstance():SubDomain {
             return instance;
@@ -433,6 +522,7 @@ package mmo.loader.scheduler {
 
         public function disposeDomain(id:String):void {
             if (id != PET_VIEW_DOMAIN) throw new Error(id);
+            if (onDispose != null) onDispose();
             domain = null;
         }
     }
