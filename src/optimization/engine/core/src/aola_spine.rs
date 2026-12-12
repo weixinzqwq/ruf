@@ -69,6 +69,11 @@ pub struct NativeSpineStats {
     pub fallback_pending_upload: u64,
     pub fallback_exceeds_budget: u64,
     pub fallback_cpu_budget: u64,
+    pub pressure: bool,
+    pub pressure_trims: u64,
+    pub pressure_evictions: u64,
+    pub upload_deferrals: u64,
+    pub minimum_commit_available: Option<u64>,
     pub fallback_unsupported_version: u64,
     pub fallback_fetch_failed: u64,
     pub fallback_custom_model: u64,
@@ -391,6 +396,8 @@ pub(crate) struct NativeSpineManager {
     visible_previous_frame: HashSet<AssetKey>,
     visible_this_frame: HashSet<AssetKey>,
     cold_window: Option<Instant>,
+    last_commit_check: Option<Instant>,
+    last_pressure_trim: Option<Instant>,
     pub stats: NativeSpineStats,
 }
 
@@ -617,6 +624,11 @@ impl NativeSpineManager {
     }
 
     fn upload(&mut self, renderer: &mut dyn RenderBackend, limit: usize) -> bool {
+        self.upload_with_budget(renderer, limit, crate::aola_memory::system_commit)
+    }
+
+    fn upload_with_budget(&mut self, renderer: &mut dyn RenderBackend, limit: usize,
+                          mut sample: impl FnMut() -> Option<crate::aola_memory::Commit>) -> bool {
         let mut changed = false;
         let mut left = limit;
         let mut errors = Vec::new();
@@ -629,6 +641,11 @@ impl NativeSpineManager {
             {
                 left -= 1;
                 let bytes = gpu.page_bytes[gpu.textures.len()];
+                // Texture and staging memory can overlap until the GPU submission retires.
+                if sample().is_some_and(|s| !s.admits(bytes.saturating_add(page.rgba.len() as u64))) {
+                    errors.push((key.clone(), true));
+                    break;
+                }
                 let bitmap = Bitmap::new(page.width, page.height, BitmapFormat::Rgba, page.rgba);
                 let started = Instant::now();
                 let result = renderer.register_bitmap_mipmapped(bitmap, gpu.mip_levels);
@@ -651,20 +668,27 @@ impl NativeSpineManager {
                     }
                     Err(error) => {
                         tracing::warn!(%error,"Spine page upload failed");
-                        errors.push(key.clone());
+                        errors.push((key.clone(), false));
                         break;
                     }
                 }
             }
         }
-        for key in errors {
+        for (key, deferred) in errors {
             self.pending_since.remove(&key);
-            let entry = &mut self.entries.get_mut(&key).unwrap();
-            if let State::Admitted(gpu) = std::mem::replace(&mut entry.state, State::Failed) {
+            let entry = self.entries.get_mut(&key).unwrap();
+            let state = if deferred {
+                self.stats.upload_deferrals += 1;
+                State::Retry(Instant::now() + Duration::from_secs(1))
+            } else {
+                self.stats.fallback_fetch_failed += 1;
+                State::Failed
+            };
+            if let State::Admitted(gpu) = std::mem::replace(&mut entry.state, state) {
                 self.stats.reserved_bytes -= gpu.reserved;
                 self.stats.resident_bytes -= gpu.resident;
             }
-            self.stats.fallback_fetch_failed += 1;
+            changed = true;
         }
         if self.stats.reserved_bytes > 0 {
             aola_h5_pet::wake();
@@ -750,6 +774,7 @@ impl NativeSpineManager {
     }
 
     fn prewarm_battle(&mut self, backpack: &SpineRequest) {
+        if self.stats.pressure { return; }
         let Some(source) = backpack.key.source_id() else { return };
         let rules = crate::wx_observer::morph_rule_snapshot();
         if !rules.enabled || !matches!(rules.spine_battle_map.get(&source), Some(ModelRef::External { .. })) {
@@ -817,6 +842,30 @@ impl NativeSpineManager {
         changed
     }
 
+    fn relieve_pressure(&mut self, now: Instant, sample: crate::aola_memory::Commit,
+                        renderer: &mut dyn RenderBackend) -> bool {
+        let low = &mut self.stats.minimum_commit_available;
+        *low = Some(low.map_or(sample.available(), |v| v.min(sample.available())));
+        self.stats.pressure = sample.pressure(self.stats.pressure);
+        if !self.stats.pressure || self.last_pressure_trim.is_some_and(|last|
+            now.saturating_duration_since(last) < Duration::from_secs(5)) {
+            return false;
+        }
+        self.last_pressure_trim = Some(now);
+        self.stats.pressure_trims += 1;
+        renderer.trim_idle_caches();
+        let idle: Vec<_> = self.entries.iter().filter(|(key, entry)| {
+            entry.last_used_frame < self.frame.saturating_sub(1)
+                && !self.visible_previous_frame.contains(*key)
+                && now.saturating_duration_since(entry.last_used_at) >= Duration::from_secs(2)
+                && matches!(&entry.state, State::Admitted(gpu) if gpu.asset.pages.is_empty())
+        }).map(|(k, _)| k.clone()).collect();
+        self.stats.pressure_evictions += idle.len() as u64;
+        let changed = !idle.is_empty();
+        for key in idle { self.remove(&key); }
+        changed
+    }
+
     pub fn begin_render(
         &mut self,
         navigator: &mut dyn NavigatorBackend,
@@ -847,6 +896,17 @@ impl NativeSpineManager {
         let visual = aola_h5_pet::visual_epoch();
         let mut changed = self.visual_epoch != visual;
         self.visual_epoch = visual;
+        if ruffle_render::backend::aola_long_run_maintenance()
+            && self.last_commit_check.is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
+        {
+            let now = Instant::now();
+            self.last_commit_check = Some(now);
+            if let Some(sample) = crate::aola_memory::system_commit() {
+                changed |= self.relieve_pressure(now, sample, renderer);
+            } else {
+                self.stats.pressure = false;
+            }
+        }
         let stale: Vec<_> = self
             .entries
             .iter()
@@ -916,6 +976,7 @@ impl NativeSpineManager {
                     }
                     if source == Source::Official
                         && self.stats.enabled
+                        && !self.stats.pressure
                         && self.limits.is_some()
                         && let Some(req) = url.parse().ok().and_then(|u| parse_spine_request(&u))
                         && epochs == req.current_epochs()
@@ -955,7 +1016,8 @@ impl NativeSpineManager {
         for key in waiting {
             self.admit(&key, aola_h5_pet::gpu_budget(), renderer);
         }
-        if self.upload(renderer, aola_h5_pet::uploads_per_frame()) {
+        let uploads = if self.stats.pressure { 1 } else { aola_h5_pet::uploads_per_frame() };
+        if self.upload(renderer, uploads) {
             aola_h5_pet::invalidate_visuals();
             changed = true;
         }

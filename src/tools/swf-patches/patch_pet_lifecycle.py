@@ -1,4 +1,4 @@
-"""Generate reviewed, version-bound ABC edits for the three pet UI dependencies."""
+"""Generate reviewed, version-bound ABC edits for pet UI dependencies."""
 import argparse
 import os
 from pathlib import Path
@@ -13,6 +13,7 @@ SOURCES = {
     "interfaces": ("2026121050380262", 1127595, 3),
     "play": ("2026121050380262", 959513, 2),
     "petwarehouse": ("2026110521924920", 757557, 1),
+    "totebag_code": ("2026111247635694", 27129, 1),
 }
 REFERENCE = ROOT / "resources/swf-reference/pet-lifecycle"
 TABLE = ROOT / "src/optimization/engine/frontend-utils/src/backends/navigator/aola_pet_lifecycle_edits.rs"

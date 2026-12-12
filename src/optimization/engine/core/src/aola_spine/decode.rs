@@ -271,10 +271,16 @@ fn decode_planned(
 ) -> Result<((u32, u32), DecodedPage), LoadError> {
     let (w, h) = decoder.dimensions();
     let PageLayout { width: ow, height: oh, output, .. } = layout;
-    let mut pixels = DynamicImage::from_decoder(decoder)
-        .map_err(invalid)?
-        .into_rgba8()
-        .into_raw();
+    let mut pixels = if layout.color == ColorType::Rgba8 {
+        let len = usize::try_from(decoder.total_bytes()).map_err(|_| LoadError::ExceedsCpuBudget)?;
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(len).map_err(|_| LoadError::CpuBudget)?;
+        pixels.resize(len, 0);
+        decoder.read_image(&mut pixels).map_err(invalid)?;
+        pixels
+    } else {
+        DynamicImage::from_decoder(decoder).map_err(invalid)?.into_rgba8().into_raw()
+    };
     if !pma {
         for pixel in pixels.chunks_exact_mut(4) {
             let a = u16::from(pixel[3]);
@@ -285,7 +291,8 @@ fn decode_planned(
     }
     // Area-average in premultiplied space. Cover the entire source for odd and rectangular pages.
     if (w, h) != (ow, oh) {
-        let mut reduced = Vec::with_capacity(output as usize);
+        let mut reduced = Vec::new();
+        reduced.try_reserve_exact(output as usize).map_err(|_| LoadError::CpuBudget)?;
         let boundary = |v: u32, source: u32, dest: u32| {
             (u64::from(v) * u64::from(source) / u64::from(dest)) as usize
         };

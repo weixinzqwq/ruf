@@ -97,6 +97,14 @@ impl PerformanceLog {
             "evictedIdle":cache.evicted_idle, "evictedPressure":cache.evicted_pressure,
         });
         let spine = player.native_spine_stats();
+        let (decode_deferrals, denied) = ruffle_core::aola_memory::decode_deferrals();
+        gpu["systemCommit"] = ruffle_core::aola_memory::system_commit().map(|commit| json!({
+            "usedBytes":commit.used, "limitBytes":commit.limit, "headroomBytes":commit.available(),
+            "minimumHeadroomBytes":spine.minimum_commit_available, "pressure":spine.pressure,
+            "idleCacheTrims":spine.pressure_trims, "spineEvictions":spine.pressure_evictions,
+            "decodeDeferrals":decode_deferrals, "lastDeniedDecodeBytes":denied,
+            "uploadDeferrals":spine.upload_deferrals,
+        })).unwrap_or(serde_json::Value::Null);
         gpu["nativeSpine"] = json!({
             "enabled": spine.enabled,
             "residentBytes": spine.resident_bytes,

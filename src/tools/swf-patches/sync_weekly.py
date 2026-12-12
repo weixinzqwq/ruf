@@ -49,7 +49,7 @@ PATCH_MARKERS = {
     ),
     "backpack": (b"aolaWxBackpackTarget", b"aolaWxCustomPosterTarget", b"aolaWxHasBackpackMorph",
                  BACKPACK_HELPER_TAG, b"disposeHead", b"seenOnStage", b"headAddedToStage", b"reloadOnStageHead",
-                 b"aolaPendingDetailPaint", b"aolaFlushDetection"),
+                 b"aolaPendingDetailPaint", b"aolaFlushDetection", b"aolaLoadTote"),
     "start": (b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"),
     "control": (b"aola.tools.WxGameUiDomain\0",),
 }

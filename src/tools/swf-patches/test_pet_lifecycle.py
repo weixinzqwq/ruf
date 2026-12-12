@@ -24,6 +24,8 @@ hk cards true 2
 detect hidden 0
 detect visible 1
 detect reopened 2
+tote release 1 1 1 true true true
+tote stale 1
 """
 
 
@@ -39,10 +41,10 @@ def run_movies(work, dependencies, backpack, runner):
     subprocess.run([JAVA, "-Xmx640m", "-Djava.awt.headless=true", "-cp", str(work) + os.pathsep + libs,
                     "PetLifecycleProbeAccess", work,
                     *(dependencies / case / "candidate.swf" for case in ("interfaces", "play", "petwarehouse")),
-                    backpack], check=True)
+                    backpack, dependencies / "totebag_code/candidate.swf"], check=True)
     tags = sorted(work.glob("*-*.abc"))
-    if len(tags) != 8:
-        raise ValueError(f"Expected 8 selected ABCs, got {tags}")
+    if len(tags) != 9:
+        raise ValueError(f"Expected 9 selected ABCs, got {tags}")
     subprocess.run([JAVA, "-classpath", ASC, "macromedia.asc.embedding.ScriptCompiler", "-optimize", "-builtin",
                     "-apiversioning", "-outdir", work, "-out", "playerglobal",
                     globals_dir / "Toplevel.as", globals_dir / "globals.as"], check=True)
@@ -51,6 +53,10 @@ def run_movies(work, dependencies, backpack, runner):
     body = unpack_swf(src.with_suffix(".swf").read_bytes())
     pos = next(pos for kind, pos, _, _ in iter_tags(body) if kind in (72, 82))
     game, = abc_tags((dependencies / "interfaces/candidate.swf").read_bytes(), lambda name: name == b"mmo/interfaces/IDispose")
+    # The base class must be defined before the isolated ToteBag subclass is linked.
+    stub = Path(shutil.copyfile(here / "harness/ToteOperableView.as", work / "ToteOperableView.as"))
+    subprocess.run([JAVA, "-jar", ASC, "-AS3", "-import", work / "playerglobal.abc", stub], check=True)
+    game += abc_tag(b"\x01\0\0\0ToteOperableView\0" + stub.with_suffix(".abc").read_bytes())
     game += b"".join(abc_tag(b"\x01\0\0\0" + p.stem.encode() + b"\0" + p.read_bytes()) for p in tags)
     body = body[:pos] + game + body[pos:]
     (fixture / "test.swf").write_bytes(b"FWS\x12" + struct.pack("<I", len(body)+8) + body)

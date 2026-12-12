@@ -373,6 +373,43 @@ fn non_battle_upload_completion_survives_capacity_trim() {
 }
 
 #[test]
+fn pressure_keeps_visible_models_and_retries_partial_upload_at_full_resolution() {
+    use crate::aola_memory::Commit;
+    use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
+    let mut renderer = NullRenderer::new(ViewportDimensions { width: 32, height: 32, scale_factor: 1.0 });
+    let mut m = NativeSpineManager::default();
+    let epochs = Epochs { toggle: 1, rules: 0 };
+    let (unused, visible, active, partial) = (request(21, false), request(22, true), request(23, false), request(24, true));
+    for req in [&unused, &visible, &active, &partial] {
+        waiting(&mut m, req, epochs);
+        m.admit(&req.key, 1024, &renderer);
+        m.upload_with_budget(&mut renderer, if req.key == partial.key { 1 } else { 2 }, || None);
+    }
+    m.frame = 12;
+    m.visible_previous_frame.insert(visible.key.clone());
+    m.entries.get_mut(&active.key).unwrap().last_used_frame = 11;
+    let now = Instant::now() + Duration::from_secs(3);
+    let low = Commit { used: 2 << 30, limit: (2 << 30) + (100 << 20) };
+    assert!(m.relieve_pressure(now, low, &mut renderer));
+    assert!(!m.entries.contains_key(&unused.key));
+    assert_eq!(m.entries.len(), 3);
+    assert_eq!(m.stats.pressure_evictions, 1);
+    assert!(!m.relieve_pressure(now + Duration::from_secs(1), low, &mut renderer));
+    assert_eq!(m.stats.pressure_trims, 1);
+    assert!(m.upload_with_budget(&mut renderer, 1, || Some(low)));
+    assert!(matches!(m.entries[&partial.key].state, State::Retry(_)));
+    assert_eq!((m.stats.upload_deferrals, m.stats.fallback_fetch_failed), (1, 0));
+    assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (2 * FIXTURE_MODEL_BYTES, 0));
+    let high = Commit { used: 1 << 30, limit: 4 << 30 };
+    assert!(!m.relieve_pressure(now + Duration::from_secs(2), high, &mut renderer));
+    assert!(!m.stats.pressure);
+    waiting(&mut m, &partial, epochs);
+    m.admit(&partial.key, 1024, &renderer);
+    assert!(m.upload_with_budget(&mut renderer, 2, || Some(high)));
+    assert_eq!(m.stats.resident_bytes, 3 * FIXTURE_MODEL_BYTES);
+}
+
+#[test]
 fn non_battle_idle_ttl_and_count_release_only_uploaded_idle_models() {
     use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
     let mut renderer = NullRenderer::new(ViewportDimensions { width: 32, height: 32, scale_factor: 1.0 });

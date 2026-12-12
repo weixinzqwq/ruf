@@ -10,11 +10,27 @@ package {
     import flash.utils.getDefinitionByName;
     import mmo.loader.scheduler.SubDomain;
     import probe.ModelHost;
+    import probe.ToteLoader;
     import mmo.petpackage.controller.event.PetPackageEventDispatcher;
 
     public class WxBackpackProbe extends Sprite {
         public function WxBackpackProbe() {
             var helper:Object = getDefinitionByName("aola.tools.WxBackpackMorph");
+            var owner:Sprite = new Sprite();
+            var panels:Array = [];
+            var receive:Function = function(view:Object, domain:Object):void { panels.push(view); };
+            var open:Function = function():void {
+                helper.aolaLoadTote(owner, ToteLoader, "test", "Tote", 1, "", receive, ToteLoader);
+            };
+            open(); open();
+            trace("tote pending", ToteLoader.calls);
+            helper.aolaForgetTote(owner);
+            ToteLoader.finish(true);
+            trace("tote closed", panels.length, ToteLoader.disposed);
+            open(); ToteLoader.finish(false);
+            open(); ToteLoader.finish(true);
+            open();
+            trace("tote reopened", ToteLoader.calls, panels.length, panels[0] !== panels[1]);
             var sub:SubDomain = SubDomain.getInstance();
             var domain:Object = sub.getPetViewDomain();
             trace("initial", helper.refresh(), domain === sub.getPetViewDomain());
@@ -467,6 +483,22 @@ package {
 }
 
 package probe {
+    public class ToteLoader {
+        public static var calls:int, disposed:int;
+        private static var receive:Function, settle:Function;
+        public static function createDomain():Object { return ToteLoader; }
+        public static function hasDefinition(name:String):Boolean { return name == "Tote"; }
+        public static function getDefinition(name:String):Class { return ToteLoader; }
+        public static function loadSingleResource(path:String, name:String, style:int, label:String,
+                ready:Function, context:Object, end:Function, parent:Object, domain:Object):void {
+            calls++; receive = ready; settle = end;
+        }
+        public static function finish(ok:Boolean):void {
+            settle(ToteLoader);
+            if (ok) receive(new ToteLoader(), ToteLoader);
+        }
+        public function dispose():void { disposed++; }
+    }
     public class ModelHost {
         public static var available:Boolean = true;
         public static var simplifyListEffects:Boolean;

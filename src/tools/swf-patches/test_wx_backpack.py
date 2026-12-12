@@ -27,11 +27,11 @@ if __name__ == "__main__":
     if old_dir := os.environ.get("AOLA_OLD_BACKPACK_DIR"):
         previous = (Path(old_dir) / args.candidate.name).read_bytes()
         missing = [m for m in PATCH_MARKERS["backpack"] if m not in previous]
-        assert missing in ([b"aolaPendingDetailPaint", b"aolaFlushDetection"],
-                           [b"reloadOnStageHead", b"aolaPendingDetailPaint", b"aolaFlushDetection"]), missing
+        assert missing in ([b"aolaLoadTote"], [b"aolaPendingDetailPaint", b"aolaFlushDetection", b"aolaLoadTote"],
+                           [b"reloadOnStageHead", b"aolaPendingDetailPaint", b"aolaFlushDetection", b"aolaLoadTote"]), missing
         assert not same_candidate(Path(old_dir), {**entry, "candidateSha256": fingerprint(previous)})
     stale = args.work / "previous-hooks.swf"
-    for marker in (b"reloadOnStageHead", b"aolaWxCustomPosterTarget", b"aolaPendingDetailPaint", b"aolaFlushDetection"):
+    for marker in (b"reloadOnStageHead", b"aolaWxCustomPosterTarget", b"aolaPendingDetailPaint", b"aolaFlushDetection", b"aolaLoadTote"):
         assert marker in PATCH_MARKERS["backpack"]
         stale.write_bytes(candidate.replace(marker, b"_" * len(marker)))
         # An obsolete hook must return before reading the manifest digest.
@@ -41,6 +41,7 @@ if __name__ == "__main__":
     scale_classes = {b"mmo/interfaces/pet/peticon/PetIconType", b"mmo/interfaces/pet/peticon/PetIconConfig"}
     native_scale = b"".join(abc_tags(INTERFACES.read_bytes(), scale_classes.__contains__))
     run_probe(args, "aola_backpack_revision", "WxBackpackProbe", "WxBackpackHost.java", native_scale,
+              "tote pending 1\ntote closed 0 1\ntote reopened 3 2 true\n"
               "initial false true\nrule changed true true\nsame rule false true\nrestore true true\n"
               "missing result false true\nmissing host false true\nhost resumed true true\n"
               "visual poster priority 5997 5336,533601,0\n"

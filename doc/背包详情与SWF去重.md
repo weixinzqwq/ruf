@@ -1,5 +1,19 @@
 # 背包详情与SWF去重
 
+## 12 月 13 日 ToteBag 释放与复用
+
+PID 9088 的日志中有多个 ToteBag Loader 跨轮 GC 存活。原 `TotePanel.initUI` 每次通过 `ResDomain.createDomain` 建立新域。内层 `ToteBag_MainPl.dispose` 已移除两项宠物数据监听并释放预设列表，但阵容提示框的 `_mcHolder` 被移到了外层 `PetPackagePanel`，原预设列表没有调用提示框自己的清理函数。
+
+1. [PetLifecyclePatch.java](../src/tools/swf-patches/PetLifecyclePatch.java) 核对两版背包的资源路径、类名和原回调，再将加载和关闭接入 [WxBackpackMorph.as](../src/tools/swf-patches/WxBackpackMorph.as)。同一面板的在途请求合并。关闭时清除回调，丢弃并释放晚到的面板。失败或取消后可重试。已有的类定义只用弱键保存，重开时新建面板，类已回收时走原加载器。保留原 `onLoaded`，其第二个域参数在两版中均未使用。没有强制卸载共享域。
+2. [patch_pet_lifecycle.py](../src/tools/swf-patches/patch_pet_lifecycle.py) 增加第四份依赖 `totebag_code~2026111247635694.swf`。关闭预设列表时移除舞台键盘监听，执行父类清理并释放阵容提示框。沿用提示框已有的图标取消、鼠标解绑及外层容器移除逻辑。清空数据与刷新引用，忽略过期的阵容及图标回包。
+3. [aola_display_patch.rs](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_display_patch.rs) 只处理匹配路径、版本和原文的资源。`swf-backpack/totebag_code.swf` 存放原版，运行时按配方生成候选。变版或原文不匹配时放行原资源。`AOLA_PET_LIFECYCLE=0` 只关闭附加依赖补丁。周更工具和运行时检查 `aolaLoadTote`，避免过期的 WX 候选覆盖新配方。
+
+两份背包分别核对 3359 个 SWF 标签，只有辅助脚本和主脚本的 DoABC 改变。ToteBag 的 7 个标签中只修改一个 DoABC。离线测试覆盖重复请求、关闭后回包、重试、重开独立实例、预设列表释放和延迟回调。在本机额外提取两版 `TotePanel` 的实际 `initUI`、回调和 `dispose`。各自首次成功后连续重开 100 次，每次都产生独立面板，关闭后子面板从显示列表移除，新增加载域数为 0。测试对外部加载器和父类使用替身，本地通用库仅有 11 月版可供参考。
+
+安装后的 Release 还做了[弱键对照](../build/tote-9088/evidence/weak-reopen.json)。每版 100 轮分别加入 100 个外层面板和 100 个内层面板弱键。脚本保留最后一对局部引用时，两版各清理 198 个。清空这对引用后，PID 24472 和 33484 在第 2 次 GC 采样已各清理 200 个，第 4 次 GC 后正常退出。计数器另外 4 次插入来自辅助逻辑，无跟踪对照为插入 4 次、清理 0 次。这项验证不包含线上资源和业务服务持有的对象。
+
+完整游戏中仍需验证改名、保存、图标提示、切宠及重开。按同一 PID 对照多轮 GC 后的三类 ToteBag 影片、脱离舞台的 Loader 编号与私有内存走势，区分仍被共享的定义和逐次增加的旧实例。
+
 ## 12 月 12 日切宠与旧请求清理
 
 [PID 10384 的原始日志](../dist/aola-wx/aola-data/diagnostics/performance-1797041675326709900-10384.jsonl) 中，312 次详情外层调用有 32 次超过 1 秒，P95 为 1,275.34 ms，最慢 1,822.09 ms。第 777 行的 `PetDetailDataMap/onPMDetailUpdate` 包含下游同步调用，耗时 1,541.46 ms。第 279 轮 GC 后剩余 905 份影片，这个值包含正常存活资源。第 277 轮的分组记录里有三类 ToteBag 资源各 21 份。尚缺实例持有关系及系统硬缺页记录。[本地分析与时间线](../build/pet-audit-10384/核查报告.md)

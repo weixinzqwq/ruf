@@ -208,6 +208,8 @@ pub trait RenderBackend: Any {
         None
     }
     fn resource_stats(&self) -> Option<RenderResourceStats> { None }
+    /// Release regenerable, idle resources without changing the live render target.
+    fn trim_idle_caches(&mut self) {}
     fn driver_stats(&self) -> Option<RenderDriverStats> { None }
     fn viewport_dimensions(&self) -> ViewportDimensions;
     // Do not call this method directly - use `player.set_viewport_dimensions`,

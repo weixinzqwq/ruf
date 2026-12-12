@@ -32,6 +32,55 @@ package aola.tools {
         private static var channel:SoundChannel;
         private static var slots:Dictionary = new Dictionary(true);
         private static var originalSlotEffects:Dictionary = new Dictionary(true);
+        // A definition may survive the panel that loaded it. Never retain its domain or an old view.
+        private static const toteClasses:Dictionary = new Dictionary(true);
+        private static const toteLoads:Dictionary = new Dictionary(true);
+
+        public static function aolaLoadTote(owner:DisplayObject, loader:Class, path:String, name:String,
+                                            style:int, label:String, done:Function, domains:Class):void {
+            if (toteLoads[owner]) return;
+            for (var key:Object in toteClasses) {
+                var panel:Class = key as Class;
+                if (panel) {
+                    // The reviewed onLoaded callback only uses the panel argument.
+                    done(new panel(), null);
+                    return;
+                }
+            }
+            var ticket:Object = {owner:owner, done:done};
+            toteLoads[owner] = ticket;
+            startTote(ticket, loader, path, name, style, label, domains.createDomain());
+        }
+
+        private static function startTote(ticket:Object, loader:Class, path:String, name:String,
+                                          style:int, label:String, domain:Object):void {
+            loader.loadSingleResource(path, name, style, label, function(view:Object, loaded:Object):void {
+                if (!ticket.done) {
+                    if (view && "dispose" in view) view.dispose();
+                    return;
+                }
+                if (loaded && loaded.hasDefinition(name)) {
+                    var panel:Class = loaded.getDefinition(name) as Class;
+                    if (panel) toteClasses[panel] = true;
+                }
+                var deliver:Function = ticket.done;
+                ticket.done = null;
+                deliver(view, loaded);
+            }, null, function(loaded:Object):void {
+                // SimpleCustomLoader calls this on success, error and cancellation before delivery.
+                if (ticket.owner) delete toteLoads[ticket.owner];
+                ticket.owner = null;
+            }, null, domain);
+        }
+
+        public static function aolaForgetTote(owner:DisplayObject):void {
+            var ticket:Object = toteLoads[owner];
+            if (ticket) {
+                delete toteLoads[owner];
+                ticket.owner = null;
+                ticket.done = null;
+            }
+        }
 
         public static function stopRetired(item:DisplayObject):DisplayObject {
             if (item is MovieClip) MovieClip(item).stop();

@@ -134,13 +134,18 @@ pub fn init<'gc>(
             return Err(make_error_2015(activation));
         }
 
-        BitmapData::new(
-            activation.context.gc_context,
-            width,
-            height,
-            transparency,
-            fill_color,
-        )
+        if ruffle_render::backend::aola_long_run_maintenance() {
+            // Match the existing BitmapData constructor error path on allocation failure.
+            let len = (width as usize).checked_mul(height as usize)
+                .ok_or_else(|| make_error_2015(activation))?;
+            let mut pixels = Vec::new();
+            pixels.try_reserve_exact(len).map_err(|_| make_error_2015(activation))?;
+            let color = crate::bitmap::bitmap_data::Color::bgra_u32(fill_color);
+            pixels.resize(len, color.to_premultiplied_alpha(transparency));
+            BitmapData::new_with_pixels(activation.context.gc_context, width, height, transparency, pixels)
+        } else {
+            BitmapData::new(activation.context.gc_context, width, height, transparency, fill_color)
+        }
     };
 
     new_bitmap_data.init_object2(activation.gc(), bitmap_data_obj);

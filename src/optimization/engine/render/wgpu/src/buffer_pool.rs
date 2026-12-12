@@ -315,6 +315,12 @@ impl TexturePool {
         }
     }
 
+    pub(crate) fn trim_idle(&mut self) {
+        let previous = self.limits;
+        self.set_limits(TexturePoolLimits { idle_bytes: previous.idle_bytes.min(32 << 20), ..previous });
+        self.set_limits(previous);
+    }
+
     /// Called after submission. Eviction drops only the pool's idle ownership;
     /// live PoolEntry values keep their textures and are not destroyed.
     pub fn end_frame(&mut self) {

@@ -101,6 +101,28 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
 
 #[cfg(all(test, windows))]
 #[test]
+#[ignore = "requires DX12"]
+fn aola_commit_trim_preserves_hot_handles_and_pool_limits() {
+    let mut renderer = WgpuRenderBackend::for_offscreen(
+        (64, 64), wgpu::Backends::DX12, wgpu::PowerPreference::HighPerformance,
+    ).unwrap();
+    let limits = TexturePoolLimits { idle_bytes: 64 << 20, ..Default::default() };
+    renderer.set_texture_pool_limits(limits);
+    let size = NonZeroU32::new(16).unwrap();
+    let cold = renderer.create_bitmap_cache_texture(size, size).unwrap();
+    renderer.bitmap_caches.end_frame();
+    renderer.bitmap_caches.end_frame();
+    let hot = renderer.create_bitmap_cache_texture(size, size).unwrap();
+    renderer.bitmap_cache_budget = 65536;
+    renderer.trim_idle_caches();
+    assert!(!cold.is_valid() && hot.is_valid());
+    assert_eq!(renderer.texture_pool.idle_limit(), limits.idle_bytes);
+    assert_eq!(renderer.offscreen_texture_pool.idle_limit(), limits.idle_bytes);
+    assert_eq!(renderer.bitmap_cache_budget, 65536);
+}
+
+#[cfg(all(test, windows))]
+#[test]
 #[ignore = "requires DX12; verifies pressure policy against real cache handles"]
 fn dx12_cache_pressure_preserves_hot_filters_and_restores_user_limits() {
     use crate::dxgi_cache_pressure::{CachePressure, memory_usage};
@@ -763,6 +785,13 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
 }
 
 impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
+    fn trim_idle_caches(&mut self) {
+        // Both render paths share an idle index. The temporary trim leaves user limits intact.
+        self.texture_pool.trim_idle();
+        self.offscreen_buffer_pool.clear_available();
+        self.bitmap_caches.make_room(0, self.bitmap_cache_budget.min(32 << 20));
+    }
+
     fn textured_mesh_limits(&self) -> Option<ruffle_render::commands::TexturedMeshLimits> {
         Some(crate::dynamic_transforms::mesh_limits(&self.descriptors.limits))
     }

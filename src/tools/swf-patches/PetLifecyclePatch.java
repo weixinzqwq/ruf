@@ -4,6 +4,7 @@ import com.jpexs.decompiler.flash.abc.avm2.AVM2Code;
 import com.jpexs.decompiler.flash.abc.avm2.instructions.AVM2Instruction;
 import com.jpexs.decompiler.flash.abc.types.InstanceInfo;
 import com.jpexs.decompiler.flash.abc.types.MethodBody;
+import com.jpexs.decompiler.flash.abc.types.Namespace;
 import com.jpexs.decompiler.flash.abc.types.traits.Trait;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +17,7 @@ final class PetLifecyclePatch extends PetTabSwitchPatch {
     static final String WARE = "mmo.petwarehouse.panel.";
     static final String TIPS = "mmo.play.activity.gq.gqpetinfotips.GQPetInfoTips";
     static final String HANDLER = "mmo.play.activity.peticon.PetIconHandler";
+    static final String TOTE_ITEM = "mmo.pet.totebag.item.";
 
     static void require(boolean ok, String expected) {
         if (!ok) throw new IllegalArgumentException("Unrecognized pet lifecycle layout: " + expected);
@@ -188,7 +190,78 @@ final class PetLifecyclePatch extends PetTabSwitchPatch {
         }
     }
 
+    static void totePanel(ABC abc) {
+        var pane = abc.instance_info.get(abc.findClassByName(PACKAGE + "TotePanel"));
+        var init = method(abc, pane, "initUI");
+        var code = init.getCode().code;
+        int loader = reference(abc, init, GetLex, "SimpleCustomLoader");
+        int domain = reference(abc, init, GetLex, "ResDomain");
+        int first = code.indexOf(code.stream().filter(op -> op.definition.instructionCode == GetLex
+                && op.operands[0] == loader).findFirst().orElseThrow());
+        int end = code.size() - 7;
+        require(init.exceptions.length == 0 && code.get(end).definition.instructionCode == PushNull
+                && code.get(end+1).definition.instructionCode == PushNull && code.get(end+2).definition.instructionCode == PushNull
+                && code.get(end+3).operands[0] == domain && name(abc, code.get(end+4)).equals("createDomain")
+                && name(abc, code.get(end+5)).equals("loadSingleResource") && code.get(end+5).operands[1] == 9
+                && abc.constants.getString(code.get(first+1).operands[0]).equals("totebag/panel/totebag_code")
+                && abc.constants.getString(code.get(first+2).operands[0]).equals("mmo.pet.totebag.panel.ToteBag_MainPl"),
+                "TotePanel loader");
+        var callback = code.stream().filter(i -> i.definition.instructionCode == NewFunction).findFirst().orElseThrow();
+        require(abc.method_info.get(callback.operands[0]).param_types.length == 2
+                && abc.findBody(callback.operands[0]).getCode().code.stream().noneMatch(op ->
+                    op.definition.instructionCode == GetLocal2 || op.definition.instructionCode == GetLocal),
+                "TotePanel unused domain argument");
+        int helper = abc.constants.getQnameId("WxBackpackMorph", Namespace.KIND_PACKAGE, "aola.tools", true);
+        var load = new Code(0);
+        for (var op : code.subList(0, first)) load.writeBytes(op.getBytes());
+        load.op(GetLex, helper); load.op(GetLocal0);
+        for (var op : code.subList(first, end)) load.writeBytes(op.getBytes());
+        load.op(GetLex, domain);
+        load.op(CallPropVoid, pub(abc, "aolaLoadTote"), 8);
+        load.op(ReturnVoid);
+        init.setCodeBytes(load.toByteArray());
+        init.max_stack += 2;
+        var forget = new Code(0);
+        forget.op(GetLex, helper); forget.op(GetLocal0);
+        forget.op(CallPropVoid, pub(abc, "aolaForgetTote"), 1);
+        insert(method(abc, pane, "dispose"), 2, forget);
+    }
+
+    static void tote(ABC abc, InstanceInfo preset, int index) throws Exception {
+        // showPanelByData reparents the tips holder to PetPackagePanel, outside this view.
+        var tips = abc.instance_info.get(abc.findClassByName(TOTE_ITEM + "ToteBag_LineUpTipsView"));
+        guard(method(abc, tips, "onGetIconRes"), field(abc, tips, "_mcHolder"));
+        int info = field(abc, preset, "_toteInfo");
+        guard(method(abc, preset, "onGetLineUpInfo"), info);
+        var original = method(abc, preset, "removeListeners");
+        var dispose = abc.addMethod(index, "dispose", false);
+        dispose.kindFlags |= Trait.ATTR_Override;
+        abc.method_info.get(dispose.method_info).ret_type = abc.method_info.get(original.method_info).ret_type;
+        var body = abc.findBody(dispose.method_info);
+        body.init_scope_depth = original.init_scope_depth;
+        body.max_scope_depth = original.max_scope_depth;
+        body.max_stack = 2;
+        body.max_regs = 1;
+        int view = field(abc, preset, "_LineUpTipsView");
+        var release = new Code(0);
+        release.op(GetLocal0); release.op(PushScope);
+        // The base class normally calls removeListeners only on REMOVED_FROM_STAGE.
+        release.op(GetLocal0); release.op(CallPropVoid, field(abc, preset, "removeListeners"), 0);
+        release.op(GetLocal0); release.op(CallSuperVoid, dispose.name_index, 0);
+        release.op(GetLocal0); release.op(GetProperty, view);
+        int absent = release.branch(IfFalse);
+        release.op(GetLocal0); release.op(GetProperty, view);
+        release.op(CallPropVoid, pub(abc, "dispose"), 0);
+        release.land(absent);
+        for (int property : List.of(view, info, field(abc, preset, "_refreshFunc"))) {
+            release.op(GetLocal0); release.op(PushNull); release.op(SetProperty, property);
+        }
+        release.op(ReturnVoid);
+        body.setCodeBytes(release.toByteArray());
+    }
+
     static void backpack(ABC abc) throws Exception {
+        totePanel(abc);
         var map = abc.instance_info.get(abc.findClassByName("mmo.petpackage.data.PetDetailDataMap"));
         int snapshot = field(abc, map, "aolaReadDetailForDisplay");
         var cards = abc.instance_info.get(abc.findClassByName(INCLUSION + "PetCardList"));
@@ -314,6 +387,7 @@ final class PetLifecyclePatch extends PetTabSwitchPatch {
             case "interfaces" -> List.of(ICON + "PetIconContainer", ICON + "loader.PetIconLoader_Movie_New",
                     ICON + "loader.PetIconLoader_LargeBitmap");
             case "petwarehouse" -> List.of(WARE + "PetWareHousePanel");
+            case "totebag_code" -> List.of(TOTE_ITEM + "ToteBag_PresetListContainer");
             case "play" -> List.of(TIPS, HANDLER);
             default -> throw new IllegalArgumentException(args[2]);
         };
@@ -335,6 +409,7 @@ final class PetLifecyclePatch extends PetTabSwitchPatch {
                     case ICON + "loader.PetIconLoader_Movie_New" -> movie(abc, cls);
                     case ICON + "loader.PetIconLoader_LargeBitmap" -> bitmap(abc, cls, index);
                     case WARE + "PetWareHousePanel" -> warehouse(abc);
+                    case TOTE_ITEM + "ToteBag_PresetListContainer" -> tote(abc, cls, index);
                 }
                 try (var out = Files.newOutputStream(dir.resolve(id + ".after"))) { abc.saveToStream(out); }
                 System.out.println(owner + " ABC " + id);

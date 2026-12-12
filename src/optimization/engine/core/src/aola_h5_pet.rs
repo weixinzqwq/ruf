@@ -178,7 +178,8 @@ pub(crate) struct CpuReservation {
 
 impl CpuReservation {
     pub fn acquire(bytes: u64) -> Option<Self> {
-        Self::from_pool(&CPU_RESERVED, bytes, cpu_budget())
+        let limit = crate::aola_memory::decode_budget(cpu_budget(), bytes, crate::aola_memory::system_commit());
+        Self::from_pool(&CPU_RESERVED, bytes, limit)
     }
 
     pub(crate) fn from_pool(pool: &'static AtomicU64, bytes: u64, budget: u64) -> Option<Self> {

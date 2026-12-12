@@ -92,6 +92,22 @@ package {
             detect.visible = false; detect.refreshView(); detect.aolaFlushDetection();
             detect.visible = true; detect.aolaFlushDetection();
             trace("detect reopened", detect.x);
+
+            cls = getDefinitionByName("mmo.pet.totebag.item.ToteBag_PresetListContainer") as Class;
+            var preset:Object = new cls();
+            var disposed:int = 0;
+            preset._LineUpTipsView = {dispose:function():void { disposed++; }};
+            preset._toteInfo = {};
+            preset._refreshFunc = function():void {};
+            preset.dispose();
+            preset.onGetLineUpInfo();
+            trace("tote release", disposed, preset.detached, preset.closed, preset._LineUpTipsView == null,
+                  preset._toteInfo == null, preset._refreshFunc == null);
+            preset.dispose();
+            cls = getDefinitionByName("mmo.pet.totebag.item.ToteBag_LineUpTipsView") as Class;
+            var tip:Object = new cls();
+            tip.onGetIconRes(new MovieClip());
+            trace("tote stale", disposed);
         }
     }
 }

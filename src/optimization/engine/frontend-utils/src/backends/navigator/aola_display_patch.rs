@@ -73,7 +73,7 @@ pub(super) static ARCHIVED_BACKPACK: Recipe = Recipe {
     resource: Resource::ArchivedBackpack,
 };
 
-pub(super) static PET_DEPENDENCIES: [Recipe; 3] = [
+pub(super) static PET_DEPENDENCIES: [Recipe; 4] = [
     Recipe {
         path: "/play/library/interfaces", version: "2026121050380262",
         original_size: 1_127_595, movie_size: 3_134_780, edits: pet_edits::INTERFACES,
@@ -88,6 +88,11 @@ pub(super) static PET_DEPENDENCIES: [Recipe; 3] = [
         path: "/play/pet/petwarehouse", version: "2026110521924920",
         original_size: 757_557, movie_size: 1_091_870, edits: pet_edits::PETWAREHOUSE,
         resource: Resource::PetDependency("petwarehouse.swf"),
+    },
+    Recipe {
+        path: "/play/totebag/panel/totebag_code", version: "2026111247635694",
+        original_size: 27_129, movie_size: 67_829, edits: pet_edits::TOTEBAG_CODE,
+        resource: Resource::PetDependency("totebag_code.swf"),
     },
 ];
 

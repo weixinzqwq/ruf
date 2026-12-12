@@ -9,6 +9,8 @@ import static com.jpexs.decompiler.flash.abc.avm2.instructions.AVM2Instructions.
 // Keep the emitted guards and their actual branches. Replace only the downstream full game
 // renderer and the constructors that require an initialized scene, services or socket.
 class PetLifecycleProbeAccess extends PetTabSwitchPatch {
+    static final String PRESET = "mmo.pet.totebag.item.ToteBag_PresetListContainer";
+    static final String TIP = "mmo.pet.totebag.item.ToteBag_LineUpTipsView";
     static void countDraw(ABC abc, MethodBody body, int start) {
         var code = new Code(0);
         for (var ins : body.getCode().code.subList(0, start)) code.writeBytes(ins.getBytes());
@@ -34,7 +36,16 @@ class PetLifecycleProbeAccess extends PetTabSwitchPatch {
             if (t instanceof TraitMethodGetterSetter method)
                 Arrays.fill(abc.method_info.get(method.method_info).param_types, 0);
         }
-        if (name.endsWith("PetIconContainer")) {
+        if (name.equals(PRESET)) {
+            // Call the stub stage unsubscriber. Keep the real dispose and response guards.
+            var cleanup = new Code(0);
+            cleanup.op(GetLocal0); cleanup.op(PushScope); cleanup.op(GetLocal0);
+            cleanup.op(CallSuperVoid, abc.constants.getPublicQnameId("removeListeners", true), 0);
+            cleanup.op(ReturnVoid);
+            method(abc, cls, "removeListeners").setCodeBytes(cleanup.toByteArray());
+        } else if (name.equals(TIP)) {
+            return;
+        } else if (name.endsWith("PetIconContainer")) {
             // Stop after the real registration/removal pair. No art or frame listeners are needed.
             for (var key : List.of("onLoadSuc", "dispose")) {
                 var body = method(abc, cls, key);
@@ -62,12 +73,16 @@ class PetLifecycleProbeAccess extends PetTabSwitchPatch {
     }
     public static void main(String[] args) throws Exception {
         var root = Path.of(args[0]);
-        var files = List.of("interfaces", "play", "petwarehouse", "backpack");
+        var files = List.of("interfaces", "play", "petwarehouse", "backpack", "totebag_code");
         for (int i = 0; i < files.size(); i++) try (var input = Files.newInputStream(Path.of(args[i+1]))) {
             var tags = new SWF(input, false).getAbcList();
             for (var tag : tags) {
                 var abc = tag.getABC();
-                if (abc.findClassByName(INCLUSION + "HKTipsPanel") >= 0) {
+                if (abc.findClassByName(PRESET) >= 0) {
+                    isolate(abc, PRESET, "dispose", "_LineUpTipsView", "_toteInfo", "_refreshFunc",
+                            "removeListeners", "onGetLineUpInfo");
+                    isolate(abc, TIP, "_mcHolder", "onGetIconRes");
+                } else if (abc.findClassByName(INCLUSION + "HKTipsPanel") >= 0) {
                     isolate(abc, INCLUSION + "HKTipsPanel", "onDetailUpdate","refreshView","updatePanel","_firstTab","_showPetCard","_pbi");
                     isolate(abc, PACKAGE + "PetDetectInfo", "onSelectedData","refreshView","aolaFlushDetection");
                 } else if (abc.findClassByName("mmo.petwarehouse.panel.PetWareHousePanel") >= 0) {
@@ -88,7 +103,8 @@ class PetLifecycleProbeAccess extends PetTabSwitchPatch {
                         continue;
                 }
                 if (i >= 2) {
-                    var keep = i == 2 ? List.of(abc.findClassByName("mmo.petwarehouse.panel.PetWareHousePanel"))
+                    var keep = i == 4 ? List.of(abc.findClassByName(PRESET), abc.findClassByName(TIP))
+                        : i == 2 ? List.of(abc.findClassByName("mmo.petwarehouse.panel.PetWareHousePanel"))
                         : List.of(abc.findClassByName(INCLUSION + "HKTipsPanel"), abc.findClassByName(PACKAGE + "PetDetectInfo"));
                     abc.script_info.removeIf(s -> s.traits.traits.stream().noneMatch(
                         t -> t instanceof TraitClass def && keep.contains(def.class_info)));
