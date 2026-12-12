@@ -660,12 +660,17 @@ impl MovieBodyFilter for CatalogResponse {
         let worker_bytes = bytes.clone();
         let parsed = spawn_tokio(async move {
             tokio::task::spawn_blocking(move || match source {
-                CatalogSource::Base => decode_catalog(&worker_bytes),
-                CatalogSource::Startup => parse_versions(&worker_bytes, source),
+                CatalogSource::Base => decode_catalog(&worker_bytes).map(|entries| (entries, None)),
+                CatalogSource::Startup => parse_versions(&worker_bytes, source)
+                    .map(|entries| (entries, startup_status_slot(&worker_bytes))),
             }).await
         }).await.map_err(FetchError::from).and_then(|parsed| parsed);
+        let mut bytes = Arc::into_inner(bytes).expect("catalog worker released response bytes");
         match parsed {
-            Ok(entries) => {
+            Ok((entries, status)) => {
+                if let Some(range) = status {
+                    bytes.splice(range, b"<t>open</t>".iter().copied());
+                }
                 tracing::info!(target: "aola_morph_http", result = "catalog-ready", catalog_url = url.as_str(), entries = entries.len() as u64);
                 if let Ok(mut slot) = catalog.write() {
                     match source {
@@ -676,11 +681,53 @@ impl MovieBodyFilter for CatalogResponse {
             }
             Err(error) => tracing::warn!(target: "aola_morph_http", result = "catalog-failed", catalog_url = url.as_str(), reason = error.to_string().as_str()),
         }
-        Arc::into_inner(bytes).expect("catalog worker released response bytes")
+        bytes
     }
 
     fn fallback(&self, reason: &'static str) {
         tracing::warn!(target: "aola_morph_http", result = "catalog-failed", catalog_url = self.url.as_str(), reason);
+    }
+}
+
+// mmo.checkversion.Load reads r.t before choosing loader~lv.swf or loader~v.swf.
+// Only adjust the player's copy. Keep version overrides and other sections byte-for-byte.
+fn startup_status_slot(xml: &[u8]) -> Option<std::ops::Range<usize>> {
+    // quick-xml reports byte positions after the UTF-8 BOM.
+    let body = xml.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(xml);
+    let offset = xml.len() - body.len();
+    let mut reader = Reader::from_reader(body);
+    let insert = loop {
+        match reader.read_event().ok()? {
+            Event::Start(tag) if tag.name().as_ref() == b"r" => break reader.buffer_position() as usize,
+            Event::Decl(_) | Event::Comment(_) | Event::PI(_) => {}
+            Event::Text(text) if text.iter().all(u8::is_ascii_whitespace) => {}
+            _ => return None,
+        }
+    };
+    let mut status = None;
+    let mut versioned = false;
+    loop {
+        let start = reader.buffer_position() as usize;
+        let event = reader.read_event().ok()?;
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                if matches!(event, Event::Start(_)) {
+                    reader.read_to_end(tag.name()).ok()?;
+                }
+                match tag.name().as_ref() {
+                    b"t" if status.is_none() => status = Some(start..reader.buffer_position() as usize),
+                    b"t" => return None,
+                    b"lv" | b"v" => versioned = true,
+                    _ => {}
+                }
+            }
+            Event::End(_) => {
+                let slot = status.or_else(|| versioned.then_some(insert..insert))?;
+                return Some(offset + slot.start..offset + slot.end);
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
     }
 }
 
@@ -957,6 +1004,43 @@ mod tests {
         ] { assert!(parse_versioned_asset(&url(path)).is_none(), "{path}"); }
         let other = Url::parse("https://local.example/play/fightassets/bitmap/pet53/pet53_2_0~1210.swf").unwrap();
         assert!(parse_versioned_asset(&other).is_none());
+    }
+
+    #[tokio::test]
+    async fn startup_status_only_changes_the_local_catalog_response() {
+        let catalog = Catalog::default();
+        let response = |path: &str, final_url: &str, status: u16, body: &str| {
+            let url = Url::parse(&format!("https://aola.100bt.com/play/{path}")).unwrap();
+            let response = Response {
+                url: final_url.to_owned(), response_body: ResponseBody::File(Ok(body.as_bytes().to_vec())),
+                text_encoding: None, status, redirected: final_url != url.as_str(),
+            };
+            assert!(is_catalog_request(&Request::get(url.to_string()), &url));
+            capture_catalog(catalog.clone(), url, Box::new(response)).body()
+        };
+        let direct = "https://aola.100bt.com/play/start.xml";
+        let timed = "https://aola.100bt.com/play/start~1797091012345.xml";
+        let xml = r#"<r><t>maintenance</t><lv>22</lv><v>11</v><u><f n="peticon/peticon12345" v="83"/></u><m><t>other</t></m></r>"#;
+        for (path, target) in [("start.xml", direct), ("start~1797091012345.xml", timed),
+                               ("start~1797091012345.xml", direct)] {
+            assert_eq!(response(path, target, 200, xml).await.unwrap(), xml.replace("maintenance", "open").as_bytes());
+            assert_eq!(catalog.read().unwrap().startup["peticon/peticon12345"].as_deref(), Some("83"));
+        }
+        for (input, expected) in [
+            ("<r><t>open</t><v>1</v></r>", "<r><t>open</t><v>1</v></r>"),
+            ("<r><t/><v>1</v></r>", "<r><t>open</t><v>1</v></r>"),
+            ("<r><v>1</v></r>", "<r><t>open</t><v>1</v></r>"),
+            ("\u{feff}<?xml version='1.0'?><r>\n <lv>2</lv> <t><![CDATA[stop]]></t></r>",
+             "\u{feff}<?xml version='1.0'?><r>\n <lv>2</lv> <t>open</t></r>"),
+            ("<r><t>a</t><t>b</t></r>", "<r><t>a</t><t>b</t></r>"),
+            ("<r><t>closed</t>", "<r><t>closed</t>"),
+            ("<html><t>closed</t></html>", "<html><t>closed</t></html>"),
+        ] {
+            assert_eq!(response("start.xml", direct, 200, input).await.unwrap(), expected.as_bytes());
+        }
+        for (target, status) in [(direct, 503), ("https://example.org/play/start.xml", 200)] {
+            assert_eq!(response("start.xml", target, status, xml).await.unwrap(), xml.as_bytes());
+        }
     }
 
     #[test]
