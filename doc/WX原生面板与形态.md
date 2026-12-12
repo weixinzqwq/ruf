@@ -815,3 +815,13 @@ python src/tools/spine-backview/stage_model_library.py --models-root <模型库�
 | 交付用 Release EXE | [播放器](../build/step2-release/aola-native-test.exe) · [构建日志](../build/step2-release-exe-final.log) · [改动文件清单](../build/step2-project-files.txt) |
 
 当前工作区缺少构建脚本的旧启动脚本模板 `dist/aola-subtree-scripts-test-20261109`。Release EXE 使用 `build.ps1 -Action build -Jobs 6 -UpdateDist <工作区内的 build/step2-release>` 输出到独立目录。
+
+### 奥奇静态海报超分
+
+2026-12-12，`dist/aola-wx/aola-data/models/aoqi` 下共 19 张 `poster@static.png`，均为 960 × 480，其中 9 张含透明或半透明像素。选取 7108、7543、7600，使用 [Real-ESRGAN Windows 便携包](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) 分别以 `realesrgan-x4plus-anime` 和 `realesrgan-x4plus` 放大 RGB 至 3840 × 1920，再用 Lanczos 缩至 1920 × 960。透明度从原图单独做双线性插值。等比放大沿用已有 `cover` 和 `contain` 布局。
+
+[局部对比](../build/aoqi-poster-sr-20261212/preview/compare-3.png)从左至右为原图插值、动漫模型和通用模型。动漫模型的轮廓更锐利，部分细小花纹会简化。7543 通用模型首次运行出现 `vkQueueSubmit failed -4`，工具仍输出空图，分块改为 120 后重跑成功。[六张样图检查记录](../build/aoqi-poster-sr-20261212/checks.txt)
+
+选用中列动漫模型处理全部 19 张，沿用三张已验证的动漫样图，其余 16 张以 160 像素分块在 Intel Iris Xe 上运行。替换前逐个比对原图和备份。恢复单张时，将 `dist/backups/aoqi-posters-20261212-960x480/<编号>/poster@static.png` 复制回 `dist/aola-wx/aola-data/models/aoqi/<编号>/`。动态海报、动作图集和模型配置未改动。
+
+19 张均保留原 RGB 或 RGBA 类型。逐张对照原图插值后的透明度，缩回原尺寸检查颜色差异和局部异常。安装前后均调用本机 Release 构建的 `decode_static_poster_with_meta` 解码成功。尚未登录游戏检查背包显示。以下文件仅保存在本机。[前后对比](../build/aoqi-poster-sr-20261212/compare.html) · [像素检查](../build/aoqi-poster-sr-20261212/pixels.csv) · [运行包解码记录](../build/aoqi-poster-sr-20261212/installed-check.txt)
