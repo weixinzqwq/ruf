@@ -35,16 +35,15 @@ pub(crate) fn ordinary_branch_prune_enabled() -> bool {
 #[collect(no_drop)]
 pub struct OrphanManager<'gc> {
     orphans: Rc<Vec<DisplayObjectWeak<'gc>>>,
+    // Membership only. Keep the weak list as the single source of traversal order.
+    #[collect(require_static)]
+    registered: std::collections::HashSet<usize>,
 }
 
 impl<'gc> OrphanManager<'gc> {
     pub fn slots(&self) -> usize { self.orphans.len() }
 
     pub(crate) fn weak_slots(&self) -> &[DisplayObjectWeak<'gc>] { &self.orphans }
-
-    fn orphans_mut(&mut self) -> &mut Vec<DisplayObjectWeak<'gc>> {
-        Rc::make_mut(&mut self.orphans)
-    }
 
     /// Adds a `MovieClip` to the orphan list. In AVM2, movies advance their
     /// frames even when they are not on a display list. Unfortunately,
@@ -54,12 +53,8 @@ impl<'gc> OrphanManager<'gc> {
     pub fn add_orphan_obj(&mut self, dobj: DisplayObject<'gc>) {
         // Note: comparing pointers is correct because GcWeak keeps its allocation alive,
         // so the pointers can't overlap by accident.
-        if self
-            .orphans
-            .iter()
-            .all(|d| !std::ptr::eq(d.as_ptr(), dobj.as_ptr()))
-        {
-            self.orphans_mut().push(dobj.downgrade());
+        if self.registered.insert(dobj.as_ptr() as usize) {
+            Rc::make_mut(&mut self.orphans).push(dobj.downgrade());
         }
     }
 
@@ -104,7 +99,7 @@ impl<'gc> OrphanManager<'gc> {
         if profiling { context.frame_profile.stats.orphan_visits += orphan_objs.len() as u64; }
         for (index, orphan) in orphan_objs.iter().enumerate() {
             let object = valid_orphan(*orphan, context.gc());
-            if let Some(sample) = &mut sample { sample.observe(index, object); }
+            if let Some(sample) = &mut sample { sample.observe(index, object, context.library); }
             if let Some(dobj) = object {
                 if reset_rejected { dobj.base().set_goto_orphan_rejected(false); }
                 if goto_idle && goto_idle_root(dobj) {
@@ -149,8 +144,8 @@ impl<'gc> OrphanManager<'gc> {
     /// that have been garbage collected, or are no longer orphans
     /// (they've since acquired a parent).
     pub fn cleanup_dead_orphans(&mut self, mc: &Mutation<'gc>) {
-        self.orphans_mut().retain(|d| {
-            if let Some(dobj) = valid_orphan(*d, mc) {
+        Rc::make_mut(&mut self.orphans).retain(|d| {
+            let keep = if let Some(dobj) = valid_orphan(*d, mc) {
                 // All clips that become orphaned (have their parent removed, or start out with no parent)
                 // get added to the orphan list. However, there's a distinction between clips
                 // that are removed from a RemoveObject tag, and clips that are removed from ActionScript.
@@ -174,8 +169,13 @@ impl<'gc> OrphanManager<'gc> {
                 dobj.placed_by_avm2_script()
             } else {
                 false
+            };
+            if !keep {
+                self.registered.remove(&(d.as_ptr() as usize));
             }
+            keep
         });
+        debug_assert_eq!(self.registered.len(), self.orphans.len());
     }
 }
 
@@ -183,6 +183,7 @@ impl<'gc> Default for OrphanManager<'gc> {
     fn default() -> Self {
         Self {
             orphans: Rc::new(Vec::new()),
+            registered: Default::default(),
         }
     }
 }
@@ -335,6 +336,11 @@ mod stage3_tests {
             let (loader_class, clip_class, text_class) = (classes.loader, classes.movieclip, classes.textfield);
             let loader_value = loader_class.construct(&mut activation, &[]).unwrap();
             let loader_object = loader_value.as_object().unwrap().as_display_object().unwrap();
+            let mut index = OrphanManager::default();
+            index.add_orphan_obj(loader_object);
+            index.add_orphan_obj(loader_object);
+            assert_eq!(index.slots(), 1);
+            assert_eq!(index.registered.len(), 1);
             let DisplayObject::LoaderDisplay(mut loader) = loader_object else { panic!("expected a LoaderDisplay") };
             let info_name = AvmString::new_utf8(activation.gc(), "contentLoaderInfo");
             let info = loader_value.get_public_property(info_name, &mut activation).unwrap()
@@ -359,6 +365,9 @@ mod stage3_tests {
             ancestor.enter_frame(activation.context);
             ancestor.stop(activation.context);
             ancestor.insert_at_index(activation.context, loader_object, 0);
+            index.cleanup_dead_orphans(activation.gc());
+            assert_eq!(index.slots(), 0);
+            assert!(index.registered.is_empty());
             let field = construct_display(text_class, &mut activation);
             assert!(matches!(field, DisplayObject::EditText(_)));
             ancestor.insert_at_index(activation.context, field, 1);

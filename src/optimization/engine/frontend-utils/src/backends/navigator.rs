@@ -256,6 +256,14 @@ impl<F: FutureSpawner<Error>, I: NavigatorInterface> ExternalNavigatorBackend<F,
 
     pub fn with_aola_backpack(mut self, bundle: Option<&Path>) -> Self {
         use aola_display_patch::{ARCHIVED_BACKPACK, DisplayPatch, SUPPLIED_BACKPACK};
+        if let Some(root) = bundle
+            && std::env::var("AOLA_WX_TOOLS").as_deref() == Ok("1")
+            && std::env::var("AOLA_PET_LIFECYCLE").as_deref() != Ok("0")
+        {
+            for recipe in &aola_display_patch::PET_DEPENDENCIES {
+                self.display_patches.push(Arc::new(DisplayPatch::new(recipe, root)));
+            }
+        }
         for recipe in [&SUPPLIED_BACKPACK, &ARCHIVED_BACKPACK] {
             if let Some(root) = bundle {
                 self.display_patches.push(Arc::new(DisplayPatch::new(recipe, root)));

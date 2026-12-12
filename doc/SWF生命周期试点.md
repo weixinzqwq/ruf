@@ -1,5 +1,20 @@
 # 背包视图切换的 SWF 生命周期试点
 
+## 12 月 12 日影片与孤儿关联采样
+
+原日志无法区分同一资源的多个实例，也无法直接把孤儿 Loader 与子影片对应起来。保留 `aola-data/diagnostics/performance-*.jsonl` 的现有输出，WX 工具与背包优化同时启用时默认开启受限的 GC 后采样。启动前可显式设置 `AOLA_MOVIE_RETAIN_DIAG=0` 关闭或 `=1` 开启。普通帧孤儿快照沿用启动脚本中的 `AOLA_ORDINARY_ORPHANS=1`。
+
+| 位置 | 含义 |
+| --- | --- |
+| [core/src/library.rs](../src/optimization/engine/core/src/library.rs) | 以单个播放器的建库顺序分配 movieId，在 `knownMoviesBreakdown.petGroups` 额外列出至多 12 组宠物资源。原有 `loaderRetention` 弱引用追踪补充 movieId，最多 32 份，每键至多两份，保留域分组、年龄、挂载、加载与监听信息。 |
+| [core/src/orphan_census.rs](../src/optimization/engine/core/src/orphan_census.rs) | `ordinaryOrphanSample.petAndLoaderRoots` 在原有最多 256 个样本中按类、所属影片、首个子项影片、子项数及时间轴休眠状态聚合至多 32 组。被省略的条数见 `petAndLoaderRootsOmitted`。只读取现有对象元数据，采样结果不持有显示对象。 |
+| [core/src/orphan_manager.rs](../src/optimization/engine/core/src/orphan_manager.rs) | 过去每次登记都遍历弱引用列表。现在以地址集合判断重复，弱引用移除时同步删除集合项。遍历仍按原有弱列表顺序进行。保留 AVM2 的挂载、唤醒、脚本及回收判断，日志不写对象地址。 |
+| [desktop/src/aola_diagnostics.rs](../src/optimization/engine/desktop/src/aola_diagnostics.rs) | 序列化编号、分组及数量。跨窗口只在同一 processId 和 movieGeneration 中按编号比对。 |
+
+追踪时先看各次 `knownMoviesBreakdown.completedCycle`，不要拿上一轮分组和当前 `gc.knownMovies` 相减。可用 `petAndLoaderRoots[].firstChildMovieId` 对照 `loaderRetention[].movieId` 查找脱离舞台的加载内容。壳对象自身的 movieId 可能与子项不同。相同影片编号可以对应多个显示实例，domainGroup 只在本次快照内有效。未入样、空编号或缺少监听字段均不能证明已释放。
+
+复测分三组，分别只切宠、反复打开关闭背包与仓库、反复进入和退出 Tote 页。每组从新进程开始，关闭后等待多轮 GC，在相同空闲时间比较 `ToteBag_Code`、`ToteBag_LineUpTipsView`、`ToteBag_MainPl` 的数量、年龄和相同编号是否仍在。发现持续增长时再查持有者。当前没有强制卸载共享域、清空全局缓存或按孤儿数触发全量 GC。[切宠改动与验收](背包详情与SWF去重.md#12-月-12-日切宠与旧请求清理)
+
 ## 目标与资源
 
 试点观察背包从普通视图切换到传奇视图后，用户在位移动画结束前关闭背包，旧控件是否继续移动。最初在 2026-11-06 的归档原件上复现；2026-11-21 登录采集取得了新版官方背包。

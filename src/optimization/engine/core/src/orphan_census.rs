@@ -41,6 +41,8 @@ fn movie_label(url: &str) -> &'static str {
     let clean = path.split(['?', '#']).next().unwrap_or_default();
     match clean {
         "pet/newpetpackage~2026111953323155.swf" => "backpack-2026111953323155",
+        "pet/petwarehouse~2026110521924920.swf" => "warehouse-2026110521924920",
+        _ if clean.starts_with("totebag/") => "tote-bag",
         "library/util~2026090340574444.swf" => "util-2026090340574444",
         _ if clean.starts_with("library/") => "other-library",
         _ if clean.starts_with("peticon/") || clean.starts_with("gqpeticon/") => "pet-icon",
@@ -98,8 +100,38 @@ pub struct OrdinarySnapshot {
     pub invalid: usize,
     pub omitted_roots: usize,
     pub groups: Vec<(OrdinaryRootGroup, usize)>,
+    pub pet_roots: Vec<PetRoot>,
+    pub pet_roots_omitted: usize,
     pub script_calls: usize,
     pub script_receivers: BTreeMap<String, usize>,
+}
+
+/// Loader shells can belong to a different movie than the loaded content.
+/// IDs are monotonically allocated within this player, never process addresses.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PetRoot {
+    pub class: String,
+    pub movie_id: Option<u64>,
+    pub first_child_movie_id: Option<u64>,
+    pub children: usize,
+    pub quiet: bool,
+    pub roots: usize,
+}
+
+impl OrdinarySnapshot {
+    fn record_pet_root(&mut self, root: PetRoot) {
+        if let Some(group) = self.pet_roots.iter_mut().find(|g|
+            g.class == root.class && g.movie_id == root.movie_id
+                && g.first_child_movie_id == root.first_child_movie_id
+                && g.children == root.children && g.quiet == root.quiet)
+        {
+            group.roots += 1;
+        } else if self.pet_roots.len() < 32 {
+            self.pet_roots.push(root);
+        } else {
+            self.pet_roots_omitted += 1;
+        }
+    }
 }
 
 // Read the declared ABC class metadata without invoking AS3 property access.
@@ -139,7 +171,7 @@ impl OrdinaryRootSample {
         }
     }
 
-    pub(crate) fn observe(&mut self, index: usize, valid: Option<DisplayObject<'_>>) {
+    pub(crate) fn observe<'gc>(&mut self, index: usize, valid: Option<DisplayObject<'gc>>, library: &crate::library::Library<'gc>) {
         if self.indices.next_if_eq(&index).is_none() { return; }
         self.snapshot.sampled += 1;
         let Some(object) = valid else {
@@ -147,6 +179,19 @@ impl OrdinaryRootSample {
             return;
         };
         let class = object.object2().and_then(declared_class).unwrap_or_else(|| "unknown".to_owned());
+        if crate::library::movie_retain_diag_enabled() && (class == "flash.display::Loader"
+            || class.starts_with("mmo.pet") || class.starts_with("mmo.interfaces.pet.peticon")
+            || class.starts_with("mmo.play.activity.gq.gqpetinfotips::"))
+        {
+            let container = object.as_container();
+            self.snapshot.record_pet_root(PetRoot {
+                class: class.clone(), movie_id: library.movie_diagnostic_id(object.movie()),
+                first_child_movie_id: container.and_then(|c| c.child_by_index(0))
+                    .and_then(|child| library.movie_diagnostic_id(child.movie())),
+                children: container.map_or(0, |c| c.num_children()),
+                quiet: object.base().timeline_quiet(), roots: 1,
+            });
+        }
         let clip = object.as_movie_clip();
         let playback = match clip {
             Some(c) if !c.initialized() => "uninitialized",
@@ -238,6 +283,20 @@ pub(crate) fn after_response(context: &UpdateContext<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pet_roots_are_bounded_and_distinguish_loaded_movies() {
+        let mut sample = OrdinarySnapshot::default();
+        let root = |id| PetRoot {
+            class: "flash.display::Loader".into(), movie_id: Some(1), first_child_movie_id: Some(id),
+            children: 1, quiet: true, roots: 1,
+        };
+        for i in 0..35 { sample.record_pet_root(root(i)); }
+        sample.record_pet_root(root(0));
+        assert_eq!(sample.pet_roots.len(), 32);
+        assert_eq!(sample.pet_roots_omitted, 3);
+        assert_eq!(sample.pet_roots[0].roots, 2);
+    }
 
     #[test]
     fn bounded_indices_cover_both_ends_without_duplicates() {

@@ -59,7 +59,8 @@ impl Resource {
         match self {
             Self::Battle => &BATTLE_PRESENTATION_MARKERS,
             Self::Backpack => &[b"aolaWxBackpackTarget", b"aolaWxCustomPosterTarget", b"aolaWxHasBackpackMorph",
-                b"aola/tools/WxBackpackMorph/smooth-v1\0", b"disposeHead", b"seenOnStage", b"headAddedToStage", b"reloadOnStageHead"],
+                b"aola/tools/WxBackpackMorph/smooth-v1\0", b"disposeHead", b"seenOnStage", b"headAddedToStage", b"reloadOnStageHead",
+                b"aolaPendingDetailPaint", b"aolaFlushDetection"],
             Self::Control => &[b"aola.tools.WxGameUiDomain\0"],
             Self::Start => &[b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"],
             Self::Notice => &[],
@@ -524,7 +525,8 @@ mod tests {
         let version = "2026111953323155";
         let resource = Resource::Backpack;
         let (get, url) = request(resource, version);
-        for missing in [Some(b"reloadOnStageHead".as_slice()), Some(b"aolaWxCustomPosterTarget"), None] {
+        for missing in [Some(b"reloadOnStageHead".as_slice()), Some(b"aolaWxCustomPosterTarget"),
+                        Some(b"aolaPendingDetailPaint"), Some(b"aolaFlushDetection"), None] {
             let mut candidate = movie(2);
             let end = candidate.split_off(candidate.len() - 4);
             let markers = resource.presentation_markers();

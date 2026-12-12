@@ -204,6 +204,9 @@ mod aola_lifetime_tests {
             root.library.sample_retained_movie_loaders(mc, &rooted, None, &external);
             let probes = root.library.known_movies_breakdown().unwrap().loader_retention;
             assert_eq!(probes.len(), 2);
+            assert_ne!(probes[0].instance_id, probes[1].instance_id);
+            assert_eq!(root.library.movie_diagnostic_id(root.movies[2]), Some(probes[0].instance_id));
+            assert_eq!(root.library.movie_diagnostic_id(root.movies[3]), Some(probes[1].instance_id));
             assert!(probes.iter().all(|probe| probe.age_cycles == 11
                 && probe.url_key == "https://aola.100bt.com/play/pet100_1_0.swf"
                 && probe.loader_info_state == "unobserved" && !probe.active_load));
@@ -581,6 +584,7 @@ impl ruffle_render::bitmap::BitmapSource for MovieLibrarySource<'_, '_> {
 #[collect(no_drop)]
 struct MovieLibraryEntry<'gc> {
     movie: SwfMovieWeak<'gc>,
+    instance_id: u64,
     loader_info: Option<LoaderInfoObjectWeak<'gc>>,
     // This handle is anchored in movie.library_roots(), not in the player root.
     #[collect(require_static)]
@@ -622,6 +626,7 @@ pub struct MovieRetentionListener {
 #[derive(Clone, Debug)]
 pub struct MovieLoaderRetention {
     pub url_key: String,
+    pub instance_id: u64,
     pub age_cycles: u64,
     pub domain_group: Option<usize>,
     pub loader_info_state: &'static str,
@@ -646,12 +651,23 @@ pub struct KnownMoviesBreakdown {
     pub non_domain_rooted_bytes: usize,
     pub top_by_instances: Vec<MovieRetentionGroup>,
     pub top_by_bytes: Vec<MovieRetentionGroup>,
+    pub pet_groups: Vec<MovieRetentionGroup>,
     pub loader_retention: Vec<MovieLoaderRetention>,
 }
 
 pub(crate) fn movie_retain_diag_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("AOLA_MOVIE_RETAIN_DIAG").as_deref() == Ok("1"))
+    *ENABLED.get_or_init(|| match std::env::var("AOLA_MOVIE_RETAIN_DIAG") {
+        Ok(value) => value == "1",
+        Err(_) => std::env::var("AOLA_WX_TOOLS").as_deref() == Ok("1")
+            && std::env::var("AOLA_OPTIMIZE_BACKPACK").as_deref() == Ok("1"),
+    })
+}
+
+fn pet_group(key: &str) -> bool {
+    ["::mmo.pet.totebag.", "::mmo.petpackage.", "::mmo.petwarehouse.", "::mmo.peticon.",
+        "::mmo.play.activity.gq.gqpetinfotips.", "/play/pet/newpetpackage.swf",
+        "/play/pet/petwarehouse.swf", "/play/totebag/"].iter().any(|s| key.contains(s))
 }
 
 fn retention_dispatch<'gc>(object: Object<'gc>) -> Option<DispatchObject<'gc>> {
@@ -727,6 +743,7 @@ impl<'gc> MovieLibraries<'gc> {
             let library = Gc::new(mc, RefLock::new(MovieLibrary::new(movie)));
             MovieLibraryEntry {
                 movie: movie.downgrade(),
+                instance_id: self.inventory.created,
                 loader_info: None,
                 library: movie.library_roots().stash(mc, library),
                 created_cycle: self.current_cycle,
@@ -810,6 +827,10 @@ impl<'gc> MovieLibraries<'gc> {
             }).collect();
             groups.sort_unstable_by(|a, b| b.instances.cmp(&a.instances).then_with(|| a.url_key.cmp(&b.url_key)));
             breakdown.top_by_instances = groups.iter().take(TOP_LIMIT).cloned().collect();
+            if movie_retain_diag_enabled() {
+                breakdown.pet_groups = groups.iter().filter(|g| pet_group(&g.url_key))
+                    .take(12).cloned().collect();
+            }
             groups.sort_unstable_by(|a, b| b.total_bytes.cmp(&a.total_bytes).then_with(|| a.url_key.cmp(&b.url_key)));
             breakdown.top_by_bytes = groups.iter().take(TOP_LIMIT).cloned().collect();
             self.last_breakdown = Some(breakdown);
@@ -926,6 +947,11 @@ impl<'gc> Library<'gc> {
         self.movie_libraries.last_breakdown.clone()
     }
 
+    // Copy metadata only. Upgrading additional weak handles during marking changes liveness.
+    pub(crate) fn movie_diagnostic_id(&self, movie: SwfMovie<'gc>) -> Option<u64> {
+        self.movie_libraries.entries.get(&(movie.as_ptr() as usize)).map(|entry| entry.instance_id)
+    }
+
     pub(crate) fn track_movie_loader(&mut self, movie: SwfMovie<'gc>, info: LoaderInfoObject<'gc>) {
         if movie_retain_diag_enabled()
             && let Some(entry) = self.movie_libraries.entries.get_mut(&(movie.as_ptr() as usize))
@@ -945,6 +971,7 @@ impl<'gc> Library<'gc> {
         let libraries = &mut self.movie_libraries;
         let Some(snapshot) = &mut libraries.last_breakdown else { return };
         let mut remaining: HashMap<_, _> = snapshot.top_by_bytes.iter().chain(&snapshot.top_by_instances)
+            .chain(&snapshot.pet_groups)
             .filter(|group| group.stage_domain_rooted < group.instances
                 && (snapshot.non_domain_rooted_movies > 100 || (group.instances >= 3 && group.max_age_cycles > 10)))
             .map(|group| (group.url_key.as_str(), 2))
@@ -987,6 +1014,7 @@ impl<'gc> Library<'gc> {
             let external_callbacks = callbacks.iter().filter(|&&(_, function)| describes_movie(function, movie)).take(8)
                 .map(|&(name, function)| retention_listener(mc, name, function)).collect();
             snapshot.loader_retention.push(MovieLoaderRetention {
+                instance_id: entry.instance_id,
                 url_key, age_cycles, domain_group, loader_info_state,
                 loader_class: loader.map(|loader| loader.instance_class().name().to_qualified_name(mc).to_utf8_lossy().into_owned()),
                 loader_has_parent: loader.is_some_and(|loader| loader.display_object().parent().is_some()),

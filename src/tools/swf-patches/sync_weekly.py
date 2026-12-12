@@ -48,7 +48,8 @@ PATCH_MARKERS = {
         b"mmo.loader.scheduler.ResDomain",
     ),
     "backpack": (b"aolaWxBackpackTarget", b"aolaWxCustomPosterTarget", b"aolaWxHasBackpackMorph",
-                 BACKPACK_HELPER_TAG, b"disposeHead", b"seenOnStage", b"headAddedToStage", b"reloadOnStageHead"),
+                 BACKPACK_HELPER_TAG, b"disposeHead", b"seenOnStage", b"headAddedToStage", b"reloadOnStageHead",
+                 b"aolaPendingDetailPaint", b"aolaFlushDetection"),
     "start": (b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"),
     "control": (b"aola.tools.WxGameUiDomain\0",),
 }

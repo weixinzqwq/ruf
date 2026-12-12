@@ -27,10 +27,11 @@ if __name__ == "__main__":
     if old_dir := os.environ.get("AOLA_OLD_BACKPACK_DIR"):
         previous = (Path(old_dir) / args.candidate.name).read_bytes()
         missing = [m for m in PATCH_MARKERS["backpack"] if m not in previous]
-        assert missing == [b"reloadOnStageHead"], missing
+        assert missing in ([b"aolaPendingDetailPaint", b"aolaFlushDetection"],
+                           [b"reloadOnStageHead", b"aolaPendingDetailPaint", b"aolaFlushDetection"]), missing
         assert not same_candidate(Path(old_dir), {**entry, "candidateSha256": fingerprint(previous)})
     stale = args.work / "previous-hooks.swf"
-    for marker in (b"reloadOnStageHead", b"aolaWxCustomPosterTarget"):
+    for marker in (b"reloadOnStageHead", b"aolaWxCustomPosterTarget", b"aolaPendingDetailPaint", b"aolaFlushDetection"):
         assert marker in PATCH_MARKERS["backpack"]
         stale.write_bytes(candidate.replace(marker, b"_" * len(marker)))
         # An obsolete hook must return before reading the manifest digest.

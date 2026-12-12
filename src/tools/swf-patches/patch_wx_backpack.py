@@ -26,7 +26,7 @@ def build(work,emit=False,source=None):
     scripts = Path(__file__).resolve().parent
     lib = str(ROOT / "toolchain/ffdec/lib/*")
     names = ["WxBackpackPatch", "WxBackpackVisualPatch", "PetListSwitchPatch", "PetTabSwitchPatch",
-             "PetActiveTabSwitchPatch", "PetSwitchPatch"]
+             "PetActiveTabSwitchPatch", "PetSwitchPatch", "PetLifecyclePatch"]
     subprocess.run([JAVA.with_name("javac.exe"), "-encoding", "UTF-8", "-cp", lib, "-d", classes,
                     *(scripts / (name+".java") for name in names)],check=True)
     globals_dir = ENGINE / "core/src/avm2/globals"

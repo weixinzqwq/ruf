@@ -141,6 +141,7 @@ public class WxBackpackPatch {
         PetListSwitchPatch.apply(abc);
         PetTabSwitchPatch.apply(abc);
         PetActiveTabSwitchPatch.apply(abc);
+        PetLifecyclePatch.backpack(abc);
         revision(abc, false);
         scale(abc, false);
         WxBackpackVisualPatch.apply(abc, false);

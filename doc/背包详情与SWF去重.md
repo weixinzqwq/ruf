@@ -1,5 +1,27 @@
 # 背包详情与SWF去重
 
+## 12 月 12 日切宠与旧请求清理
+
+[PID 10384 的原始日志](../dist/aola-wx/aola-data/diagnostics/performance-1797041675326709900-10384.jsonl) 中，312 次详情外层调用有 32 次超过 1 秒，P95 为 1,275.34 ms，最慢 1,822.09 ms。第 777 行的 `PetDetailDataMap/onPMDetailUpdate` 包含下游同步调用，耗时 1,541.46 ms。第 279 轮 GC 后剩余 905 份影片，这个值包含正常存活资源。第 277 轮的分组记录里有三类 ToteBag 资源各 21 份。尚缺实例持有关系及系统硬缺页记录。[本地分析与时间线](../build/pet-audit-10384/核查报告.md)
+
+### 改动范围
+
+- [PetLifecyclePatch.java](../src/tools/swf-patches/PetLifecyclePatch.java) 由 [WxBackpackPatch.java](../src/tools/swf-patches/WxBackpackPatch.java) 在两份 WX 背包及周更构建中调用。`PetCardList.onPetDetailedCached` 和 `PetDetectInfo.onSelectedData` 复用同一次事件中的只读详情。会改变锁定状态的 `HKTipsPanel` 仍使用自己的数据。隐藏时保留最新值，显示魂卡、展开检测页或返回技能页时按需刷新。没有改动数据服务的全局缓存或发包行为。
+- `AstralSpirit`、`Inscription`、`PetCard2` 的 dispose 先调用父类解除详情及局部更新监听，`PackageControlBar` 也移除页签监听。正常切宠时保留仍在使用的控件。宿主与周更脚本检查 `aolaPendingDetailPaint` 和 `aolaFlushDetection`，旧版同名候选回退到包内配方。
+- `petwarehouse~2026110521924920.swf` 的 `PetWareHousePanel.onPetDetail` 只接受当前卡片的 ID，保留服务端回包缓存。旧页释放后清空 views，`PetDetail.reset/dispose` 清理实际使用的图标管理器。
+- `interfaces~2026121050380262.swf` 的 `PetIconLoader_Movie_New.stopLoad` 按 URL 和回调取消 0 号文件，阻止晚到的完成或失败重试。独立大位图中断时调用原来的解绑与 unloadAndStop，旧 Loader 事件受来源检查。容器在自身解除离开舞台监听，停载后忽略成功回调。
+- `play~2026121050380262.swf` 的 `PetIconHandler.dispose` 显式移除宿主监听。`GQPetInfoTips` 销毁后忽略迟到回复，仅在宿主仍引用当前实例时清空 ActPetTips。共享域和其他请求继续按既有逻辑管理。
+
+### 构建与验收
+
+[辅助补丁脚本](../src/tools/swf-patches/patch_pet_lifecycle.py) 读取本地 `resources/swf-reference/pet-lifecycle/` 下三份带版本的官方原件。生成候选时核对 ABC 原始字节，仅改动 6 个 DoABC 标签。运行 `python src/tools/swf-patches/patch_pet_lifecycle.py --output-dir build/pet-lifecycle-check` 可在新目录复核配方。换版后应先复核类、方法、分支和公开接口，再更新版本、大小及配方。WX 打包仅随包复制本地已有的对应原件。
+
+[响应过滤器](../src/optimization/engine/frontend-utils/src/backends/navigator/aola_display_patch.rs) 要求指定官方路径和版本、完整响应及与随包原件字节相同。资源缺失、不同版本、范围请求或内容不符均保留原响应。运行时使用 `swf-backpack/` 下的 `interfaces.swf`、`play.swf`、`petwarehouse.swf` 作为原件对照。启动前设置 `AOLA_PET_LIFECYCLE=0` 可单独停用这三处辅助改动。旧播放器和旧背包在本机 `build/pet-fix-10384/rollback/`，回退时退出游戏并恢复这两项。
+
+两份背包均通过模型、阵容、列表、普通页签和活动页签的 AVM2 回归。[生命周期夹具](../src/tools/swf-patches/test_pet_lifecycle.py) 执行补丁的真实条件分支，用计数器替换后续完整绘制，用本地模拟服务检查主文件取消、独立位图停载、移出舞台解绑、提示重绑、迟到回包及重新显示。两份背包及三个依赖共回读 26 份目标类指令。另已检查原始 URL、缓存响应、篡改回退和旧周更候选。[本地测试记录](../build/pet-fix-10384/evidence/) · [诊断字段与复测](SWF生命周期试点.md#12-月-12-日影片与孤儿关联采样)
+
+未登录游戏复现。仍需按相同宠物、页签、窗口与渲染设置比较冷加载和热缓存的详情 P95、超秒次数、每帧孤儿阶段耗时，并检查切换、关闭重开、锁定和正常模型缩放。
+
 ## 12 月 10 日自制模型开启时的卡顿
 
 PID 18452 的 226 条实机记录中，首条建立基线，后续 225 个区间覆盖 1,181.4 秒。按区间秒数加权，逻辑帧率为 21.39 FPS，实际呈现为 20.98 FPS。24,783 次呈现间隔中有 98 次超过 1 秒。所有样本均开启原生 Spine。下表使用北京时间，时间为采样窗口末尾。[原始性能日志](../dist/aola-wx/aola-data/diagnostics/performance-1796906695198177400-18452.jsonl)

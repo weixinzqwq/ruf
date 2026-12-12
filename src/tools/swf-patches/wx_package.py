@@ -146,6 +146,11 @@ def package(output, executable, *, close_phases=False, orphan_goto=False, battle
             shutil.copyfile(original, asset)
         if wx_tools:
             from wx_game_ui import build_bundle
+            from patch_pet_lifecycle import REFERENCE as pet_reference, SOURCES as pet_sources
+            for name, (version, size, _) in pet_sources.items():
+                source = pet_reference / f"{name}~{version}.swf"
+                if source.is_file() and source.stat().st_size == size:
+                    shutil.copyfile(source, staging / "swf-backpack" / f"{name}.swf")
             build_bundle(staging / "swf-game-ui")
             profiles = (
                 ("battle", "patch_wx_battle.py", ("swf-battle/wx-model.swf",)),

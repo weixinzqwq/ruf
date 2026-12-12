@@ -9,6 +9,7 @@ use url::Url;
 mod battle_profile { include!("aola_battle_profile.rs"); }
 mod wx_supplied { include!("aola_wx_supplied.rs"); }
 mod wx_archived { include!("aola_wx_archived.rs"); }
+mod pet_edits { include!("aola_pet_lifecycle_edits.rs"); }
 
 type ModelEdits = &'static [(usize, usize, &'static [u8])];
 
@@ -25,7 +26,7 @@ fn matches_model_overlay(base: &[u8], mut candidate: &[u8], edits: ModelEdits) -
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Resource { Notice, Battle, SuppliedBackpack, ArchivedBackpack }
+enum Resource { Notice, Battle, SuppliedBackpack, ArchivedBackpack, PetDependency(&'static str) }
 
 pub(super) struct Recipe {
     path: &'static str,
@@ -72,6 +73,24 @@ pub(super) static ARCHIVED_BACKPACK: Recipe = Recipe {
     resource: Resource::ArchivedBackpack,
 };
 
+pub(super) static PET_DEPENDENCIES: [Recipe; 3] = [
+    Recipe {
+        path: "/play/library/interfaces", version: "2026121050380262",
+        original_size: 1_127_595, movie_size: 3_134_780, edits: pet_edits::INTERFACES,
+        resource: Resource::PetDependency("interfaces.swf"),
+    },
+    Recipe {
+        path: "/play/play", version: "2026121050380262",
+        original_size: 959_513, movie_size: 2_422_608, edits: pet_edits::PLAY,
+        resource: Resource::PetDependency("play.swf"),
+    },
+    Recipe {
+        path: "/play/pet/petwarehouse", version: "2026110521924920",
+        original_size: 757_557, movie_size: 1_091_870, edits: pet_edits::PETWAREHOUSE,
+        resource: Resource::PetDependency("petwarehouse.swf"),
+    },
+];
+
 impl Recipe {
     pub(super) fn version_for_path(&self, path: &str) -> Option<&'static str> {
         (self.path == path && !self.version.is_empty()).then_some(self.version)
@@ -85,6 +104,7 @@ impl Recipe {
         match self.resource {
             Resource::Notice => tracing::info!(target: "aola_notice", source, result, version),
             Resource::Battle => tracing::info!(target: "aola_battle", source, result, version),
+            Resource::PetDependency(name) => tracing::info!(target: "aola_backpack", source, result, version, name),
             Resource::SuppliedBackpack | Resource::ArchivedBackpack => {
                 let mode = if self.resource == Resource::SuppliedBackpack { "supplied" } else { "archived" };
                 tracing::info!(target: "aola_backpack", source, result, version, mode);
@@ -137,7 +157,17 @@ impl Recipe {
         let mut movie = Vec::with_capacity(self.movie_size);
         movie.extend_from_slice(b"FWS");
         movie.extend_from_slice(&original[3..8]);
-        movie.extend(decode_movie(original, self.movie_size)?);
+        if matches!(self.resource, Resource::PetDependency(_)) && original.starts_with(b"CWS\x12") {
+            let mut z = flate2::read::ZlibDecoder::new(&original[8..]);
+            (&mut z).take(self.movie_size as u64 - 7).read_to_end(&mut movie)?;
+            if movie.len() != self.movie_size || z.total_in() != original.len() as u64 - 8
+                || original[4..8] != (self.movie_size as u32).to_le_bytes()
+            {
+                return Err(io::Error::other("unexpected compressed pet SWF"));
+            }
+        } else {
+            movie.extend(decode_movie(original, self.movie_size)?);
+        }
         let mut candidate = Vec::with_capacity(movie.len() + 512);
         let mut cursor = 0;
         for &(offset, removed, added) in self.edits {
@@ -174,6 +204,7 @@ impl DisplayPatch {
             let name = match self.recipe.resource {
                 Resource::SuppliedBackpack => "supplied.swf",
                 Resource::ArchivedBackpack => "archived.swf",
+                Resource::PetDependency(name) => name,
                 _ => "original.swf",
             };
             std::fs::File::open(self.root.join(name))?
@@ -193,7 +224,7 @@ impl DisplayPatch {
                 Resource::Battle => ("wx-model.swf", battle_profile::MODEL_EDITS),
                 Resource::SuppliedBackpack => ("supplied-wx.swf", wx_supplied::EDITS),
                 Resource::ArchivedBackpack => ("archived-wx.swf", wx_archived::EDITS),
-                Resource::Notice => return Ok(base),
+                Resource::Notice | Resource::PetDependency(_) => return Ok(base),
             };
             let expected = edits.iter().fold(base.len(), |n, &(_, removed, after)| n - removed + after.len());
             let mut model = Vec::new();
@@ -296,7 +327,7 @@ mod tests {
 
     #[test]
     fn aola_notice_accepts_only_the_versioned_official_get() {
-        for recipe in [&NOTICE, &BATTLE, &ARCHIVED_BACKPACK] {
+        for recipe in [&NOTICE, &BATTLE, &ARCHIVED_BACKPACK].into_iter().chain(&PET_DEPENDENCIES) {
             let official = format!("https://aola.100bt.com{}~{}.swf", recipe.path, recipe.version);
             let url = Url::parse(&official).unwrap();
             let get = Request::get(official.clone());
@@ -310,6 +341,32 @@ mod tests {
             let mut range = get;
             range.set_headers([("Range".into(), "bytes=0-99".into())].into_iter().collect());
             assert!(!recipe.accepts(&range, &url));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the offline patch_pet_lifecycle.py output and the WX bundle"]
+    fn aola_pet_lifecycle_matches_reviewed_movies_and_falls_back_on_drift() {
+        let fixtures = PathBuf::from(std::env::var_os("AOLA_PET_FIXTURES").unwrap());
+        let bundle = PathBuf::from(std::env::var_os("AOLA_PET_BUNDLE").unwrap());
+        for recipe in &PET_DEPENDENCIES {
+            let Resource::PetDependency(name) = recipe.resource else { unreachable!() };
+            let patch = DisplayPatch::new(recipe, &bundle);
+            let dir = fixtures.join(name.trim_end_matches(".swf"));
+            let mut original = std::fs::read(dir.join("original.swf")).unwrap();
+            let expected = std::fs::read(dir.join("candidate.swf")).unwrap();
+            for source in ["network", "cache"] {
+                let actual = patch.select(source, recipe.version, &original).unwrap();
+                assert!(actual == expected, "{name} bytecode differs");
+            }
+            original[8] ^= 1;
+            assert!(patch.select("cache", recipe.version, &original).is_none());
+            assert!(DisplayPatch::new(recipe, &dir).candidate().is_err());
+        }
+        for (recipe, name) in [(&SUPPLIED_BACKPACK, "supplied"), (&ARCHIVED_BACKPACK, "archived")] {
+            let patch = DisplayPatch::new(recipe, &bundle);
+            let expected = std::fs::read(bundle.join(format!("{name}-wx.swf"))).unwrap();
+            assert!(patch.candidate().unwrap() == expected, "stale {name} backpack");
         }
     }
 

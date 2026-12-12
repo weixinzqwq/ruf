@@ -216,7 +216,7 @@ impl PerformanceLog {
         let logged_breakdown_cycle = gc.known_movies_breakdown.as_ref()
             .filter(|snapshot| final_sample || self.last_breakdown_cycle != Some(snapshot.completed_cycle))
             .map(|snapshot| {
-                let [by_instances, by_bytes] = [&snapshot.top_by_instances, &snapshot.top_by_bytes].map(|groups| {
+                let [by_instances, by_bytes, pets] = [&snapshot.top_by_instances, &snapshot.top_by_bytes, &snapshot.pet_groups].map(|groups| {
                     groups.iter().map(|group| json!({
                         "urlKey":group.url_key, "instances":group.instances,
                         "stageDomainRooted":group.stage_domain_rooted, "totalBytes":group.total_bytes,
@@ -232,6 +232,7 @@ impl PerformanceLog {
                     "nonDomainRootedMovies":snapshot.non_domain_rooted_movies,
                     "nonDomainRootedBytes":snapshot.non_domain_rooted_bytes,
                     "topByInstances":by_instances, "topByBytes":by_bytes,
+                    "petGroups":pets,
                 });
                 if !snapshot.loader_retention.is_empty() {
                     let listeners = |items: &[ruffle_core::MovieRetentionListener]| {
@@ -240,7 +241,8 @@ impl PerformanceLog {
                         })).collect::<Vec<_>>()
                     };
                     row["knownMoviesBreakdown"]["loaderRetention"] = json!(snapshot.loader_retention.iter().map(|movie| json!({
-                        "urlKey":movie.url_key, "ageCycles":movie.age_cycles, "domainGroup":movie.domain_group,
+                        "urlKey":movie.url_key, "movieId":movie.instance_id,
+                        "ageCycles":movie.age_cycles, "domainGroup":movie.domain_group,
                         "loaderInfoState":movie.loader_info_state, "loaderClass":movie.loader_class,
                         "loaderHasParent":movie.loader_has_parent, "activeLoad":movie.active_load,
                         "loaderInfoListeners":listeners(&movie.loader_info_listeners),
@@ -353,6 +355,11 @@ fn ordinary_orphan_sample_record(s: &ruffle_core::orphan_census::OrdinarySnapsho
     json!({
         "ordinaryFrame":s.frame, "inBattle":s.in_battle, "slots":s.slots,
         "sampled":s.sampled, "invalid":s.invalid, "omittedRoots":s.omitted_roots,
+        "petAndLoaderRoots":s.pet_roots.iter().map(|g| json!({
+            "class":g.class, "movieId":g.movie_id, "firstChildMovieId":g.first_child_movie_id,
+            "children":g.children, "timelineQuiet":g.quiet, "roots":g.roots,
+        })).collect::<Vec<_>>(),
+        "petAndLoaderRootsOmitted":s.pet_roots_omitted,
         "groups":groups,
         "frameScriptReceivers": {
             "directCalls": s.script_calls,
@@ -423,6 +430,23 @@ fn tick_interval(old: ruffle_core::PerformanceStats, now: ruffle_core::Performan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aola_orphan_movie_links_are_distinct_from_the_loader_shell() {
+        use ruffle_core::orphan_census::{OrdinarySnapshot, PetRoot};
+        let snapshot = OrdinarySnapshot {
+            pet_roots: vec![PetRoot {
+                class: "flash.display::Loader".into(), movie_id: Some(2), first_child_movie_id: Some(17),
+                children: 1, quiet: false, roots: 1,
+            }],
+            pet_roots_omitted: 3,
+            ..Default::default()
+        };
+        let row = ordinary_orphan_sample_record(&snapshot);
+        assert_eq!(row["petAndLoaderRoots"][0]["movieId"], 2);
+        assert_eq!(row["petAndLoaderRoots"][0]["firstChildMovieId"], 17);
+        assert_eq!(row["petAndLoaderRootsOmitted"], 3);
+    }
 
     #[test]
     fn aola_present_gap_percentiles_use_only_the_sample_interval() {

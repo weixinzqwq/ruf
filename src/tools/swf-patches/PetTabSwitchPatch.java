@@ -156,7 +156,7 @@ class PetTabSwitchPatch {
         return helper.name_index;
     }
 
-    private static void readDisplaySnapshot(ABC abc, MethodBody body, int helper) throws Exception {
+    static void readDisplaySnapshot(ABC abc, MethodBody body, int helper) throws Exception {
         var code = body.getCode();
         var calls = code.code.stream().filter(ins -> ins.definition.instructionCode == CallProperty
             && ins.operands[1] == 1 && name(abc, ins).equals("getPetDetailInfo")).toList();
