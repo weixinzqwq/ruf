@@ -4,6 +4,8 @@
 use super::*;
 
 pub(crate) struct Batch {
+    pub branch: usize,
+    pub attachments: usize,
     pub page: usize,
     pub blend: BlendMode,
     pub color: [u8; 4],
@@ -24,6 +26,18 @@ impl EvalScratch {
         model: &SpineAsset,
         name: &str,
         time: f32,
+    ) -> &[Batch] {
+        self.evaluate_split(model, name, time, &[])
+    }
+
+    // Only the worker separates top-level branches for the idle registration measurement.
+    // Playback passes an empty slice and retains the original batching and draw order.
+    pub(super) fn evaluate_split(
+        &mut self,
+        model: &SpineAsset,
+        name: &str,
+        time: f32,
+        branches: &[usize],
     ) -> &[Batch] {
         let anim = model.animations.get(name);
         let mut slot_att_override = vec![None; model.slots.len()];
@@ -104,12 +118,15 @@ impl EvalScratch {
                                 (scol[2] * color[2] * 255.0).round().clamp(0.0, 255.0) as u8,
                                 (alpha * 255.0).round().clamp(0.0, 255.0) as u8,
                             ];
+                            let branch = branches.get(slot.bone).copied().unwrap_or(0);
                             if used == 0 || {
                                 let b: &Batch = &self.batches[used - 1];
-                                (b.page, b.blend, b.color) != (region.page, slot.blend, qcol)
+                                b.branch != branch || (b.page, b.blend, b.color) != (region.page, slot.blend, qcol)
                             } {
                                 if used == self.batches.len() {
                                     self.batches.push(Batch {
+                                        branch,
+                                        attachments: 0,
                                         page: region.page,
                                         blend: slot.blend,
                                         color: qcol,
@@ -118,6 +135,8 @@ impl EvalScratch {
                                     });
                                 }
                                 let batch = &mut self.batches[used];
+                                batch.branch = branch;
+                                batch.attachments = 0;
                                 batch.page = region.page;
                                 batch.blend = slot.blend;
                                 batch.color = qcol;
@@ -137,6 +156,7 @@ impl EvalScratch {
                                 })
                                 .map(|d| sample_deform(&d.keys, time));
                             let clip_poly = active_clip.as_ref().map(|(p, _)| p.as_slice());
+                            let before = batch.indices.len();
                             append_attachment_geometry(
                                 att,
                                 slot.bone,
@@ -146,6 +166,9 @@ impl EvalScratch {
                                 &mut batch.vertices,
                                 &mut batch.indices,
                             );
+                            if !branches.is_empty() && batch.indices.len() > before {
+                                batch.attachments += 1;
+                            }
                         }
                     }
                     Attachment::Path { .. } => {}

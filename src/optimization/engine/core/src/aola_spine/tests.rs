@@ -461,6 +461,7 @@ fn render_thread_checks_final_epochs_and_only_trims_battle() {
         &host,
         (32, 32),
         || None,
+        || None,
         1,
         ruffle_render::matrix::Matrix::IDENTITY,
         &mut commands,
@@ -497,7 +498,7 @@ fn render_thread_checks_final_epochs_and_only_trims_battle() {
     waiting(&mut m, &poster, epochs);
     m.admit(&poster.key, 2 * FIXTURE_MODEL_BYTES, &r);
     m.upload(&mut r, 2);
-    assert!(m.draw(&url, &poster, &binding, (960,560), || None, 1,
+    assert!(m.draw(&url, &poster, &binding, (960,560), || None, || None, 1,
         ruffle_render::matrix::Matrix::IDENTITY, &mut CommandList::new(), Transform::default()));
     assert!(!m.active("unobserved", &pet, &host));
     aola_h5_pet::set_enabled(true);
@@ -516,7 +517,7 @@ fn check_pending_draws(renderer: &mut dyn RenderBackend) {
     let mut pet = request(5336, false);
     let draw = |m: &mut NativeSpineManager, pet: &SpineRequest| {
         let mut commands = CommandList::new();
-        let hidden = m.draw(url, pet, &host, (32, 32), || None, 1,
+        let hidden = m.draw(url, pet, &host, (32, 32), || None, || None, 1,
             ruffle_render::matrix::Matrix::IDENTITY, &mut commands, Transform::default());
         assert!(commands.is_empty());
         hidden
@@ -628,12 +629,12 @@ fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: 
     }
     view(&mut m, 10008);
     assert_eq!(battle_count(&m), 0);
-    // A warm texture carries Flash host registrations only until the next boundary.
+    // A battle boundary must drop Flash host registrations even for warm textures.
     let newest = request(10007, true);
     let host = resolve_class_binding("pet10007_1_2_0").unwrap();
     let draw_battle = |m: &mut NativeSpineManager| {
         let mut commands = CommandList::new();
-        assert!(m.draw("official", &newest, &host, (32, 32), || None, 17,
+        assert!(m.draw("official", &newest, &host, (32, 32), || None, || None, 17,
             ruffle_render::matrix::Matrix::IDENTITY, &mut commands, Transform::default()));
         assert!(!commands.is_empty());
     };
@@ -649,8 +650,10 @@ fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: 
     }
     let uploads = m.stats.uploaded_pages;
     for boundary in [aola_h5_pet::on_battle_exit as fn(), aola_h5_pet::on_battle_enter] {
+        assert!(!m.battle_hosts.is_empty());
         boundary();
         assert!(m.begin_render(nav, renderer));
+        assert!(m.battle_hosts.is_empty());
         assert_eq!(m.entries.len(), 6);
         assert_eq!((m.stats.resident_bytes, m.stats.reserved_bytes), (6 * FIXTURE_MODEL_BYTES, 0));
         for id in 10002..10008 {
@@ -662,7 +665,7 @@ fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: 
         draw_battle(&mut m);
         assert_eq!(m.stats.uploaded_pages, uploads);
     }
-    check_battle_anchor_stability(&mut m, &newest);
+    check_battle_anchor_stability(&mut m, &newest, renderer);
     let mut rules = (*crate::wx_observer::morph_rule_snapshot()).clone();
     rules.spine_battle_map.remove(&10002);
     rules.spine_battle_map.insert(10003, ModelRef::Aola(6044));
@@ -677,7 +680,8 @@ fn check_battle_prewarm_and_retention(nav: &mut dyn NavigatorBackend, renderer: 
     assert_eq!(m.stats.resident_bytes + m.stats.reserved_bytes, 0);
 }
 
-fn check_battle_anchor_stability(m: &mut NativeSpineManager, pet: &SpineRequest) {
+fn check_battle_anchor_stability(m: &mut NativeSpineManager, pet: &SpineRequest, renderer: &mut dyn RenderBackend) {
+    use ruffle_render::commands::Command;
     let idle0 = resolve_class_binding("pet10007_2_1_0").unwrap();
     let idle9 = resolve_class_binding("pet10007_2_1_9").unwrap();
     let atk45 = resolve_class_binding("pet10007_2_4_45").unwrap();
@@ -699,14 +703,19 @@ fn check_battle_anchor_stability(m: &mut NativeSpineManager, pet: &SpineRequest)
             binding,
             (1024, 1024),
             || Some(bounds),
+            || (container == 303 || (container == 404 && binding == &idle9)).then(|| BattleConfig::parse(
+                "3$1:0,-125.6,-293;1,-524.6,-287#4:0,0,0;1,-10,0",
+                || Some((0.0, 1.0, 259.0, 311.0)),
+            )),
             container,
             local,
             &mut commands,
             Transform { matrix: local, ..Transform::default() },
         ));
-        assert!(!commands.is_empty());
-        let State::Admitted(gpu) = &m.entries[&pet.key].state else { panic!("expected admitted") };
-        let t = &gpu.targets[&(container, true)];
+        let t = &m.battle_hosts[&(container, true)].target;
+        let [Command::Blend(group, _)] = &commands.commands[..] else { panic!("expected a layer") };
+        let Command::RenderTexturedMesh(body) = &group.commands[0] else { panic!("expected body") };
+        assert_eq!((body.transform.matrix.tx, body.transform.matrix.ty), (t.x, t.y));
         (t.x, t.y, t.bounds, t.anchor_rank)
     };
     let idle_bounds = (0.0, 0.0, 200.0, 260.0);
@@ -717,6 +726,10 @@ fn check_battle_anchor_stability(m: &mut NativeSpineManager, pet: &SpineRequest)
 
     // 1. Idle frame 0 locks rank 3 and survives a multi-frame cutscene gap + shifted attack/idle frames.
     assert_eq!(draw_at(m, &idle0, 101, -125.6, -293.0, idle_bounds), (expected_x, expected_y, idle_bounds, 3));
+    m.remove(&pet.key);
+    waiting(m, pet, Epochs::current(true).unwrap());
+    m.admit(&pet.key, aola_h5_pet::gpu_budget(), renderer);
+    assert!(m.upload(renderer, 2));
     m.frame += 20;
     assert_eq!(draw_at(m, &atk45, 101, -813.6, -617.0, atk_bounds), (expected_x, expected_y, idle_bounds, 3));
     m.frame += 5;
@@ -730,6 +743,25 @@ fn check_battle_anchor_stability(m: &mut NativeSpineManager, pet: &SpineRequest)
     assert_eq!(draw_at(m, &idle0, 202, -125.6, -293.0, idle_bounds), (expected_x, expected_y, idle_bounds, 3));
     m.frame += 10;
     assert_eq!(draw_at(m, &atk45, 202, -921.6, -692.0, atk_bounds), (expected_x, expected_y, idle_bounds, 3));
+
+    // 3. First visibility on an attack can resolve the original idle frame immediately.
+    let canonical = (expected_x, expected_y, (0.0, 1.0, 259.0, 311.0), 3);
+    assert_eq!(draw_at(m, &atk45, 303, -813.6, -617.0, atk_bounds), canonical);
+    assert_eq!(draw_at(m, &idle9, 303, -524.6, -287.0, mid_bounds), canonical);
+    assert_eq!(draw_at(m, &idle0, 303, -125.6, -293.0, canonical.2), canonical);
+    // Split movies may first provide the config with the idle animation.
+    assert_eq!(draw_at(m, &atk45, 404, -813.6, -617.0, atk_bounds).3, 0);
+    assert_eq!(draw_at(m, &idle9, 404, -524.6, -287.0, mid_bounds), canonical);
+
+    // A reused team slot must not pass its previous occupant's anchor to the incoming pet.
+    let replacement = request(10006, true);
+    let first = resolve_class_binding("pet10006_2_1_0").unwrap();
+    assert!(m.draw(
+        "official", &replacement, &first, (200, 260), || Some(idle_bounds), || None, 303,
+        ruffle_render::matrix::Matrix::IDENTITY, &mut CommandList::new(), Transform::default(),
+    ));
+    assert_eq!(m.battle_hosts[&(303, true)].target.bounds, idle_bounds);
+    assert_eq!(draw_at(m, &atk45, 303, -813.6, -617.0, atk_bounds), canonical);
 }
 
 // Use the admitted model above so only one test mutates the global toggle and epochs.
@@ -757,7 +789,7 @@ fn check_draw_color_transforms(
     ] {
         let mut commands = CommandList::new();
         assert!(manager.draw(
-            url, pet, host, (32, 32), || None, 1,
+            url, pet, host, (32, 32), || None, || None, 1,
             ruffle_render::matrix::Matrix::IDENTITY, &mut commands,
             Transform { color_transform: root, ..Transform::default() },
         ));
@@ -785,7 +817,7 @@ fn check_draw_color_transforms(
         let State::Admitted(gpu) = &mut manager.entries.get_mut(&pet.key).unwrap().state else { unreachable!() };
         gpu.asset.model = SpineAsset::parse(json.as_bytes(), ATLAS, &[(4, 2), (2, 4)]).unwrap();
         let mut commands = CommandList::new();
-        assert!(manager.draw(url, pet, host, (32, 32), || None, 1,
+        assert!(manager.draw(url, pet, host, (32, 32), || None, || None, 1,
             ruffle_render::matrix::Matrix::IDENTITY, &mut commands,
             Transform { color_transform: root, ..Transform::default() }));
         let meshes = if layered {
@@ -800,6 +832,59 @@ fn check_draw_color_transforms(
         assert_eq!((body.blend_mode, wing.blend_mode), (BlendMode::Normal, mode));
     }
     assert_eq!(manager.stats.fallback_render_context, 0);
+}
+
+#[test]
+fn battle_action_uses_the_last_flash_frame_and_rejects_ambiguous_sequences() {
+    let attack = (0..30).map(|i| format!("{i},1,2")).collect::<Vec<_>>().join(";");
+    let config = BattleConfig::parse(
+        &format!("\u{feff}3$1:0,-108,-191.6;1,-3,-7#2:0,0,0;0,0,0#4:{attack};#6:0,0,0;2,0,0"),
+        || Some((0.0, 0.0, 219.0, 199.0)),
+    );
+    assert_eq!(config.idle.unwrap().0, swf::Twips::from_pixels(-108.0));
+    let time = |name| config.action_time(&resolve_class_binding(name).unwrap(), 1.833);
+    assert_eq!(time("pet6053_2_4_0"), Some(0.0));
+    assert_eq!(time("pet6053_2_4_15"), Some(15.0 / 29.0 * 1.833));
+    assert_eq!(time("pet6053_2_4_29"), Some(1.833));
+    for name in ["pet6053_2_4_30", "pet6053_2_1_1", "pet6053_2_2_0", "pet6053_2_6_2"] {
+        assert_eq!(time(name), None);
+    }
+    assert!(BattleConfig::parse("1:0,NaN,1", || panic!()).idle.is_none());
+}
+
+#[test]
+fn battle_registration_preserves_scenery_and_all_drawn_attachments() {
+    use serde_json::json;
+    // Identical textures and colors force the effect and body into one playback batch.
+    for (offset, correct) in [(40, false), (220, true)] {
+        let mut slots = Vec::new();
+        let mut attachments = json!({});
+        for i in 0..10 {
+            let name = format!("s{i}");
+            slots.push(json!({"name":name,"bone":if i == 9 {"fx"} else {"body"},"attachment":"body"}));
+            attachments[name] = json!({"body":{"width":40,"height":40}});
+        }
+        let rig = json!({"skeleton":{"spine":"3.8.99"},
+            "bones":[{"name":"root"},{"name":"group","parent":"root"},
+                     {"name":"body","parent":"group"},{"name":"fx","parent":"root","x":offset}],
+            "slots":slots,"skins":[{"name":"default","attachments":attachments}],
+            "animations":{"1_1":{},"2_1":{}}});
+        let asset = fixed_size_asset(&serde_json::to_vec(&rig).unwrap(), ATLAS, &[png(4, 2), png(2, 4)], 4);
+        let mut scratch = EvalScratch::default();
+        let model = &asset.model;
+        let full = registration::bounds(scratch.evaluate(model, "1_1", 0.0), Some(&asset.pages)).unwrap();
+        assert_eq!(full, model.registration_bounds(true, false));
+        assert_eq!(full, model.battle_bounds(true, full));
+        assert_eq!(full, model.registration_bounds(false, false));
+        let chosen = model.battle_bounds(false, (0.0, 0.0, 24.0, 24.0));
+        assert_eq!(chosen != full, correct);
+        let drawn = scratch.evaluate(model, "1_1", 0.0);
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].indices.len(), 60);
+    }
+    let rival = (0.0, 0.0, 921.0, 364.0);
+    let body = (0.0, 0.0, 408.0, 365.0);
+    assert!(!registration::matches_body(rival, body, (0.0, 0.0, 552.0, 219.0)));
 }
 
 #[test]

@@ -2,6 +2,7 @@
 // License, v. 2.0. https://mozilla.org/MPL/2.0/
 // Adapted from AolaLauncher upstream/ruffle/core/src/aola_spine.rs.
 use super::LoadError;
+use super::registration::{self, Bounds};
 use serde_json::Value;
 use std::collections::HashMap;
 use swf::BlendMode;
@@ -356,7 +357,8 @@ pub struct SpineAsset {
     animations: HashMap<String, Animation>,
     default_backpack_animation: Option<String>,
 
-    side_bounds: [Option<(f32, f32, f32, f32)>; 2],
+    side_bounds: [Option<Bounds>; 2],
+    body_bounds: [Option<Bounds>; 2],
     pub(super) setup_bounds: (f32, f32, f32, f32),
     pub(super) fps: f32,
 }
@@ -1589,6 +1591,7 @@ impl SpineAsset {
                 .filter(|v| *v > 0.0)
                 .unwrap_or(25.0) as f32,
             side_bounds: [None; 2],
+            body_bounds: [None; 2],
             setup_bounds: (0.0, 0.0, 0.0, 0.0),
         };
         let mut scratch = EvalScratch::default();
@@ -1608,9 +1611,21 @@ impl SpineAsset {
                 );
                 (w > 0.0 && h > 0.0).then_some((x, -y - h, x + w, -y))
             })?;
+        let mut branches = Vec::new();
         for (side, names) in [["1_0", "1_1"], ["2_0", "2_1"]].iter().enumerate() {
             if let Some(name) = names.iter().find(|n| asset.animations.contains_key(**n)) {
-                asset.side_bounds[side] = asset.bounds(name, &mut scratch, pages);
+                if branches.is_empty() && pages.is_some() {
+                    for (i, bone) in asset.bones.iter().enumerate() {
+                        let branch = match bone.parent {
+                            Some(p) if p < i && asset.bones[p].parent.is_some() => branches[p],
+                            _ => i,
+                        };
+                        branches.push(branch);
+                    }
+                }
+                let batches = scratch.evaluate_split(&asset, name, 0.0, &branches);
+                asset.side_bounds[side] = registration::bounds(batches, pages);
+                asset.body_bounds[side] = pages.and_then(|p| registration::isolated_body(batches, p));
             }
         }
         Some(asset)
@@ -1622,29 +1637,14 @@ impl SpineAsset {
         scratch: &mut EvalScratch,
         pages: Option<&std::collections::VecDeque<super::DecodedPage>>,
     ) -> Option<(f32, f32, f32, f32)> {
-        let batches = scratch.evaluate(self, name, 0.0);
-        let mut bounds = (
-            f32::INFINITY,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::NEG_INFINITY,
-        );
-        for [x, y, _, _] in batches.iter().flat_map(|b| &b.vertices) {
-            bounds = (
-                bounds.0.min(*x),
-                bounds.1.min(*y),
-                bounds.2.max(*x),
-                bounds.3.max(*y),
-            );
-        }
-        if bounds.2 <= bounds.0 || bounds.3 <= bounds.1 {
-            return None;
-        }
-        Some(
-            pages
-                .and_then(|p| super::registration::pose_bounds(batches, p, bounds))
-                .unwrap_or(bounds),
-        )
+        registration::bounds(scratch.evaluate(self, name, 0.0), pages)
+    }
+
+    pub(super) fn battle_bounds(&self, second_side: bool, flash: Bounds) -> Bounds {
+        let full = self.registration_bounds(true, second_side);
+        self.body_bounds[usize::from(second_side)]
+            .filter(|&body| registration::matches_body(full, body, flash))
+            .unwrap_or(full)
     }
     pub(super) fn registration_bounds(
         &self,

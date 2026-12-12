@@ -450,6 +450,9 @@ impl<'gc> TDisplayObject<'gc> for Bitmap<'gc> {
                     let pixels = data.read_area(area, context.renderer);
                     crate::aola_spine::bitmap_bounds(data.width(), pixels.pixels_rgba())
                 },
+                || crate::aola_spine::BattleConfig::read(
+                    data.object2()?.instance_class(), context.library, context.gc_context, &binding,
+                ),
                 target_key, self.base().matrix(),
                 &mut context.commands, context.transform_stack.transform(),
             );

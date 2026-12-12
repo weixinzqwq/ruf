@@ -1,6 +1,6 @@
 //! Registration uses visible content so transparent bitmap gutters do not change model scale.
 use super::{asset::Batch, decode::DecodedPage};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 pub(crate) type Bounds = (f32, f32, f32, f32);
 const MIN_ALPHA: u8 = 16;
@@ -41,10 +41,64 @@ fn envelope(a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> Bounds {
     )
 }
 
+fn geometry<'a>(batches: impl Iterator<Item = &'a Batch>) -> Option<Bounds> {
+    let mut b = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &[x, y, _, _] in batches.flat_map(|batch| &batch.vertices) {
+        b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+    }
+    (b.0 < b.2 && b.1 < b.3).then_some(b)
+}
+
+pub(super) fn bounds(batches: &[Batch], pages: Option<&VecDeque<DecodedPage>>) -> Option<Bounds> {
+    let rect = geometry(batches.iter())?;
+    Some(pages.and_then(|p| pose_bounds(batches.iter(), p, rect)).unwrap_or(rect))
+}
+
+// Some battle rigs park a few visible effects or an opposite-side slot far outside
+// the idle body. Preserve the full measurement too, including for scenic models.
+pub(super) fn isolated_body(batches: &[Batch], pages: &VecDeque<DecodedPage>) -> Option<Bounds> {
+    let visible = batches.iter().filter(|b| b.attachments > 0 && b.color[3] >= MIN_ALPHA);
+    let first = visible.clone().next()?.branch;
+    if visible.clone().all(|b| b.branch == first) {
+        return None;
+    }
+    let mut counts = HashMap::new();
+    let mut total = 0;
+    for batch in visible.clone() {
+        *counts.entry(batch.branch).or_insert(0) += batch.attachments;
+        total += batch.attachments;
+    }
+    let (main, count) = counts.into_iter().max_by_key(|&(_, n)| n)?;
+    if count < 8 || count * 5 < total * 4 {
+        return None;
+    }
+    let body = visible.clone().filter(|b| b.branch == main);
+    let rect @ (x, y, r, d) = geometry(body.clone())?;
+    let (l, t, right, bottom) = geometry(visible.filter(|b| b.branch != main))?;
+    let gap = (x - right).max(l - r).max(y - bottom).max(t - d);
+    if gap < (r - x).max(d - y) * 0.5 {
+        return None;
+    }
+    pose_bounds(body, pages, rect)
+}
+
+// Only accept a substantial correction corroborated by the original idle bitmap.
+// In particular, a distant branch can be intentional when the full aspect matches.
+pub(super) fn matches_body(full: Bounds, body: Bounds, flash: Bounds) -> bool {
+    let compare = |(x, y, r, d): Bounds| {
+        let sx = (flash.2 - flash.0) / (r - x);
+        let sy = (flash.3 - flash.1) / (d - y);
+        (sx.min(sy), sx.min(sy) / sx.max(sy))
+    };
+    let (old_scale, old_match) = compare(full);
+    let (new_scale, new_match) = compare(body);
+    old_scale < new_scale * 0.7 && old_match < 0.92 && new_match >= 0.96
+}
+
 /// Sample triangle coverage only while the decoded atlas is already owned by the worker.
 /// Limit total sampling work independently of skeleton size, with no extra image allocation.
-pub(super) fn pose_bounds(
-    batches: &[Batch],
+fn pose_bounds<'a>(
+    batches: impl Iterator<Item = &'a Batch> + Clone,
     pages: &VecDeque<DecodedPage>,
     geometry: Bounds,
 ) -> Option<Bounds> {
@@ -58,7 +112,7 @@ pub(super) fn pose_bounds(
         })
     }
     let mut area = 0.0;
-    for batch in batches {
+    for batch in batches.clone() {
         for [a, b, c] in triangles(batch) {
             let (x, y, r, d) = envelope(a, b, c);
             area += (r - x) * (d - y);

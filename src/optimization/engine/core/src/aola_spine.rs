@@ -1,5 +1,7 @@
 //! Player-owned native Spine models. Workers only produce CPU-side assets.
 mod asset;
+mod battle;
+pub(crate) use battle::BattleConfig;
 mod decode;
 mod registration;
 pub(crate) use registration::bitmap_bounds;
@@ -377,6 +379,7 @@ pub(crate) struct NativeSpineManager {
     frame: u64,
     visual_epoch: u64,
     battle_epochs: Option<Epochs>,
+    battle_hosts: HashMap<(usize, bool), BattleHost>,
     sources: HashMap<String, (Source, u64)>,
     group_sources: HashMap<(String, Option<u8>), (Source, u64)>,
     entries: HashMap<AssetKey, Entry>,
@@ -409,6 +412,12 @@ enum State {
     Failed,
     ExceedsBudget,
     Retry(Instant),
+}
+
+struct BattleHost {
+    key: AssetKey,
+    target: FlashTarget,
+    config: BattleConfig,
 }
 
 struct FlashTarget {
@@ -771,11 +780,7 @@ impl NativeSpineManager {
         battle.sort_unstable_by_key(|(_, eligible, frame, start)| std::cmp::Reverse((*eligible, *frame, *start)));
         for (index, (key, eligible, _, _)) in battle.into_iter().enumerate() {
             if eligible && index < aola_h5_pet::retained_battle_models() {
-                let e = self.entries.get_mut(&key).unwrap();
-                e.epochs = epochs;
-                if let State::Admitted(gpu) = &mut e.state {
-                    gpu.targets.clear();
-                }
+                self.entries.get_mut(&key).unwrap().epochs = epochs;
             } else {
                 self.remove(&key);
             }
@@ -830,6 +835,9 @@ impl NativeSpineManager {
         let rules = crate::wx_observer::morph_rule_snapshot();
         self.posters_enabled = rules.enabled && !rules.custom_poster_map.is_empty() && !aola_h5_pet::forced_off();
         let pending_before = self.pending_since.len();
+        if clear || trim || self.battle_epochs != battle_epochs {
+            self.battle_hosts.clear();
+        }
         if !clear && let Some(epochs) = battle_epochs
             && (trim || self.battle_epochs != battle_epochs)
         {
@@ -979,6 +987,7 @@ impl NativeSpineManager {
         binding: &ClassBinding,
         size: (u32, u32),
         visible_bounds: impl FnOnce() -> Option<registration::Bounds>,
+        battle_config: impl FnOnce() -> Option<BattleConfig>,
         parent: usize,
         local: ruffle_render::matrix::Matrix,
         commands: &mut CommandList,
@@ -1031,39 +1040,57 @@ impl NativeSpineManager {
         };
         // The Bitmap crop can change on every Flash frame. Retain the canonical rectangle
         // in the owning container and still follow that container's current transform.
-        // Battle targets persist across action swaps and cutscenes (cleared on battle exit)
-        // and prefer idle frame 0 over shifted mid-loop / attack frames.
-        if !binding.is_battle {
-            gpu.targets
-                .retain(|_, t| self.frame.saturating_sub(t.last_frame) <= 1);
-        }
         let side = binding.is_battle && binding.animation.starts_with("2_");
         let rank = battle_anchor_rank(binding);
-        let mut visible_bounds = Some(visible_bounds);
-        let target = gpu
-            .targets
-            .entry((parent, side))
-            .or_insert_with(|| FlashTarget {
+        let new_target = |idle: Option<(swf::Twips, swf::Twips, registration::Bounds)>| {
+            let (x, y, bounds) = idle.unwrap_or_else(|| (
+                local.tx,
+                local.ty,
+                visible_bounds().unwrap_or((0.0, 0.0, size.0 as f32, size.1 as f32)),
+            ));
+            FlashTarget {
                 action: binding.animation.clone(),
                 action_since: Instant::now(),
-                bounds: visible_bounds
-                    .take()
-                    .and_then(|f| f())
-                    .unwrap_or((0.0, 0.0, size.0 as f32, size.1 as f32)),
-                x: local.tx,
-                y: local.ty,
-                anchor_rank: rank,
+                bounds,
+                x,
+                y,
+                anchor_rank: if idle.is_some() { 3 } else { rank },
                 last_frame: self.frame,
-            });
-        if binding.is_battle && rank > target.anchor_rank {
-            target.bounds = visible_bounds
-                .take()
-                .and_then(|f| f())
-                .unwrap_or((0.0, 0.0, size.0 as f32, size.1 as f32));
-            target.x = local.tx;
-            target.y = local.ty;
-            target.anchor_rank = rank;
-        }
+            }
+        };
+        let (target, action_time) = if binding.is_battle {
+            // Ownership follows the Flash host across GPU eviction and re-upload.
+            let external = matches!(req.key.target, ModelRef::External { .. });
+            let host = match self.battle_hosts.entry((parent, side)) {
+                std::collections::hash_map::Entry::Occupied(slot) if slot.get().key == req.key => {
+                    let host = slot.into_mut();
+                    if rank > host.target.anchor_rank {
+                        // An attack-only SWF can load before the part containing the idle data.
+                        if host.target.anchor_rank < 2 && rank >= 2
+                            && let Some(config) = battle_config()
+                        {
+                            host.config = config;
+                        }
+                        host.target = new_target(host.config.idle);
+                    }
+                    host
+                }
+                slot => {
+                    let config = if external || rank < 3 {
+                        battle_config().unwrap_or_default()
+                    } else {
+                        BattleConfig::default()
+                    };
+                    let target = new_target(config.idle);
+                    slot.insert_entry(BattleHost { key: req.key.clone(), target, config }).into_mut()
+                }
+            };
+            let time = if external { host.config.action_time(binding, duration) } else { None };
+            (&mut host.target, time)
+        } else {
+            gpu.targets.retain(|_, t| self.frame.saturating_sub(t.last_frame) <= 1);
+            (gpu.targets.entry((parent, side)).or_insert_with(|| new_target(None)), None)
+        };
         target.last_frame = self.frame;
         root.matrix = root.matrix
             * inverse
@@ -1072,7 +1099,11 @@ impl NativeSpineManager {
                 ty: target.y,
                 ..local
             };
-        let source_bounds = model.registration_bounds(binding.is_battle, side);
+        let source_bounds = if binding.is_battle && target.anchor_rank == 3 && !req.is_cross_target() {
+            model.battle_bounds(side, target.bounds)
+        } else {
+            model.registration_bounds(binding.is_battle, side)
+        };
         let base = if binding.is_poster {
             registration::fit_poster(source_bounds, target.bounds, gpu.asset.meta.fit == PosterFit::Cover)
         } else {
@@ -1085,7 +1116,7 @@ impl NativeSpineManager {
                 target.action_since = Instant::now();
             }
             match binding.frame_idx {
-                Some(frame) => (frame as f32 / model.fps).min(duration),
+                Some(frame) => action_time.unwrap_or_else(|| (frame as f32 / model.fps).min(duration)),
                 None => target.action_since.elapsed().as_secs_f32() % duration.max(0.001),
             }
         } else {
