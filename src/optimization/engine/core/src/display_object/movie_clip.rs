@@ -16,7 +16,7 @@ use crate::backend::audio::{AudioManager, SoundInstanceHandle};
 use crate::backend::navigator::Request;
 use crate::backend::ui::MouseCursor;
 use crate::binary_data::BinaryData;
-use crate::character::{BitmapCharacter, Character, CompressedBitmap};
+use crate::character::{BitmapCharacter, Character, CompressedBitmap, SharedBytes};
 use crate::context::{ActionType, RenderContext, UpdateContext};
 use crate::display_object::container::{ChildContainer, dispatch_removed_event};
 use crate::display_object::interactive::{
@@ -53,7 +53,7 @@ use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
 use std::cmp::max;
 use std::collections::HashMap;
 use swf::extensions::ReadSwfExt;
-use swf::{ClipEventFlag, DefineBitsLossless, FrameLabelData, TagCode, UTF_8};
+use swf::{ClipEventFlag, FrameLabelData, TagCode, UTF_8};
 
 use super::BitmapClass;
 use super::interactive::Avm2MousePick;
@@ -821,7 +821,11 @@ impl<'gc> MovieClip<'gc> {
     }
 
     pub fn set_has_pending_script(self, value: bool) {
-        if value && self.base().goto_orphan_idle() { self.base().wake_timeline(); }
+        if value && (self.base().goto_orphan_idle()
+            || self.last_queued_script_frame() != Some(self.current_frame()))
+        {
+            self.base().wake_timeline();
+        }
         self.0.has_pending_script.set(value);
     }
 
@@ -831,7 +835,7 @@ impl<'gc> MovieClip<'gc> {
 
     pub fn set_last_queued_script_frame(self, frame: Option<FrameNumber>) {
         if frame != self.0.last_queued_script_frame.get() {
-            self.base().wake_quiet_only();
+            self.base().wake_timeline();
         }
         self.0.last_queued_script_frame.set(frame);
     }
@@ -1161,7 +1165,7 @@ impl<'gc> MovieClip<'gc> {
 
     /// This sets the current frame of this MovieClip to a given number.
     pub fn set_current_frame(self, current_frame: FrameNumber) {
-        self.0.current_frame.set(current_frame);
+        self.0.set_current_frame(current_frame);
     }
 
     /// The amount of frames loaded in this movieclip.
@@ -1399,7 +1403,6 @@ impl<'gc> MovieClip<'gc> {
                     return;
                 }
 
-                self.base().wake_quiet_only();
                 // AS3 removals need to happen before frame advance (see below)
                 if !is_action_script_3 {
                     self.0.increment_current_frame();
@@ -1691,7 +1694,7 @@ impl<'gc> MovieClip<'gc> {
             // when rewinding. We don't actually remove children yet because
             // otherwise AS3 can observe byproducts of the rewinding process.
             self.0.tag_stream_pos.set(0);
-            self.0.current_frame.set(0);
+            self.0.set_current_frame(0);
 
             true
         } else {
@@ -1913,7 +1916,7 @@ impl<'gc> MovieClip<'gc> {
                 self.movie().is_action_script_3(),
             );
         } else {
-            self.0.current_frame.set(clamped_frame);
+            self.0.set_current_frame(clamped_frame);
         }
 
         // Finally, run frames for children that are placed on this frame.
@@ -2232,7 +2235,7 @@ impl<'gc> MovieClip<'gc> {
             //
             // We also have to reset the frame number as this emits AS3 events.
             let to_frame = self.current_frame();
-            self.0.current_frame.set(from_frame);
+            self.0.set_current_frame(from_frame);
 
             let child = self.child_by_depth(depth);
             if let Some(child) = child {
@@ -2245,7 +2248,7 @@ impl<'gc> MovieClip<'gc> {
                 removed_frame_scripts.push(child);
             }
 
-            self.0.current_frame.set(to_frame);
+            self.0.set_current_frame(to_frame);
         }
         Ok(())
     }
@@ -2487,13 +2490,15 @@ impl<'gc> MovieClip<'gc> {
             && (!self.has_pending_script() || self.last_queued_script_frame() == Some(self.current_frame()))
     }
 
-    /// Playback advances in Enter. With no pending construction or registered
-    /// scripts, the remaining phases may be idle even for a playing clip.
+    /// Playing clips can advance to another script. A stopped clip only needs
+    /// the current frame's script, and only until it has run.
     pub(crate) fn idle_during_inner_goto(self) -> bool {
         self.initialized() && self.0.object2.get().is_some() && self.movie().is_action_script_3()
             && (self.header_frames() == 0 || self.frames_loaded() >= i32::from(self.header_frames()))
             && !self.0.loop_queued() && !self.has_pending_script() && self.0.queued_goto.get().is_none()
-            && self.0.cell.borrow().frame_scripts.is_empty()
+            && (self.0.cell.borrow().frame_scripts.is_empty()
+                || (!self.playing() && (!self.has_frame_script(self.current_frame())
+                    || self.last_queued_script_frame() == Some(self.current_frame()))))
             && !self.is_executing_avm2_frame_script()
             && !self.0.contains_flag(MovieClipFlags::RUNNING_CONSTRUCT_FRAME)
     }
@@ -2591,40 +2596,53 @@ impl<'gc> MovieClip<'gc> {
     pub(crate) fn walk_ordinary_orphan<const SCRIPTS: bool>(
         object: DisplayObject<'gc>, parent: Option<DisplayObject<'gc>>, context: &mut UpdateContext<'gc>,
     ) {
-        // AS can reparent a later sibling after this render list was captured.
-        // Follow the original dispatch at a stale edge, including all its descendants.
-        let linked = parent.is_none_or(|parent| crate::orphan_manager::is_child_of(object, parent));
-        if linked {
-            if parent.is_some() {
-                let sleeping = object.base().timeline_quiet();
-                if sleeping || crate::orphan_manager::goto_idle_subtree::<false>(object) {
-                    if context.frame_profile.is_active() {
-                        let phase = if SCRIPTS { 2 } else { 1 };
-                        let stats = &mut context.frame_profile.stats.ordinary_orphans[phase];
-                        if sleeping { stats.sleeping_descendants += 1; }
-                        else { stats.scriptless_descendants += 1; }
-                    }
-                    return;
-                }
+        use crate::orphan_manager::{goto_idle_subtree, is_child_of, static_leaf};
+        if let Some(parent) = parent {
+            // Render lists are snapshots, but button state slots are read live
+            // and include detached states. Only prune a snapshot at a live edge.
+            let state = matches!(parent, DisplayObject::Avm2Button(_));
+            if !state && !is_child_of(object, parent) {
+                if SCRIPTS { object.run_frame_scripts(context); }
+                else { object.construct_frame(context); }
+                return;
             }
-            match object {
-                DisplayObject::MovieClip(clip) => {
-                    if SCRIPTS { clip.run_scripts_subtree::<false, true>(context); }
-                    else { clip.construct_subtree::<false, true>(context); }
-                    return;
+            let sleeping = object.base().timeline_quiet();
+            if sleeping || object.base().goto_orphan_idle()
+                || ((state || static_leaf(object)) && goto_idle_subtree::<false>(object))
+            {
+                if context.frame_profile.is_active() {
+                    let phase = if SCRIPTS { 2 } else { 1 };
+                    let stats = &mut context.frame_profile.stats.ordinary_orphans[phase];
+                    if sleeping { stats.sleeping_descendants += 1; }
+                    else { stats.scriptless_descendants += 1; }
                 }
-                // Active Loader objects forward construct and script phases to their render list.
-                DisplayObject::LoaderDisplay(loader) => {
-                    for child in loader.iter_render_list() {
-                        Self::walk_ordinary_orphan::<SCRIPTS>(child, Some(object), context);
-                    }
-                    return;
-                }
-                _ => {}
+                return;
             }
         }
-        if SCRIPTS { object.run_frame_scripts(context); }
-        else { object.construct_frame(context); }
+        match object {
+            DisplayObject::MovieClip(clip) => {
+                if SCRIPTS { clip.run_scripts_subtree::<false, true>(context); }
+                else { clip.construct_subtree::<false, true>(context); }
+            }
+            DisplayObject::LoaderDisplay(loader) => {
+                for child in loader.iter_render_list() {
+                    Self::walk_ordinary_orphan::<SCRIPTS>(child, Some(object), context);
+                }
+                if !SCRIPTS { goto_idle_subtree::<false>(object); }
+            }
+            DisplayObject::Avm2Button(button) => {
+                if SCRIPTS { button.run_scripts_subtree::<true>(context); }
+                else { button.construct_subtree::<true>(context); }
+                goto_idle_subtree::<false>(object);
+            }
+            _ if SCRIPTS => object.run_frame_scripts(context),
+            _ => {
+                object.construct_frame(context);
+                if static_leaf(object) && object.object2().is_some() {
+                    object.base().mark_goto_orphan_idle();
+                }
+            }
+        }
     }
 
     /// Construct objects placed on this frame.
@@ -2670,7 +2688,17 @@ impl<'gc> MovieClip<'gc> {
                 let running_construct_frame = self
                     .0
                     .contains_flag(MovieClipFlags::RUNNING_CONSTRUCT_FRAME);
-                for child in self.iter_render_list() {
+                let children = self.iter_render_list();
+                // A cold leaf under a scripted parent can skip even its first
+                // pending-script check. Reuse the iterator we already need.
+                if ORDINARY_BRANCH && children.len() == 0 && self.idle_during_inner_goto() {
+                    self.base().mark_goto_orphan_idle();
+                    if context.frame_profile.is_active() && self.parent().is_some() {
+                        context.frame_profile.stats.ordinary_orphans[1].scriptless_descendants += 1;
+                    }
+                    return;
+                }
+                for child in children {
                     // Under some conditions, we won't run `construct_frame` on
                     // a not-yet-constructed child
                     if child.object2().is_none() {
@@ -2706,7 +2734,18 @@ impl<'gc> MovieClip<'gc> {
         if *context.frame_phase == FramePhase::Construct {
             // Check for frame-scripts before starting the frame-script phase,
             // to differentiate the pre-existing scripts from those introduced during frame-script phase.
-            self.check_has_pending_script();
+            if ORDINARY_BRANCH && !self.playing()
+                && self.last_queued_script_frame() == Some(self.current_frame())
+                && self.0.queued_script_frame.get() == self.current_frame()
+            {
+                // run_local_frame_scripts would reject this exact repeat.
+                self.set_has_pending_script(false);
+            } else {
+                self.check_has_pending_script();
+            }
+            if ORDINARY_BRANCH {
+                crate::orphan_manager::goto_idle_subtree::<false>(self.into());
+            }
         }
     }
 
@@ -2760,28 +2799,10 @@ impl<'gc> MovieClip<'gc> {
                 //
                 // We do *not* propagate `skip_frame=false` down to children, since a normally
                 // executing parent can add a child that should have its first frame skipped.
-
-                // FIXME - does this propagate through non-movie-clip children (Loader/Button)?
                 child.base().set_skip_next_enter_frame(true);
             }
             if ORDINARY_ORPHAN {
-                if child.base().timeline_quiet() {
-                    if context.frame_profile.is_active() {
-                        context.frame_profile.stats.ordinary_orphans[0].sleeping_descendants += 1;
-                    }
-                    continue;
-                }
-                if let DisplayObject::MovieClip(clip) = child {
-                    clip.enter_subtree::<true>(context);
-                } else {
-                    child.enter_frame(context);
-                    // A supported leaf has only its own state to check. Leave
-                    // button and loader state machines on their ordinary path.
-                    if matches!(child, DisplayObject::Bitmap(_) | DisplayObject::Graphic(_)
-                        | DisplayObject::MorphShape(_) | DisplayObject::Text(_) | DisplayObject::EditText(_)) {
-                        crate::orphan_manager::sleeping_subtree(child);
-                    }
-                }
+                crate::orphan_manager::enter_ordinary_child(child, context);
             } else {
                 child.enter_frame(context);
             }
@@ -2816,14 +2837,6 @@ impl<'gc> MovieClip<'gc> {
                     tracing::error!("Error running queued tag: {:?}, got {}", tag.tag_type, e);
                 }
             }
-        }
-
-        // Build proofs bottom-up while visiting active roots. Rechecking only
-        // immediate children avoids a recursive sleep scan at every level.
-        if ORDINARY_ORPHAN && self.timeline_can_sleep() && self.iter_render_list().all(|child|
-            child.base().timeline_quiet() && crate::orphan_manager::is_child_of(child, self.into()))
-        {
-            self.base().mark_timeline_quiet();
         }
     }
 }
@@ -3547,14 +3560,25 @@ impl<'gc> MovieClipData<'gc> {
         self.current_frame.get()
     }
 
+    fn set_current_frame(&self, frame: FrameNumber) {
+        // Only scriptless playback can hold an idle proof across frames. AS
+        // callbacks during removals can stop the clip and re-prove it mid-goto.
+        if self.playing() {
+            self.base.base.wake_quiet_only();
+        } else {
+            self.base.base.wake_timeline();
+        }
+        self.current_frame.set(frame);
+    }
+
     fn increment_current_frame(&self) {
         let frame = self.current_frame.get();
-        self.current_frame.set(frame + 1);
+        self.set_current_frame(frame + 1);
     }
 
     fn decrement_current_frame(&self) {
         let frame = self.current_frame.get();
-        self.current_frame.set(frame - 1);
+        self.set_current_frame(frame - 1);
     }
 
     fn header_frames(&self) -> FrameNumber {
@@ -3690,6 +3714,10 @@ impl<'gc> MovieClipData<'gc> {
 
 // Preloading of definition tags
 impl<'gc, 'a> MovieClipShared<'gc> {
+    fn shared_bytes(&self, slice: &[u8]) -> SharedBytes {
+        SharedBytes::from_movie(&self.movie(), slice)
+    }
+
     #[inline]
     fn define_bits_lossless(
         &self,
@@ -3700,14 +3728,17 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         let define_bits_lossless = reader.read_define_bits_lossless(version)?;
         let bitmap = Gc::new(
             context.gc(),
-            BitmapCharacter::new(CompressedBitmap::Lossless(DefineBitsLossless {
+            BitmapCharacter::new(CompressedBitmap::Lossless {
                 id: define_bits_lossless.id,
                 format: define_bits_lossless.format,
                 width: define_bits_lossless.width,
                 height: define_bits_lossless.height,
                 version: define_bits_lossless.version,
-                data: Cow::Owned(define_bits_lossless.data.into_owned()),
-            })),
+                data: match define_bits_lossless.data {
+                    Cow::Borrowed(slice) => self.shared_bytes(slice),
+                    Cow::Owned(data) => data.into(),
+                },
+            }),
         );
         self.library_mut(context)
             .register_character(define_bits_lossless.id, Character::Bitmap(bitmap));
@@ -3825,13 +3856,15 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         let mut library = self.library_mut(context);
         let (id, jpeg_data) = reader.read_define_bits()?;
         let jpeg_tables = library.jpeg_tables();
-        let jpeg_data =
-            ruffle_render::utils::glue_tables_to_jpeg(jpeg_data, jpeg_tables).into_owned();
+        let jpeg_data = ruffle_render::utils::glue_tables_to_jpeg(jpeg_data, jpeg_tables);
         let (width, height) = ruffle_render::utils::decode_define_bits_jpeg_dimensions(&jpeg_data)?;
         let bitmap = Character::Bitmap(Gc::new(
             mc,
             BitmapCharacter::new(CompressedBitmap::Jpeg {
-                data: jpeg_data,
+                data: match jpeg_data {
+                    Cow::Borrowed(slice) => self.shared_bytes(slice),
+                    Cow::Owned(data) => data.into(),
+                },
                 alpha: None,
                 width,
                 height,
@@ -3852,7 +3885,7 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         let bitmap = Character::Bitmap(Gc::new(
             context.gc(),
             BitmapCharacter::new(CompressedBitmap::Jpeg {
-                data: jpeg_data.to_owned(),
+                data: self.shared_bytes(jpeg_data),
                 alpha: None,
                 width,
                 height,
@@ -3875,8 +3908,8 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         let bitmap = Character::Bitmap(Gc::new(
             context.gc(),
             BitmapCharacter::new(CompressedBitmap::Jpeg {
-                data: jpeg.data.to_owned(),
-                alpha: Some(jpeg.alpha_data.to_owned()),
+                data: self.shared_bytes(jpeg.data),
+                alpha: Some(self.shared_bytes(jpeg.alpha_data)),
                 width,
                 height,
             }),

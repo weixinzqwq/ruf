@@ -42,6 +42,10 @@ impl BufferBuilder {
         self.inner.is_empty()
     }
 
+    pub(crate) fn data(&self) -> &[u8] {
+        &self.inner
+    }
+
     pub fn add<T: NoUninit + AnyBitPattern>(
         &mut self,
         value: &[T],

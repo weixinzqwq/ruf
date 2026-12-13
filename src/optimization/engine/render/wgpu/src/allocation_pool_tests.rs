@@ -195,6 +195,13 @@ fn dx12_mesh_gradient_and_native_retirement() {
     drop(shape);
     assert_eq!(renderer.resource_stats().unwrap().mesh.live_count,1);
     drop(clone);
+    let logical = renderer.resource_stats().unwrap();
+    assert_eq!((logical.mesh_vertex_buffer.live_count, logical.mesh_index_buffer.live_count), (0, 0));
+    assert_eq!(logical.mesh_pool.retired_slices, 2);
+    // Only the backing bytes remain charged during quarantine.
+    for _ in 0..2 {
+        renderer.submit_frame(Color::BLACK, ruffle_render::commands::CommandList::new(), vec![]);
+    }
     let released=renderer.resource_stats().unwrap();
     for c in [released.mesh,released.gradient_texture,released.mesh_vertex_buffer,released.mesh_index_buffer,released.mesh_uniform_buffer] {
         assert_eq!(c.live_count,0);
@@ -210,6 +217,302 @@ fn dx12_mesh_gradient_and_native_retirement() {
     assert!(retired.native_buffers.unwrap().released_count>=before.native_buffers.unwrap().released_count+3);
     assert!(retired.native_textures.unwrap().released_count>=before.native_textures.unwrap().released_count+1);
     println!("mesh_gradient last_owner_release=true native_retirement=true");
+}
+
+mod mesh_pool {
+    use super::*;
+    use crate::mesh::as_mesh;
+    use crate::target::TextureTarget;
+    use ruffle_render::backend::{ShapeHandle, null::NullBitmapSource};
+    use ruffle_render::bitmap::{Bitmap, BitmapFormat};
+    use ruffle_render::commands::{CommandHandler, CommandList};
+    use ruffle_render::shape_utils::{DistilledShape, DrawCommand, DrawPath, FillRule};
+    use ruffle_render::transform::Transform;
+    use swf::{Color, Twips};
+
+    type Renderer = WgpuRenderBackend<TextureTarget>;
+
+    fn renderer() -> Renderer {
+        Renderer::for_offscreen((32, 32), wgpu::Backends::DX12, wgpu::PowerPreference::HighPerformance).unwrap()
+    }
+
+    fn frame(renderer: &mut Renderer, commands: CommandList) {
+        renderer.submit_frame(Color::BLACK, commands, Vec::new());
+        renderer.device().poll(wgpu::PollType::Wait {
+            submission_index: None, timeout: Some(std::time::Duration::from_secs(10)),
+        }).unwrap();
+    }
+
+    fn squares(renderer: &mut Renderer, color: Color, count: usize) -> ShapeHandle {
+        let style = swf::FillStyle::Color(color);
+        let p = |x, y| swf::Point::new(Twips::from_pixels(x), Twips::from_pixels(y));
+        let bounds = swf::Rectangle { x_min: Twips::ZERO, y_min: Twips::ZERO,
+            x_max: Twips::from_pixels(16.0), y_max: Twips::from_pixels(16.0) };
+        let paths = (0..count).map(|_| DrawPath::Fill {
+            style: &style, winding_rule: FillRule::EvenOdd,
+            commands: vec![
+                DrawCommand::MoveTo(p(0.0, 0.0)), DrawCommand::LineTo(p(16.0, 0.0)),
+                DrawCommand::LineTo(p(16.0, 16.0)), DrawCommand::LineTo(p(0.0, 16.0)),
+                DrawCommand::LineTo(p(0.0, 0.0)),
+            ],
+        }).collect();
+        renderer.register_shape(DistilledShape { id: 1, paths, shape_bounds: bounds, edge_bounds: bounds },
+            &NullBitmapSource)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires DX12; run in isolation to measure process private commit"]
+    fn dx12_committed_resource_churn_private_bytes_probe() {
+        // PROCESS_MEMORY_COUNTERS_EX, including PrivateUsage (not PeakPagefileUsage).
+        #[repr(C)]
+        #[derive(Default)]
+        struct ProcessMemory {
+            cb: u32,
+            page_faults: u32,
+            peak_working_set: usize,
+            working_set: usize,
+            quota: [usize; 4],
+            pagefile: usize,
+            peak_pagefile: usize,
+            private_usage: usize,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn K32GetProcessMemoryInfo(process: *mut std::ffi::c_void, counters: *mut ProcessMemory, size: u32) -> i32;
+        }
+
+        let mut renderer = renderer();
+        let adapter = renderer.descriptors().adapter.get_info();
+        println!("adapter={} backend={:?} driver={}", adapter.name, adapter.backend, adapter.driver_info);
+        assert_eq!(adapter.backend, wgpu::Backend::Dx12);
+        let sample = |r: &Renderer, round: u32, phase: &str| {
+            r.device().poll(wgpu::PollType::Wait {
+                submission_index: None, timeout: Some(std::time::Duration::from_secs(30)),
+            }).unwrap();
+            let stats = r.driver_stats().unwrap();
+            let textures = stats.native_textures.unwrap().live_count;
+            let buffers = stats.native_buffers.unwrap().live_count;
+            let pool = r.resource_stats().unwrap().mesh_pool;
+            let size = size_of::<ProcessMemory>() as u32;
+            let mut mem = ProcessMemory { cb: size, ..Default::default() };
+            // SAFETY: this process's pseudo-handle is valid and the writable struct matches cb.
+            let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut mem, size) };
+            assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+            println!("round={round} phase={phase} privateBytes={} workingSet={} localUsage={} nativeTextures.liveCount={textures} nativeBuffers.liveCount={buffers} meshPool.slab_count={}",
+                mem.private_usage, mem.working_set, stats.local_usage.unwrap(), pool.slab_count);
+            assert_eq!((pool.slab_count, pool.retired_slices), (0, 0));
+            (textures, buffers)
+        };
+
+        // Warm the same offscreen frame resources and trim as in the mesh phase.
+        for _ in 0..2 { frame(&mut renderer, CommandList::new()); }
+        renderer.trim_idle_caches();
+        let baseline = sample(&renderer, 0, "baseline");
+        for round in 1..=5 {
+            let textures: Vec<_> = (0..1000).map(|_| renderer.device().create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })).collect();
+            assert_eq!(renderer.driver_stats().unwrap().native_textures.unwrap().live_count, baseline.0 + 1000);
+            drop(textures);
+            renderer.descriptors().queue.submit([]);
+            assert_eq!(sample(&renderer, round, "textures"), baseline);
+
+            let shapes: Vec<_> = (0..500).map(|_| squares(&mut renderer, Color::WHITE, 1)).collect();
+            let live = renderer.resource_stats().unwrap();
+            assert_eq!((live.mesh.live_count, live.mesh_pool.suballocations), (500, 1000));
+            assert!(live.mesh_pool.slab_count > 0);
+            drop(shapes);
+            for _ in 0..2 { frame(&mut renderer, CommandList::new()); }
+            renderer.trim_idle_caches(); // includes mesh_pool.reclaim_retired()
+            assert_eq!(sample(&renderer, round, "meshes"), baseline);
+        }
+    }
+
+    #[test]
+    fn dx12_packs_200_meshes_and_releases_empty_slab() {
+        let mut renderer = renderer();
+        frame(&mut renderer, CommandList::new());
+        let native = |r: &Renderer| r.driver_stats().unwrap().native_buffers.unwrap();
+        let warm = native(&renderer);
+        frame(&mut renderer, CommandList::new());
+        let before = native(&renderer);
+        let frame_creations = before.created_count - warm.created_count;
+        let shapes: Vec<_> = (0..200).map(|_| squares(&mut renderer, Color::WHITE, 1)).collect();
+        let pending = native(&renderer);
+        assert_eq!(pending.live_count - before.live_count, 1);
+        // Retire transient queue uploads before comparing retained native buffers.
+        frame(&mut renderer, CommandList::new());
+        let live = native(&renderer);
+        let s = renderer.resource_stats().unwrap();
+        let pool = s.mesh_pool;
+        assert_eq!((s.mesh.live_count, s.mesh_vertex_buffer.live_count, s.mesh_index_buffer.live_count), (200, 200, 200));
+        assert_eq!(s.mesh_uniform_buffer.created_count, 0);
+        assert_eq!((pool.slab_count, pool.suballocations, pool.dedicated_count), (1, 400, 0));
+        // A native vertex buffer can require one extra DX12 alignment unit.
+        assert!((2 << 20..=(2 << 20) + 65536).contains(&pool.slab_allocation_bytes));
+        assert_eq!(s.mesh_vertex_buffer.live_allocation_bytes + s.mesh_index_buffer.live_allocation_bytes, pool.slab_allocation_bytes);
+        let pooled_count = live.live_count - before.live_count;
+        let pooled_bytes = live.live_allocation_bytes - before.live_allocation_bytes;
+        assert_eq!((pooled_count, pooled_bytes), (1, pool.slab_allocation_bytes));
+        let created = live.created_count - before.created_count;
+        println!("mesh burst before_submit={} created_including_frame={created} empty_frame={frame_creations}",
+            pending.live_count - before.live_count);
+        assert!(created <= frame_creations + 2, "expected at most one transient mesh upload buffer");
+        drop(shapes);
+        frame(&mut renderer, CommandList::new());
+        let waiting = renderer.resource_stats().unwrap().mesh_pool;
+        assert_eq!((waiting.slab_count, waiting.retired_slices, waiting.slab_used_bytes), (1, 400, 0));
+        frame(&mut renderer, CommandList::new());
+        let after = renderer.resource_stats().unwrap();
+        assert_eq!((after.mesh_pool.slab_count, after.mesh_pool.retired_slices), (0, 0));
+        assert_eq!(after.mesh_vertex_buffer.live_allocation_bytes + after.mesh_index_buffer.live_allocation_bytes, 0);
+        assert_eq!(native(&renderer).live_count, before.live_count);
+        assert_eq!(native(&renderer).live_allocation_bytes, before.live_allocation_bytes);
+
+        // Measure the previous two-buffer layout with the identical payload sizes.
+        let mut dedicated = Vec::new();
+        for (usage, category) in [(wgpu::BufferUsages::VERTEX, s.mesh_vertex_buffer),
+                                   (wgpu::BufferUsages::INDEX, s.mesh_index_buffer)] {
+            assert_eq!(category.created_count, 200);
+            assert!(category.live_estimated_bytes > 0);
+            for _ in 0..200 {
+                dedicated.push(renderer.device().create_buffer(&wgpu::BufferDescriptor {
+                    label: None, size: category.live_estimated_bytes / 200, usage, mapped_at_creation: false,
+                }));
+            }
+        }
+        let direct = native(&renderer);
+        let dedicated_count = direct.live_count - before.live_count;
+        let dedicated_bytes = direct.live_allocation_bytes - before.live_allocation_bytes;
+        println!("adapter={} meshes=200 dedicated={dedicated_count}/{dedicated_bytes} pooled={pooled_count}/{pooled_bytes} used={} uniform=0 reclaimed=0",
+            renderer.descriptors().adapter.get_info().name, pool.slab_used_bytes);
+        assert_eq!((dedicated_count, dedicated_bytes), (400, 400 * 65536));
+    }
+
+    #[test]
+    fn dx12_recycled_offsets_preserve_exact_pixels() {
+        let mut renderer = renderer();
+        let offsets = |shape: &ShapeHandle| {
+            let mesh = as_mesh(shape);
+            (mesh.vertex_buffer.offset, mesh.index_buffer.offset)
+        };
+        let _anchor = squares(&mut renderer, Color::WHITE, 1);
+        let original = squares(&mut renderer, Color::from_rgba(0xffff0000), 1);
+        let old = offsets(&original);
+        assert!(old.0 > 0 && old.1 > old.0);
+        let mut commands = CommandList::new();
+        commands.render_shape(original, Transform::default());
+        frame(&mut renderer, commands);
+        assert_eq!(renderer.capture_frame().unwrap().get_pixel(8, 8).0, [255, 0, 0, 255]);
+        let interim = squares(&mut renderer, Color::WHITE, 1);
+        assert_ne!(offsets(&interim), old);
+        frame(&mut renderer, CommandList::new());
+        let recycled = squares(&mut renderer, Color::from_rgba(0xff00ff00), 1);
+        assert_eq!(offsets(&recycled), old);
+        // The next upload is separated from the recycled slice by a live mesh.
+        let _tail = squares(&mut renderer, Color::BLACK, 1);
+        let mut commands = CommandList::new();
+        commands.render_shape(recycled, Transform::default());
+        commands.render_shape(interim, Transform {
+            matrix: ruffle_render::matrix::Matrix::translate(Twips::from_pixels(16.0), Twips::ZERO),
+            ..Default::default()
+        });
+        frame(&mut renderer, commands);
+        for (x, y, pixel) in renderer.capture_frame().unwrap().enumerate_pixels() {
+            let expected = if y >= 16 { [0, 0, 0, 255] }
+                else if x < 16 { [0, 255, 0, 255] }
+                else { [255; 4] };
+            assert_eq!(pixel.0, expected, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn dx12_mipmap_submits_do_not_flush_mesh_encoder() {
+        let mut renderer = renderer();
+        let shape = squares(&mut renderer, Color::WHITE, 1);
+        let mut commands = CommandList::new();
+        commands.render_shape(shape, Transform::default());
+        let target = renderer.register_bitmap(Bitmap::new(32, 32, BitmapFormat::Rgba, vec![0; 4096])).unwrap();
+        let sync = renderer.render_offscreen(target, commands, ruffle_render::quality::StageQuality::High,
+            ruffle_render::bitmap::PixelRegion::for_whole_size(32, 32)).unwrap();
+        for _ in 0..2 {
+            renderer.register_bitmap_mipmapped(Bitmap::new(8, 8, BitmapFormat::Rgba, vec![255; 256]), 2).unwrap();
+        }
+        renderer.trim_idle_caches();
+        assert_eq!(renderer.resource_stats().unwrap().mesh_pool.retired_slices, 2);
+        let replacement = squares(&mut renderer, Color::BLACK, 1);
+        assert_ne!(as_mesh(&replacement).vertex_buffer.offset, 0);
+        let mut pixel = [0; 4];
+        renderer.resolve_sync_handle(sync, Box::new(|rgba, stride| {
+            let i = stride as usize * 8 + 8 * 4;
+            pixel.copy_from_slice(&rgba[i..i + 4]);
+        })).unwrap();
+        assert_eq!(pixel, [255; 4]);
+        assert_eq!(renderer.resource_stats().unwrap().mesh_pool.retired_slices, 0);
+    }
+
+    #[test]
+    fn dx12_large_and_empty_mesh_storage() {
+        let mut renderer = renderer();
+        let large = squares(&mut renderer, Color::WHITE, 3000);
+        let live = renderer.resource_stats().unwrap();
+        assert!(live.mesh_vertex_buffer.live_estimated_bytes > 65536);
+        assert!(live.mesh_index_buffer.live_estimated_bytes > 65536);
+        assert_eq!((live.mesh_pool.dedicated_count, live.mesh_pool.slab_count), (2, 0));
+        drop(large);
+        let released = renderer.resource_stats().unwrap();
+        assert_eq!(released.mesh_pool.dedicated_count, 0);
+        assert_eq!(released.mesh_vertex_buffer.live_allocation_bytes + released.mesh_index_buffer.live_allocation_bytes, 0);
+        let before = renderer.driver_stats().unwrap().native_buffers.unwrap();
+        let _empty: Vec<_> = (0..20).map(|_| squares(&mut renderer, Color::WHITE, 0)).collect();
+        let after = renderer.driver_stats().unwrap().native_buffers.unwrap();
+        assert_eq!(after.created_count - before.created_count, 1);
+        let stats = renderer.resource_stats().unwrap();
+        assert_eq!((stats.mesh_pool.slab_count, stats.mesh_uniform_buffer.created_count), (0, 0));
+        assert_eq!((stats.mesh_vertex_buffer.live_count, stats.mesh_vertex_buffer.live_estimated_bytes), (20, 0));
+    }
+
+    #[test]
+    fn dx12_exact_cutoff_and_independent_slab_reclamation() {
+        use crate::{buffer_builder::BufferBuilder, mesh_pool::MeshBufferPool, resource_metrics::ResourceKind};
+        let renderer = renderer();
+        let descriptors = renderer.descriptors();
+        let pool = MeshBufferPool::default();
+        let allocate = |bytes| {
+            let mut builder = BufferBuilder::new(&descriptors.limits, 0);
+            builder.add(&vec![1u8; bytes]).unwrap();
+            pool.allocate(descriptors, builder, ResourceKind::MeshIndexBuffer, None)
+        };
+        let first: Vec<_> = (0..32).map(|_| allocate(65536)).collect();
+        assert_eq!((pool.stats().slab_count, pool.stats().slab_used_bytes), (1, 2 << 20));
+        let second = allocate(3);
+        let large = allocate(65537);
+        assert_eq!((pool.stats().slab_count, pool.stats().dedicated_count), (2, 1));
+        drop((first, large));
+        let advance = || {
+            pool.flush_upload(&descriptors.queue);
+            descriptors.queue.submit([]);
+            renderer.device().poll(wgpu::PollType::Wait {
+                submission_index: None, timeout: Some(std::time::Duration::from_secs(10)),
+            }).unwrap();
+            pool.on_queue_submit();
+            pool.reclaim_retired();
+        };
+        advance();
+        assert_eq!((pool.stats().slab_count, pool.stats().retired_slices), (2, 32));
+        advance();
+        assert_eq!((pool.stats().slab_count, pool.stats().slab_used_bytes), (1, 16));
+        drop(second);
+        advance();
+        advance();
+        assert_eq!((pool.stats().slab_count, pool.stats().dedicated_count), (0, 0));
+    }
 }
 
 #[test]

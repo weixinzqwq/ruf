@@ -18,7 +18,7 @@ pub(crate) fn allocation_bytes(device: &wgpu::Device, texture: &wgpu::Texture, f
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ResourceKind {
     UploadedBitmap, OffscreenBitmap, BitmapCache, TemporaryTexture, ReadbackBuffer,
-    Mesh, MeshVertexBuffer, MeshIndexBuffer, MeshUniformBuffer, GradientTexture,
+    Mesh, MeshVertexBuffer, MeshIndexBuffer, MeshUniformBuffer, GradientTexture, MeshBacking,
 }
 
 #[derive(Debug, Default)]
@@ -32,7 +32,7 @@ fn category(stats: &mut RenderResourceStats, kind: ResourceKind) -> &mut RenderR
         ResourceKind::TemporaryTexture => &mut stats.temporary_texture,
         ResourceKind::ReadbackBuffer => &mut stats.readback_buffer,
         ResourceKind::Mesh => &mut stats.mesh,
-        ResourceKind::MeshVertexBuffer => &mut stats.mesh_vertex_buffer,
+        ResourceKind::MeshVertexBuffer | ResourceKind::MeshBacking => &mut stats.mesh_vertex_buffer,
         ResourceKind::MeshIndexBuffer => &mut stats.mesh_index_buffer,
         ResourceKind::MeshUniformBuffer => &mut stats.mesh_uniform_buffer,
         ResourceKind::GradientTexture => &mut stats.gradient_texture,
@@ -51,18 +51,11 @@ impl ResourceMetrics {
             }
         }
         let _ = device;
-        self.texture_lease(kind, bytes, allocated, elapsed)
+        let logical = if matches!(kind, ResourceKind::MeshBacking) { 0 } else { bytes };
+        self.texture_lease(kind, logical, allocated, elapsed)
     }
     pub fn texture_lease(self: &Arc<Self>, kind: ResourceKind, bytes: u64, allocated: u64, elapsed: std::time::Duration) -> ResourceLease {
-        let mut lease = self.timed_lease(kind, bytes, elapsed);
-        let extra = allocated.saturating_sub(bytes);
-        let mut snapshot = self.0.lock().unwrap();
-        let stats = category(&mut snapshot, kind);
-        stats.live_allocation_bytes += extra;
-        stats.created_allocation_bytes += extra;
-        stats.peak_allocation_bytes = stats.peak_allocation_bytes.max(stats.live_allocation_bytes);
-        lease.allocation_bytes = allocated.max(bytes);
-        lease
+        self.lease_with_size(kind, bytes, allocated.max(bytes), Some(elapsed))
     }
     pub fn snapshot(&self) -> RenderResourceStats { *self.0.lock().unwrap() }
 
@@ -70,15 +63,9 @@ impl ResourceMetrics {
         update(&mut self.0.lock().unwrap().work);
     }
 
+    #[cfg(test)]
     pub fn timed_lease(self: &Arc<Self>, kind: ResourceKind, bytes: u64, elapsed: std::time::Duration) -> ResourceLease {
-        let lease = self.lease(kind, bytes);
-        let mut snapshot = self.0.lock().unwrap();
-        let stats = category(&mut snapshot, kind);
-        let ns = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
-        stats.timed_creation_count += 1;
-        stats.creation_cpu_ns = stats.creation_cpu_ns.saturating_add(ns);
-        stats.max_creation_cpu_ns = stats.max_creation_cpu_ns.max(ns);
-        lease
+        self.lease_with_size(kind, bytes, bytes, Some(elapsed))
     }
 
     pub fn pool_request(&self, reused: bool, evicted: u64) {
@@ -90,19 +77,36 @@ impl ResourceMetrics {
     pub fn pool_recurrent_miss(&self) { self.0.lock().unwrap().temporary_pool_recurrent_misses += 1; }
 
     pub fn lease(self: &Arc<Self>, kind: ResourceKind, bytes: u64) -> ResourceLease {
+        self.lease_with_size(kind, bytes, bytes, None)
+    }
+
+    pub fn mesh_slice_lease(self: &Arc<Self>, kind: ResourceKind, bytes: u64) -> ResourceLease {
+        self.lease_with_size(kind, bytes, 0, None)
+    }
+
+    fn lease_with_size(self: &Arc<Self>, kind: ResourceKind, bytes: u64, allocated: u64,
+                       elapsed: Option<std::time::Duration>) -> ResourceLease {
         let mut snapshot = self.0.lock().unwrap();
         let stats = category(&mut snapshot, kind);
-        stats.live_count += 1;
-        stats.live_wrapper_count += 1;
-        stats.live_allocation_bytes += bytes;
-        stats.created_allocation_bytes += bytes;
+        if let Some(elapsed) = elapsed {
+            let ns = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
+            stats.timed_creation_count += 1;
+            stats.creation_cpu_ns = stats.creation_cpu_ns.saturating_add(ns);
+            stats.max_creation_cpu_ns = stats.max_creation_cpu_ns.max(ns);
+        }
+        // A shared buffer contributes native bytes once. Its slices own the logical counts.
+        let count = u64::from(!matches!(kind, ResourceKind::MeshBacking));
+        stats.live_count += count;
+        stats.live_wrapper_count += count;
+        stats.live_allocation_bytes += allocated;
+        stats.created_allocation_bytes += allocated;
         stats.peak_allocation_bytes = stats.peak_allocation_bytes.max(stats.live_allocation_bytes);
         stats.live_estimated_bytes += bytes;
         stats.peak_count = stats.peak_count.max(stats.live_count);
         stats.peak_estimated_bytes = stats.peak_estimated_bytes.max(stats.live_estimated_bytes);
-        stats.created_count += 1;
+        stats.created_count += count;
         stats.created_estimated_bytes += bytes;
-        ResourceLease { metrics: self.clone(), kind, bytes, allocation_bytes: bytes, pool_reusable: false, wrapper_alive: AtomicBool::new(true) }
+        ResourceLease { metrics: self.clone(), kind, bytes, allocation_bytes: allocated, pool_reusable: false, wrapper_alive: AtomicBool::new(true) }
     }
 
     pub fn permit_cache(&self, bytes: u64, budget: u64) -> bool {
@@ -159,9 +163,10 @@ impl Drop for ResourceLease {
     fn drop(&mut self) {
         let mut snapshot = self.metrics.0.lock().unwrap();
         let stats = category(&mut snapshot, self.kind);
-        stats.live_count -= 1;
         stats.live_allocation_bytes -= self.allocation_bytes;
         stats.released_allocation_bytes += self.allocation_bytes;
+        if matches!(self.kind, ResourceKind::MeshBacking) { return; }
+        stats.live_count -= 1;
         if self.wrapper_alive.load(Ordering::Relaxed) { stats.live_wrapper_count -= 1; }
         else { stats.binding_only_allocation_bytes -= self.allocation_bytes; }
         stats.live_estimated_bytes -= self.bytes;

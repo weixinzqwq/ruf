@@ -1,6 +1,7 @@
 //! Application Domains
 
 use std::cell::{Ref, RefMut};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::avm2::activation::Activation;
 use crate::avm2::bytearray::ByteArrayStorage;
@@ -34,6 +35,7 @@ pub struct DomainWeak<'gc>(GcWeak<'gc, DomainData<'gc>>);
 #[derive(Collect)]
 #[collect(no_drop)]
 struct DomainData<'gc> {
+    id: u64,
     cell: RefLock<DomainDataMut<'gc>>,
 
     /// The parent domain.
@@ -67,8 +69,13 @@ struct DomainDataMut<'gc> {
 }
 
 const MIN_DOMAIN_MEMORY_LENGTH: usize = 1024;
+static NEXT_DOMAIN_ID: AtomicU64 = AtomicU64::new(1);
 
 impl<'gc> Domain<'gc> {
+    pub fn id(self) -> u64 {
+        self.0.id
+    }
+
     fn cell(self) -> Ref<'gc, DomainDataMut<'gc>> {
         Gc::as_ref(self.0).cell.borrow()
     }
@@ -89,6 +96,7 @@ impl<'gc> Domain<'gc> {
         let this = Self(Gc::new(
             mc,
             DomainData {
+                id: NEXT_DOMAIN_ID.fetch_add(1, Ordering::Relaxed),
                 cell: RefLock::new(DomainDataMut {
                     defs: PropertyMap::new(),
                     classes: PropertyMap::new(),
@@ -143,6 +151,7 @@ impl<'gc> Domain<'gc> {
         let this = Self(Gc::new(
             context.gc(),
             DomainData {
+                id: NEXT_DOMAIN_ID.fetch_add(1, Ordering::Relaxed),
                 cell: RefLock::new(DomainDataMut {
                     defs: PropertyMap::new(),
                     classes: PropertyMap::new(),

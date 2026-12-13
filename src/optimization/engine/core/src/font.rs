@@ -137,7 +137,32 @@ pub(crate) enum GlyphSource {
     Empty,
 }
 
+/// Stop at the end of a font. Cursor zero tells the library to visit the next font.
+fn glyph_sweep_range(cursor: &mut usize, budget: usize, len: usize) -> std::ops::Range<usize> {
+    let start = if *cursor < len { *cursor } else { 0 };
+    let end = start.saturating_add(budget).min(len);
+    *cursor = if end == len { 0 } else { end };
+    start..end
+}
+
 impl GlyphSource {
+    pub(crate) fn expire_gpu_cache_step(
+        &self, cursor: &mut usize, budget: usize, now: web_time::Instant,
+    ) -> (usize, usize) {
+        match self {
+            Self::Memory { glyphs, .. } => {
+                let range = glyph_sweep_range(cursor, budget, glyphs.len());
+                let batch = &glyphs[range];
+                (batch.len(), batch.iter().filter(|g| g.expire_gpu_cache(now)).count())
+            }
+            Self::FontFace { face, .. } => face.expire_gpu_cache_step(cursor, budget, now),
+            Self::ExternalRenderer(_) | Self::Empty => {
+                *cursor = 0;
+                (0, 0)
+            }
+        }
+    }
+
     pub fn get_by_index(&self, index: usize) -> Option<GlyphRef<'_>> {
         match self {
             GlyphSource::Memory { glyphs, .. } => glyphs.get(index).map(GlyphRef::Direct),
@@ -321,6 +346,12 @@ struct FontData {
 }
 
 impl<'gc> Font<'gc> {
+    pub(crate) fn expire_gpu_cache_step(
+        &self, cursor: &mut usize, budget: usize, now: web_time::Instant,
+    ) -> (usize, usize) {
+        self.0.glyphs.expire_gpu_cache_step(cursor, budget, now)
+    }
+
     pub fn from_font_file(
         gc_context: &Mutation<'gc>,
         descriptor: FontDescriptor,

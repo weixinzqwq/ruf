@@ -6,6 +6,7 @@ use crate::context3d::WgpuContext3D;
 use crate::dynamic_transforms::DynamicTransforms;
 use crate::filters::FilterSource;
 use crate::mesh::{CommonGradient, Mesh, PendingDraw};
+use crate::mesh_pool::MeshBufferPool;
 use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::resource_metrics::ResourceKind;
 use crate::surface::{LayerRef, Surface};
@@ -97,6 +98,36 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     bitmap_upscale: BitmapUpscale,
     #[cfg(windows)]
     cache_pressure: Option<crate::dxgi_cache_pressure::CachePressure>,
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn dx12_trim_keeps_unsubmitted_staging_writes_until_submit() {
+    let mut renderer = WgpuRenderBackend::for_offscreen(
+        (32, 32), wgpu::Backends::DX12, wgpu::PowerPreference::HighPerformance,
+    ).unwrap();
+    let device = renderer.device().clone();
+    let destination = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 256 << 10, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+    });
+    let (encoder, belt) = renderer.active_frame.recording();
+    belt.write_buffer(encoder, &destination, 0, wgpu::BufferSize::new(destination.size()).unwrap())
+        .copy_from_slice(&vec![42; destination.size() as usize]);
+    assert_eq!(renderer.active_frame.draws_since_flush, 0);
+    assert!(renderer.active_frame.staging_dirty);
+    renderer.trim_idle_caches();
+    renderer.active_frame.submit_direct(&renderer.descriptors);
+    device.poll(wgpu::PollType::Wait {
+        submission_index: None, timeout: Some(std::time::Duration::from_secs(10)),
+    }).unwrap();
+    assert!(!renderer.active_frame.staging_dirty);
+    let before = renderer.driver_stats().unwrap().native_buffers.unwrap();
+    renderer.trim_idle_caches();
+    device.poll(wgpu::PollType::Poll).unwrap();
+    let after = renderer.driver_stats().unwrap().native_buffers.unwrap();
+    assert_eq!(before.live_count, after.live_count + 1);
+    renderer.submit_frame(Color::BLACK, CommandList::new(), Vec::new());
+    assert!(!renderer.active_frame.staging_dirty);
 }
 
 #[cfg(all(test, windows))]
@@ -572,42 +603,38 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             }
         }
 
-        let creation_started = web_time::Instant::now();
-        let uniform_buffer = uniform_buffer.finish(
-            &self.descriptors.device,
-            create_debug_label!("Shape {} uniforms", shape_id),
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let uniform_lease = Arc::new(self.descriptors.resource_metrics.buffer_lease(&self.descriptors.device,
-            ResourceKind::MeshUniformBuffer, &uniform_buffer, creation_started.elapsed()));
-        let creation_started = web_time::Instant::now();
-        let vertex_buffer = vertex_buffer.finish(
-            &self.descriptors.device,
+        let uniforms = (!gradients.is_empty()).then(|| {
+            let started = web_time::Instant::now();
+            let buffer = uniform_buffer.finish(
+                &self.descriptors.device,
+                create_debug_label!("Shape {} uniforms", shape_id),
+                wgpu::BufferUsages::UNIFORM,
+            );
+            let lease = self.descriptors.resource_metrics.buffer_lease(
+                &self.descriptors.device, ResourceKind::MeshUniformBuffer, &buffer, started.elapsed(),
+            );
+            (buffer, Arc::new(lease))
+        });
+        let vertex_buffer = self.active_frame.mesh_pool.allocate(
+            &self.descriptors, vertex_buffer, ResourceKind::MeshVertexBuffer,
             create_debug_label!("Shape {} vertices", shape_id),
-            wgpu::BufferUsages::VERTEX,
         );
-        let vertex_lease = self.descriptors.resource_metrics.buffer_lease(&self.descriptors.device,
-            ResourceKind::MeshVertexBuffer, &vertex_buffer, creation_started.elapsed());
-        let creation_started = web_time::Instant::now();
-        let index_buffer = index_buffer.finish(
-            &self.descriptors.device,
+        let index_buffer = self.active_frame.mesh_pool.allocate(
+            &self.descriptors, index_buffer, ResourceKind::MeshIndexBuffer,
             create_debug_label!("Shape {} indices", shape_id),
-            wgpu::BufferUsages::INDEX,
         );
 
-        let index_lease = self.descriptors.resource_metrics.buffer_lease(&self.descriptors.device,
-            ResourceKind::MeshIndexBuffer, &index_buffer, creation_started.elapsed());
-        let buffer_leases = vec![vertex_lease, index_lease];
         let draws = draws
             .into_iter()
-            .map(|d| d.finish(&self.descriptors, &uniform_buffer, &uniform_lease, &gradients))
+            .map(|d| d.finish(&self.descriptors, uniforms.as_ref(), &gradients))
             .collect();
-        uniform_lease.wrapper_released();
+        if let Some((_, lease)) = uniforms {
+            lease.wrapper_released();
+        }
 
         self.descriptors.resource_metrics.record_work(|s| s.mesh_registration_ns += registration_started.elapsed().as_nanos() as u64);
         Mesh {
             _resource_lease: self.descriptors.resource_metrics.lease(ResourceKind::Mesh, 0),
-            _buffer_leases: buffer_leases,
             bounds,
             draws,
             vertex_buffer,
@@ -650,7 +677,9 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             drop(pass);
             source = destination;
         }
+        self.active_frame.mesh_pool.flush_upload(&descriptors.queue);
         descriptors.queue.submit([encoder.finish()]);
+        self.active_frame.mesh_pool.on_auxiliary_submit();
     }
 
     fn register_bitmap_rgba(&mut self, bitmap: Bitmap<'_>, max_levels: u32) -> Result<BitmapHandle, BitmapError> {
@@ -786,6 +815,12 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
 
 impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
     fn trim_idle_caches(&mut self) {
+        self.active_frame.mesh_pool.reclaim_retired();
+        // An offscreen pass can have staged writes even before its first counted draw.
+        if self.active_frame.draws_since_flush == 0 && !self.active_frame.staging_dirty {
+            self.active_frame.staging_belt =
+                wgpu::util::StagingBelt::new(self.descriptors.device.clone(), 65536);
+        }
         // Both render paths share an idle index. The temporary trim leaves user limits intact.
         self.texture_pool.trim_idle();
         self.offscreen_buffer_pool.clear_available();
@@ -797,6 +832,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
     }
     fn resource_stats(&self) -> Option<RenderResourceStats> {
         let mut stats = self.descriptors.resource_metrics.snapshot();
+        stats.mesh_pool = self.active_frame.mesh_pool.stats();
         stats.temporary_pool_idle_limit_bytes = self.texture_pool.idle_limit();
         (stats.temporary_pool_idle_allocation_bytes, stats.temporary_pool_idle_count, stats.temporary_pool_buckets) = self.texture_pool.idle_stats();
         stats.cache_pressure_evictions = self.bitmap_caches.pressure_evictions;
@@ -1008,6 +1044,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
 
         let caches_started = web_time::Instant::now();
         for entry in cache_entries {
+            let (encoder, belt) = self.active_frame.recording();
             let texture = as_texture(&entry.handle);
             let surface = Surface::new(
                 &self.descriptors,
@@ -1030,18 +1067,14 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                     &self.descriptors,
                     &self.meshes,
                     entry.commands,
-                    &mut self.active_frame.staging_belt,
+                    belt,
                     &self.dynamic_transforms,
-                    &mut self
-                        .profiler
-                        .scope("Draw to CAB", &mut self.active_frame.command_encoder),
+                    &mut self.profiler.scope("Draw to CAB", encoder),
                     LayerRef::None,
                     &mut self.offscreen_texture_pool,
                 );
             } else {
-                let mut scope = self
-                    .profiler
-                    .scope("Filters", &mut self.active_frame.command_encoder);
+                let mut scope = self.profiler.scope("Filters", encoder);
                 // We're relying on there being no impotent filters here,
                 // so that we can safely start by using the actual CAB texture.
                 // It's guaranteed that at least one filter would have used it and moved the target to something else,
@@ -1059,7 +1092,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                     &self.descriptors,
                     &self.meshes,
                     entry.commands,
-                    &mut self.active_frame.staging_belt,
+                    belt,
                     &self.dynamic_transforms,
                     &mut scope.scope("Draw to CAB"),
                     LayerRef::None,
@@ -1079,7 +1112,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                         &self.descriptors,
                         &mut scope.scope(filter.name()),
                         &mut self.offscreen_texture_pool,
-                        &mut self.active_frame.staging_belt,
+                        belt,
                         source.filter_source(),
                         filter,
                         (copy_glow_cache && index as u64 + 1 == filter_count).then_some(dest),
@@ -1123,6 +1156,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         });
 
         let main_started = web_time::Instant::now();
+        let (encoder, belt) = self.active_frame.recording();
         self.surface.draw_commands_and_copy_to(
             frame_output.view(),
             RenderTargetMode::FreshWithColor(wgpu::Color {
@@ -1132,11 +1166,9 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 a: f64::from(clear.a) / 255.0,
             }),
             &self.descriptors,
-            &mut self.active_frame.staging_belt,
+            belt,
             &self.dynamic_transforms,
-            &mut self
-                .profiler
-                .scope("Frame commands", &mut self.active_frame.command_encoder),
+            &mut self.profiler.scope("Frame commands", encoder),
             &self.meshes,
             commands,
             LayerRef::None,
@@ -1145,9 +1177,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         self.descriptors.resource_metrics.record_work(|s| {
             s.main_draw_ns += main_started.elapsed().as_nanos() as u64;
         });
-        self.profiler
-            .resolve_queries(&mut self.active_frame.command_encoder);
-        self.active_frame.staging_belt.finish();
+        self.profiler.resolve_queries(encoder);
 
         self.active_frame
             .submit_for_target(&self.descriptors, &self.target, frame_output);
@@ -1734,7 +1764,9 @@ impl RenderTargetMode {
 }
 
 pub struct ActiveFrame {
-    pub staging_belt: wgpu::util::StagingBelt,
+    mesh_pool: MeshBufferPool,
+    staging_belt: wgpu::util::StagingBelt,
+    staging_dirty: bool,
     pub command_encoder: wgpu::CommandEncoder,
     draws_since_flush: u32,
     batch_small_uploads: bool,
@@ -1747,10 +1779,12 @@ impl ActiveFrame {
 
     pub fn new(descriptors: &Descriptors) -> Self {
         Self {
+            mesh_pool: MeshBufferPool::default(),
             command_encoder: descriptors
                 .device
                 .create_command_encoder(&Default::default()),
             staging_belt: wgpu::util::StagingBelt::new(descriptors.device.clone(), 65536),
+            staging_dirty: false,
             draws_since_flush: 0,
             batch_small_uploads: ruffle_render::backend::aola_long_run_maintenance(),
             small_upload_slots: 0,
@@ -1761,6 +1795,7 @@ impl ActiveFrame {
     // before recording even if the operation may return early (e.g. a clipped filter).
     fn recording(&mut self) -> (&mut wgpu::CommandEncoder, &mut wgpu::util::StagingBelt) {
         self.small_upload_slots = 0;
+        self.staging_dirty = true;
         (&mut self.command_encoder, &mut self.staging_belt)
     }
 
@@ -1807,6 +1842,7 @@ impl ActiveFrame {
         let commands = draw_encoder.finish();
         let command_finish_ns = finish_started.elapsed().as_nanos() as u64;
         let queue_started = web_time::Instant::now();
+        self.mesh_pool.flush_upload(&descriptors.queue);
         let index = target.submit(
             &descriptors.device,
             &descriptors.queue,
@@ -1814,6 +1850,7 @@ impl ActiveFrame {
             frame,
         );
         let queue_execute_ns = queue_started.elapsed().as_nanos() as u64;
+        self.mesh_pool.on_queue_submit();
         #[cfg(not(target_arch = "wasm32"))]
         let native_after = wgpu::wgc::aoqi_timing::snapshot();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1822,6 +1859,7 @@ impl ActiveFrame {
         let recording_after = wgpu::hal::dx12::command_recording_stats();
         let recall_started = web_time::Instant::now();
         self.staging_belt.recall();
+        self.staging_dirty = false;
         let staging_recall_ns = recall_started.elapsed().as_nanos() as u64;
         descriptors.resource_metrics.record_work(|s| {
             s.queue_submit_ns += started.elapsed().as_nanos() as u64;
@@ -1864,8 +1902,10 @@ impl ActiveFrame {
         let commands = draw_encoder.finish();
         let command_finish_ns = finish_started.elapsed().as_nanos() as u64;
         let queue_started = web_time::Instant::now();
+        self.mesh_pool.flush_upload(&descriptors.queue);
         let index = descriptors.queue.submit(Some(commands));
         let queue_execute_ns = queue_started.elapsed().as_nanos() as u64;
+        self.mesh_pool.on_queue_submit();
         #[cfg(not(target_arch = "wasm32"))]
         let native_after = wgpu::wgc::aoqi_timing::snapshot();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1874,6 +1914,7 @@ impl ActiveFrame {
         let recording_after = wgpu::hal::dx12::command_recording_stats();
         let recall_started = web_time::Instant::now();
         self.staging_belt.recall();
+        self.staging_dirty = false;
         let staging_recall_ns = recall_started.elapsed().as_nanos() as u64;
         descriptors.resource_metrics.record_work(|s| {
             s.queue_submit_ns += started.elapsed().as_nanos() as u64;

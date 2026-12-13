@@ -1,4 +1,5 @@
 use crate::backend::WgpuRenderBackend;
+use crate::mesh_pool::MeshBufferSlice;
 use crate::target::RenderTarget;
 use crate::{Descriptors, GradientUniforms, PosColorVertex, PosUvVertex, as_texture};
 use std::any::Any;
@@ -19,11 +20,10 @@ const GRADIENT_SIZE: usize = 256;
 #[derive(Debug)]
 pub struct Mesh {
     pub(crate) _resource_lease: ResourceLease,
-    pub(crate) _buffer_leases: Vec<ResourceLease>,
     pub bounds: Option<[f32; 4]>,
     pub draws: Vec<Draw>,
-    pub vertex_buffer: wgpu::Buffer,
-    pub index_buffer: wgpu::Buffer,
+    pub(crate) vertex_buffer: MeshBufferSlice,
+    pub(crate) index_buffer: MeshBufferSlice,
 }
 
 impl ShapeHandleImpl for Mesh {}
@@ -45,14 +45,13 @@ impl PendingDraw {
     pub fn finish(
         self,
         descriptors: &Descriptors,
-        uniform_buffer: &wgpu::Buffer,
-        uniform_lease: &Arc<ResourceLease>,
+        uniforms: Option<&(wgpu::Buffer, Arc<ResourceLease>)>,
         gradients: &[CommonGradient],
     ) -> Draw {
         Draw {
             draw_type: self
                 .draw_type
-                .finish(descriptors, uniform_buffer, uniform_lease, gradients),
+                .finish(descriptors, uniforms, gradients),
             vertices: self.vertices,
             indices: self.indices,
             num_indices: self.num_indices,
@@ -199,8 +198,7 @@ impl PendingDrawType {
     pub fn finish(
         self,
         descriptors: &Descriptors,
-        uniform_buffer: &wgpu::Buffer,
-        uniform_lease: &Arc<ResourceLease>,
+        uniforms: Option<&(wgpu::Buffer, Arc<ResourceLease>)>,
         gradients: &[CommonGradient],
     ) -> DrawType {
         match self {
@@ -209,6 +207,7 @@ impl PendingDrawType {
                 gradient_index,
                 bind_group_label,
             } => {
+                let (uniform_buffer, uniform_lease) = uniforms.expect("gradient needs uniforms");
                 let common = &gradients[gradient_index];
                 let bind_group = descriptors
                     .device

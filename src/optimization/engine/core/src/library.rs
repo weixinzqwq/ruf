@@ -49,6 +49,55 @@ mod aola_lifetime_tests {
     }
 
     #[test]
+    fn gpu_sweep_resumes_device_global_and_movie_glyphs_without_pinning_movies() {
+        use crate::tessellation_cache::GPU_CACHE_IDLE;
+        use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
+        let mut arena = Arena::<Rootable![Roots<'_>]>::new(roots);
+        arena.mutate_root(|mc, root| {
+            let mut renderer = NullRenderer::new(ViewportDimensions { width: 32, height: 32, scale_factor: 1.0 });
+            let mut make_font = |font_type, count| {
+                // ASCII glyphs are registered eagerly by from_swf_tag.
+                Font::from_swf_tag(mc, &mut renderer, swf::Font {
+                    name: "Sweep".into(), id: 1, version: 3, flags: swf::FontFlag::empty(),
+                    language: swf::Language::Latin, layout: None,
+                    glyphs: vec![swf::Glyph { code: 65, advance: 10, bounds: None, shape_records: vec![] }; count],
+                }, swf::SwfStr::encoding_for_version(10), font_type)
+            };
+            let device = make_font(FontType::Device, 80);
+            let global = make_font(FontType::Embedded, 2);
+            let movie_font = make_font(FontType::Embedded, 300);
+            let library = &mut root.library;
+            library.device_fonts.register(device);
+            library.register_global_font(global);
+            library.sweep_gpu_caches(mc);
+            assert_eq!(library.gpu_cache_sweep_stats().font_meshes_released, 0);
+            library.library_for_movie_mut(root.movie.unwrap(), mc)
+                .register_character(1, Character::Font(movie_font));
+            let held = movie_font.get_glyph(0).unwrap().glyph_render_data(&mut renderer).unwrap();
+            let idle = web_time::Instant::now() + GPU_CACHE_IDLE;
+            for _ in 0..12 {
+                let before = library.gpu_cache_sweep_stats().checks;
+                library.sweep_gpu_caches_at(mc, idle);
+                assert!(library.gpu_cache_sweep_stats().checks - before <= 256);
+            }
+            assert_eq!(library.gpu_cache_sweep_stats().font_meshes_released, 381);
+            drop(held);
+            for _ in 0..6 { library.sweep_gpu_caches_at(mc, idle); }
+            assert_eq!(library.gpu_cache_sweep_stats().font_meshes_released, 382);
+            for font in [device, global, movie_font] {
+                assert!(font.get_glyph(0).unwrap().glyph_render_data(&mut renderer).is_some());
+            }
+            root.movie = None;
+        });
+        arena.finish_cycle();
+        arena.mutate_root(|mc, root| {
+            assert!(root.weak.upgrade(mc).is_none());
+            root.library.after_collection(mc, 1, None);
+            assert_eq!(root.library.gpu_cache_sweep.movie_glyph, 0);
+        });
+    }
+
+    #[test]
     fn aola_movie_owns_library_but_index_does_not_root_unused_cycle() {
         let mut arena = Arena::<Rootable![Roots<'_>]>::new(roots);
         arena.finish_cycle();
@@ -214,6 +263,48 @@ mod aola_lifetime_tests {
     }
 
     #[test]
+    fn persistent_domain_id_survives_gc_and_snapshot_group_renumbering() {
+        let mut arena = Arena::<Rootable![(Library<'_>, Vec<SwfMovie<'_>>)]>::new(|mc| {
+            let mut library = Library::empty();
+            let parent = Avm2Domain::uninitialized_domain(mc, None);
+            let child = Avm2Domain::uninitialized_domain(mc, Some(parent));
+            assert_ne!(parent.id(), child.id());
+            let mut movies = Vec::new();
+            for domain in [parent, child, child] {
+                let mut data = SwfMovieData::empty(10, None);
+                data.set_url("https://example.invalid/shared.swf".into());
+                let movie = SwfMovie::new(mc, data);
+                library.library_for_movie_mut(movie, mc).set_avm2_domain(domain);
+                movies.push(movie);
+            }
+            (library, movies)
+        });
+        let mut previous = None;
+        for cycle in [11, 12] {
+            arena.finish_cycle();
+            arena.mutate_root(|mc, (library, movies)| {
+                let mut rooted = HashSet::new();
+                if cycle == 12 { rooted.insert(movies[0].as_ptr() as usize); }
+                let external = ExternalInterface::new(None, Box::new(crate::external::NullFsCommandProvider));
+                library.after_collection(mc, cycle, Some(&rooted));
+                library.sample_retained_movie_loaders(mc, &rooted, None, &external);
+                let probes = library.known_movies_breakdown().unwrap().loader_retention;
+                assert_eq!(probes.len(), 2);
+                let child = library.library_for_movie(movies[1]).unwrap().avm2_domain().id();
+                assert_ne!(child, 0);
+                assert_eq!(probes[1].domain_id, Some(child));
+                if cycle == 11 {
+                    assert_ne!(probes[0].domain_id, probes[1].domain_id);
+                    assert_eq!(probes[1].domain_group, Some(2));
+                    previous = probes[1].domain_id;
+                } else {
+                    assert!(probes.iter().all(|p| p.domain_group == Some(1) && p.domain_id == previous));
+                }
+            });
+        }
+    }
+
+    #[test]
     fn aola_dynamic_movie_labels_prefer_the_first_symbol_class() {
         let arena = Arena::<Rootable![()]>::new(|_| ());
         arena.mutate(|mc, _| {
@@ -303,7 +394,7 @@ impl<'gc> MovieLibrary<'gc> {
                 if let Character::Font(font) = character {
                     self.fonts.register(font);
                 }
-                if matches!(character, Character::Graphic(_) | Character::Bitmap(_)) {
+                if matches!(character, Character::Graphic(_) | Character::Bitmap(_) | Character::Font(_)) {
                     self.gpu_cache_characters.push(id);
                 }
                 e.insert(character);
@@ -629,6 +720,7 @@ pub struct MovieLoaderRetention {
     pub instance_id: u64,
     pub age_cycles: u64,
     pub domain_group: Option<usize>,
+    pub domain_id: Option<u64>,
     pub loader_info_state: &'static str,
     pub loader_class: Option<String>,
     pub loader_has_parent: bool,
@@ -844,8 +936,12 @@ impl<'gc> MovieLibraries<'gc> {
 pub struct GpuCacheSweep {
     movie: usize,
     character: usize,
+    movie_glyph: usize,
+    font: usize,
+    glyph: usize,
     pub checks: u64,
     pub mesh_entries_released: u64,
+    pub font_meshes_released: u64,
     pub bitmaps_released: u64,
     pub total_ns: u64,
 }
@@ -900,43 +996,88 @@ impl<'gc> Library<'gc> {
         }
     }
 
-    /// GPU cache work on movie-owned symbols; the movie index is weak.
+    /// GPU cache work on fonts and movie-owned symbols. The movie index is weak.
     pub fn gpu_cache_sweep_stats(&self) -> GpuCacheSweep { self.gpu_cache_sweep }
 
     /// Drop only idle, reproducible GPU owners. Symbols/compressed SWF data stay.
     /// Bounded visits and a 250us cooperative budget avoid scanning all libraries per frame.
     pub fn sweep_gpu_caches(&mut self, mc: &Mutation<'gc>) {
+        self.sweep_gpu_caches_at(mc, web_time::Instant::now());
+    }
+
+    fn sweep_gpu_caches_at(&mut self, mc: &Mutation<'gc>, now: web_time::Instant) {
+        const TIME_LIMIT: web_time::Duration = web_time::Duration::from_micros(250);
+        const VISIT_LIMIT: usize = 256;
+        const SHARED_FONT_LIMIT: usize = VISIT_LIMIT / 4;
+        const GLYPH_BATCH: usize = 8;
         let started = web_time::Instant::now();
         let sweep = &mut self.gpu_cache_sweep;
-        for _ in 0..256 {
-            if self.movie_libraries.order.is_empty() { break; }
+        // Leave room for movie symbols even if a device font has thousands of glyphs.
+        // Only store indices across frames, never a handle to a weakly indexed movie.
+        let device = &self.device_fonts.ordered;
+        let global = &self.global_fonts.ordered;
+        let mut visits = 0;
+        while visits < SHARED_FONT_LIMIT && started.elapsed() < TIME_LIMIT {
+            let font = if sweep.font < device.len() {
+                device[sweep.font]
+            } else if let Some(font) = global.get(sweep.font - device.len()) {
+                *font
+            } else {
+                sweep.font = 0;
+                break;
+            };
+            let budget = GLYPH_BATCH.min(SHARED_FONT_LIMIT - visits);
+            let (checked, released) = font.expire_gpu_cache_step(&mut sweep.glyph, budget, now);
+            sweep.checks += checked as u64;
+            sweep.font_meshes_released += released as u64;
+            visits += checked.max(1);
+            if sweep.glyph == 0 { sweep.font += 1; }
+        }
+        while visits < VISIT_LIMIT && started.elapsed() < TIME_LIMIT {
             if sweep.movie >= self.movie_libraries.order.len() {
                 sweep.movie = 0;
                 sweep.character = 0;
+                sweep.movie_glyph = 0;
                 break;
             }
             let key = self.movie_libraries.order[sweep.movie];
             let entry = &self.movie_libraries.entries[&key];
             let Some(movie) = entry.movie.upgrade(mc) else {
+                visits += 1;
                 sweep.movie += 1;
                 sweep.character = 0;
+                sweep.movie_glyph = 0;
                 continue;
             };
             let library = movie.library_roots().fetch(&entry.library).borrow();
             if sweep.character >= library.gpu_cache_characters.len() {
+                visits += 1;
                 sweep.movie += 1;
                 sweep.character = 0;
+                sweep.movie_glyph = 0;
             } else {
                 let id = library.gpu_cache_characters[sweep.character];
-                sweep.character += 1;
-                sweep.checks += 1;
-                match library.characters[&id] {
-                    Character::Graphic(graphic) => sweep.mesh_entries_released += graphic.expire_gpu_cache(started) as u64,
-                    Character::Bitmap(bitmap) => sweep.bitmaps_released += u64::from(bitmap.expire_gpu_cache(started)),
+                let checked = match library.characters[&id] {
+                    Character::Graphic(graphic) => {
+                        sweep.mesh_entries_released += graphic.expire_gpu_cache(now) as u64;
+                        1
+                    }
+                    Character::Bitmap(bitmap) => {
+                        sweep.bitmaps_released += u64::from(bitmap.expire_gpu_cache(now));
+                        1
+                    }
+                    Character::Font(font) => {
+                        let budget = GLYPH_BATCH.min(VISIT_LIMIT - visits);
+                        let (count, released) = font.expire_gpu_cache_step(&mut sweep.movie_glyph, budget, now);
+                        sweep.font_meshes_released += released as u64;
+                        count
+                    }
                     _ => unreachable!(),
-                }
+                };
+                visits += checked.max(1);
+                sweep.checks += checked as u64;
+                if sweep.movie_glyph == 0 { sweep.character += 1; }
             }
-            if started.elapsed() >= web_time::Duration::from_micros(250) { break; }
         }
         sweep.total_ns += started.elapsed().as_nanos() as u64;
     }
@@ -990,7 +1131,8 @@ impl<'gc> Library<'gc> {
             let Some(limit) = remaining.get_mut(url_key.as_str()) else { continue };
             if *limit == 0 { continue; }
             *limit -= 1;
-            let domain_group = library.try_avm2_domain().map(|domain| {
+            let domain = library.try_avm2_domain();
+            let domain_group = domain.map(|domain| {
                 let next = domains.len() + 1;
                 *domains.entry(domain.as_ptr()).or_insert(next)
             });
@@ -1016,6 +1158,7 @@ impl<'gc> Library<'gc> {
             snapshot.loader_retention.push(MovieLoaderRetention {
                 instance_id: entry.instance_id,
                 url_key, age_cycles, domain_group, loader_info_state,
+                domain_id: domain.map(Avm2Domain::id),
                 loader_class: loader.map(|loader| loader.instance_class().name().to_qualified_name(mc).to_utf8_lossy().into_owned()),
                 loader_has_parent: loader.is_some_and(|loader| loader.display_object().parent().is_some()),
                 active_load: info.is_some_and(|info| info.active_load().is_some()),
@@ -1043,6 +1186,7 @@ impl<'gc> Library<'gc> {
         } else {
             self.gpu_cache_sweep.movie = 0;
             self.gpu_cache_sweep.character = 0;
+            self.gpu_cache_sweep.movie_glyph = 0;
         }
     }
 
@@ -1336,7 +1480,11 @@ impl<'gc> Library<'gc> {
 
 #[derive(Collect, Default)]
 #[collect(no_drop)]
-struct FontMap<'gc>(FnvHashMap<FontQuery, Font<'gc>>);
+struct FontMap<'gc> {
+    by_query: FnvHashMap<FontQuery, usize>,
+    // Stable O(1) traversal for the cooperative sweep, even after a map resize.
+    ordered: Vec<Font<'gc>>,
+}
 
 impl<'gc> FontMap<'gc> {
     pub fn register(&mut self, font: Font<'gc>) {
@@ -1344,13 +1492,15 @@ impl<'gc> FontMap<'gc> {
     }
 
     pub fn register_with_descriptor(&mut self, font: Font<'gc>, descriptor: &FontDescriptor) {
-        self.0
-            .entry(FontQuery::from_descriptor(font.font_type(), descriptor))
-            .or_insert(font);
+        let query = FontQuery::from_descriptor(font.font_type(), descriptor);
+        self.by_query.entry(query).or_insert_with(|| {
+            self.ordered.push(font);
+            self.ordered.len() - 1
+        });
     }
 
     pub fn get(&self, font_query: &FontQuery) -> Option<Font<'gc>> {
-        self.0.get(font_query).copied()
+        self.by_query.get(font_query).map(|&i| self.ordered[i])
     }
 
     pub fn find(&self, font_query: &FontQuery) -> Option<Font<'gc>> {
@@ -1426,10 +1576,10 @@ impl<'gc> FontMap<'gc> {
     }
 
     pub fn all(&self) -> Vec<Font<'gc>> {
-        self.0.values().copied().collect()
+        self.iter_all().collect()
     }
 
     pub fn iter_all(&self) -> impl Iterator<Item = Font<'gc>> {
-        self.0.values().copied()
+        self.by_query.values().map(|&i| self.ordered[i])
     }
 }

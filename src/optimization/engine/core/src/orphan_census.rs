@@ -98,12 +98,53 @@ pub struct OrdinarySnapshot {
     pub slots: usize,
     pub sampled: usize,
     pub invalid: usize,
+    pub sleep_blockers: SleepBlockers,
     pub omitted_roots: usize,
     pub groups: Vec<(OrdinaryRootGroup, usize)>,
     pub pet_roots: Vec<PetRoot>,
     pub pet_roots_omitted: usize,
     pub script_calls: usize,
     pub script_receivers: BTreeMap<String, usize>,
+}
+
+/// One reason per sampled, valid root without a sleep proof at Enter.
+/// Never build proofs or walk a descendant tree from the sampler.
+#[derive(Debug, Default)]
+pub struct SleepBlockers {
+    pub playing_multi_frame: usize,
+    pub playing_single_frame: usize,
+    pub uninitialized: usize,
+    pub pending_script: usize,
+    pub button: usize,
+    pub unsupported_type: usize,
+    pub active_descendant: usize,
+    pub other: usize,
+}
+
+impl SleepBlockers {
+    fn observe(&mut self, object: DisplayObject<'_>, group: &OrdinaryRootGroup) {
+        if object.base().timeline_quiet() { return; }
+        let count = match object {
+            DisplayObject::Avm2Button(_) => &mut self.button,
+            DisplayObject::MovieClip(c) if !c.initialized() || c.object2().is_none() => &mut self.uninitialized,
+            DisplayObject::MovieClip(c) if (group.pending_script || group.script_on_current_frame)
+                && c.last_queued_script_frame() != Some(c.current_frame()) => &mut self.pending_script,
+            DisplayObject::MovieClip(c) if c.playing() && c.header_frames() > 1 => &mut self.playing_multi_frame,
+            DisplayObject::MovieClip(c) if c.playing() => &mut self.playing_single_frame,
+            DisplayObject::MovieClip(c) if group.children && c.timeline_can_sleep()
+                && c.iter_render_list().any(|child| !child.base().timeline_quiet()) => &mut self.active_descendant,
+            DisplayObject::MovieClip(_) => &mut self.other,
+            DisplayObject::LoaderDisplay(_) if object.object2().is_none() => &mut self.uninitialized,
+            DisplayObject::LoaderDisplay(loader) if !object.base().should_skip_next_enter_frame()
+                && loader.iter_render_list().any(|child| !child.base().timeline_quiet()) => &mut self.active_descendant,
+            DisplayObject::LoaderDisplay(_) => &mut self.other,
+            _ if crate::orphan_manager::static_leaf(object) => {
+                if object.object2().is_none() { &mut self.uninitialized } else { &mut self.other }
+            }
+            _ => &mut self.unsupported_type,
+        };
+        *count += 1;
+    }
 }
 
 /// Loader shells can belong to a different movie than the loaded content.
@@ -208,6 +249,7 @@ impl OrdinaryRootSample {
             pending_script: clip.is_some_and(|c| c.has_pending_script()),
             script_on_current_frame: clip.is_some_and(|c| c.has_frame_script(c.current_frame())),
         };
+        self.snapshot.sleep_blockers.observe(object, &group);
         *self.groups.entry(group).or_default() += 1;
     }
 

@@ -384,6 +384,21 @@ impl SwfMovieData {
         &self.data
     }
 
+    pub fn data_arc(&self) -> Arc<Vec<u8>> {
+        self.data.clone()
+    }
+
+    /// Accept only slices wholly inside this movie's immutable byte buffer.
+    pub fn subslice_range(&self, slice: &[u8]) -> Option<std::ops::Range<usize>> {
+        if slice.is_empty() {
+            return Some(0..0);
+        }
+        let base = self.data.as_ptr() as usize;
+        let start = (slice.as_ptr() as usize).checked_sub(base)?;
+        let end = start.checked_add(slice.len())?;
+        (end <= self.data.len()).then_some(start..end)
+    }
+
     /// Returns the suggested string encoding for the given SWF version.
     /// For SWF version 6 and higher, this is always UTF-8.
     /// For SWF version 5 and lower, this is locale-dependent,

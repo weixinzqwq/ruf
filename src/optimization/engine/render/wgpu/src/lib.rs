@@ -60,6 +60,7 @@ mod dynamic_transforms;
 mod filters;
 mod layouts;
 mod mesh;
+mod mesh_pool;
 mod shaders;
 mod surface;
 

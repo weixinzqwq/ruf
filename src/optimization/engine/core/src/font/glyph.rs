@@ -1,11 +1,12 @@
 use crate::context::RenderContext;
-use crate::drawing::Drawing;
+use crate::drawing::{Drawing, expire_shape_handle};
 use crate::font::FontAtlasGlyph;
 use crate::prelude::*;
 use ruffle_render::backend::null::NullBitmapSource;
 use ruffle_render::backend::{RenderBackend, ShapeHandle};
 use ruffle_render::transform::Transform;
 use std::cell::{Ref, RefCell};
+use web_time::Instant;
 
 #[derive(Debug, Clone)]
 enum SwfGlyphOrShape {
@@ -13,13 +14,13 @@ enum SwfGlyphOrShape {
     Shape {
         shape: swf::Shape,
         // Handle to registered shape, loaded lazily on first render of this glyph.
-        handle: Option<ShapeHandle>,
+        handle: Option<(Instant, ShapeHandle)>,
     },
     Poisoned,
 }
 
 impl SwfGlyphOrShape {
-    fn shape(&mut self) -> (&mut swf::Shape, &mut Option<ShapeHandle>) {
+    fn shape(&mut self) -> (&mut swf::Shape, &mut Option<(Instant, ShapeHandle)>) {
         if let Self::Glyph(_) = self
             && let Self::Glyph(glyph) = core::mem::replace(self, Self::Poisoned)
         {
@@ -61,6 +62,21 @@ enum GlyphShape {
 }
 
 impl GlyphShape {
+    fn expire_gpu_cache(&self, now: Instant) -> bool {
+        match self {
+            Self::Drawing(drawing) => drawing.expire_gpu_cache(now),
+            Self::Swf(cell) => {
+                // Sweeping must never convert an untouched SWF glyph to a shape.
+                if let SwfGlyphOrShape::Shape { handle, .. } = &mut *cell.borrow_mut() {
+                    expire_shape_handle(handle, now)
+                } else {
+                    false
+                }
+            }
+            Self::AtlasGlyph(_) | Self::None => false,
+        }
+    }
+
     pub fn hit_test(&self, point: Point<Twips>, local_matrix: &Matrix) -> bool {
         match self {
             GlyphShape::Swf(glyph) => {
@@ -83,10 +99,12 @@ impl GlyphShape {
             GlyphShape::Swf(glyph) => {
                 let mut glyph = glyph.borrow_mut();
                 let (shape, handle) = glyph.shape();
-                handle.get_or_insert_with(|| {
-                    renderer.register_shape((&*shape).into(), &NullBitmapSource)
+                let now = Instant::now();
+                let (used, handle) = handle.get_or_insert_with(|| {
+                    (now, renderer.register_shape((&*shape).into(), &NullBitmapSource))
                 });
-                handle.clone().map(GlyphRenderData::from_shape)
+                *used = now;
+                Some(GlyphRenderData::from_shape(handle.clone()))
             }
             GlyphShape::Drawing(drawing) => drawing
                 .register_or_replace(renderer)
@@ -110,6 +128,10 @@ pub struct Glyph {
 }
 
 impl Glyph {
+    pub(crate) fn expire_gpu_cache(&self, now: Instant) -> bool {
+        self.shape.expire_gpu_cache(now)
+    }
+
     /// Returns an empty glyph with zero advance.
     pub fn empty(character: char) -> Self {
         Self {
@@ -225,6 +247,46 @@ impl Glyph {
 pub enum GlyphRef<'a> {
     Direct(&'a Glyph),
     Ref(Ref<'a, Glyph>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tessellation_cache::GPU_CACHE_IDLE;
+    use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
+    use std::sync::Arc;
+
+    #[test]
+    fn swf_glyph_expires_only_the_handle_and_keeps_its_shape() {
+        let mut renderer = NullRenderer::new(ViewportDimensions { width: 32, height: 32, scale_factor: 1.0 });
+        let glyph = Glyph::from_swf('A', swf::Glyph {
+            code: 65, advance: 12, bounds: None,
+            shape_records: vec![swf::ShapeRecord::StraightEdge {
+                delta: swf::PointDelta::new(Twips::new(10), Twips::new(20)),
+            }],
+        });
+        let GlyphShape::Swf(cell) = &glyph.shape else { unreachable!() };
+        assert!(!glyph.expire_gpu_cache(Instant::now() + GPU_CACHE_IDLE));
+        assert!(matches!(*cell.borrow(), SwfGlyphOrShape::Glyph(_)));
+        let Some(GlyphRenderData::Shape(first)) = glyph.glyph_render_data(&mut renderer) else { panic!() };
+        let weak = Arc::downgrade(&first.0);
+        assert!(!glyph.expire_gpu_cache(Instant::now() + GPU_CACHE_IDLE));
+        let original = {
+            let mut value = cell.borrow_mut();
+            let (shape, handle) = value.shape();
+            handle.as_mut().unwrap().0 = Instant::now() - GPU_CACHE_IDLE;
+            shape.clone()
+        };
+        let Some(GlyphRenderData::Shape(hit)) = glyph.glyph_render_data(&mut renderer) else { panic!() };
+        assert!(Arc::ptr_eq(&first.0, &hit.0));
+        drop((first, hit));
+        assert!(!glyph.expire_gpu_cache(Instant::now()));
+        assert!(glyph.expire_gpu_cache(Instant::now() + GPU_CACHE_IDLE));
+        assert!(weak.upgrade().is_none());
+        assert!(matches!(&*cell.borrow(), SwfGlyphOrShape::Shape { shape, handle: None } if *shape == original));
+        assert!(glyph.glyph_render_data(&mut renderer).is_some());
+        assert_eq!(glyph.advance(), Twips::new(12));
+    }
 }
 
 impl<'a> std::ops::Deref for GlyphRef<'a> {

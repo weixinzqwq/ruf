@@ -1,5 +1,17 @@
 # goto与子树遍历
 
+## 12 月 13 日普通孤儿休眠与分支剪枝扩展（M1）
+
+PID 28664 的 48 分钟实测中，普通帧孤儿对象仍占帧 CPU 总时间的 71.9%（688.68 / 958.28 秒）。根因包括：① 递归验证子树的 `children_proven` 在首个无法证明休眠的子节点处提前短路，导致同一容器下其余可休眠兄弟分支从未缓存 `timeline_quiet`；② `Avm2Button` 此前无休眠/分支剪枝路径，每次都整棵向下遍历其四个状态；③ `LoaderDisplay` 与 `Avm2Button` 未纳入普通孤儿 `Enter` 分支剪枝分发；④ 静态叶节点（如 `EditText`/`Graphic`/`Bitmap`）上的待处理跳过标记未在普通孤儿 `Enter` 中消费；⑤ `idle_during_inner_goto` 拒绝了所有带 `frame_scripts` 的已停播影片，且 `construct_subtree` 未自底向上建立 `goto_orphan_idle`；⑥ `set_current_frame` 与 `set_last_queued_script_frame` 在部分路径未触发父链唤醒。
+
+主要修改文件与实现：
+- [orphan_manager.rs](../src/optimization/engine/core/src/orphan_manager.rs)：`children_proven` 改为非短路遍历所有子节点，使可休眠兄弟子树都能缓存证明；新增 `Avm2Button` 休眠/空闲判定与离树状态局部 O(1) 剪枝；将 `LoaderDisplay` 与 `Avm2Button` 接入普通孤儿 `Enter` 分发，并消费静态叶节点跳过标记。
+- [avm2_button.rs](../src/optimization/engine/core/src/display_object/avm2_button.rs)：新增按钮 `timeline_quiet` / `goto_orphan_idle` 缓存及状态变更（`up`/`over`/`down`/`hit_test`、`set_state` 等）时的祖先链唤醒；仅在离树状态均为静态叶节点时缓存整按钮休眠。
+- [movie_clip.rs](../src/optimization/engine/core/src/display_object/movie_clip.rs) 与 [loader_display.rs](../src/optimization/engine/core/src/display_object/loader_display.rs)：放宽已停播影片在存在 `frame_scripts` 时的 `idle_during_inner_goto` 判定，在 `construct_subtree` 中自底向上填充 `goto_orphan_idle`，修补 `set_current_frame` / `set_last_queued_script_frame` 唤醒，保留播放中单帧影片在下一次 `Enter` 执行 `stop()` 的语义。
+- [orphan_census.rs](../src/optimization/engine/core/src/orphan_census.rs) 与 [aola_diagnostics.rs](../src/optimization/engine/desktop/src/aola_diagnostics.rs)：在 `ordinaryOrphanSample.sleepBlockers` 中输出固定分类计数（`playingMultiFrame`、`playingSingleFrame`、`uninitialized`、`pendingScript`、`button`、`unsupportedType`、`activeDescendant`、`other`），用于实机定位剩余未休眠孤儿。
+
+验证：Release 下 `ruffle_core` 定向测试（`orphan_manager`、`aola_goto_tests`、`orphan_census`）在默认配置及 `AOLA_ORDINARY_ORPHANS=1 AOLA_ORDINARY_BRANCH_PRUNE=1 AOLA_GOTO_ORPHAN_IDLE=1` 生产开关下 22/22 全部通过，含新增的单帧播放唤醒、按钮状态变更唤醒、非短路兄弟剪枝及 `sleepBlockers` 序列化单测。
+
 ## Loader 休眠与唤醒
 
 `orphan_manager.rs` 允许已绑定 AVM2 对象的 Loader 缓存休眠和跳帧空闲判断。空 Loader 无需递归。有内容时，确认每个子节点的实际父对象及相应状态。待处理的 Enter 标记会阻止休眠，活跃 Loader 继续执行原有帧阶段。[孤儿调度](../src/optimization/engine/core/src/orphan_manager.rs) · [Loader 帧阶段](../src/optimization/engine/core/src/display_object/loader_display.rs)

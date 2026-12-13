@@ -93,7 +93,17 @@ impl<'gc> OrphanManager<'gc> {
         });
         let goto_idle = INNER_GOTO && crate::goto_profile::goto_orphan_idle_enabled();
         let sleep = crate::aoqi_work::mode().sleep;
-        let prove_sleep = INNER_GOTO || phase == FramePhase::Enter;
+        // Ordinary Enter and pruned Construct build proofs on the way back up.
+        // Avoid a second recursive walk of a mixed tree before dispatch.
+        let root_sleeping = |object: DisplayObject<'gc>| {
+            if INNER_GOTO || (!ordinary && phase == FramePhase::Enter) {
+                sleeping_subtree(object)
+            } else if phase == FramePhase::Enter {
+                prove_sleep::<false>(object)
+            } else {
+                object.base().timeline_quiet()
+            }
+        };
         let reset_rejected = !INNER_GOTO && phase == FramePhase::Enter
             && (ordinary || crate::goto_profile::goto_orphan_idle_enabled());
         if profiling { context.frame_profile.stats.orphan_visits += orphan_objs.len() as u64; }
@@ -102,26 +112,25 @@ impl<'gc> OrphanManager<'gc> {
             if let Some(sample) = &mut sample { sample.observe(index, object, context.library); }
             if let Some(dobj) = object {
                 if reset_rejected { dobj.base().set_goto_orphan_rejected(false); }
-                if goto_idle && goto_idle_root(dobj) {
+                if goto_idle && goto_idle_root(dobj, true) {
                     context.tick_profile.goto.count(crate::goto_profile::Counter::OrphanGotoIdleSkipped, 1);
                     if profiling { context.frame_profile.stats.orphan_goto_idle_skipped += 1; }
-                } else if sleep && if prove_sleep { sleeping_subtree(dobj) } else { dobj.base().timeline_quiet() } {
+                } else if sleep && root_sleeping(dobj) {
                     context.tick_profile.goto.count(crate::goto_profile::Counter::OrphanSleepSkipped, 1);
                     if let Some(i) = ordinary_stats { context.frame_profile.stats.ordinary_orphans[i].sleeping_roots += 1; }
                     if profiling { context.frame_profile.stats.orphan_sleep_skipped += 1; }
                     crate::aoqi_work::SLEEP_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 } else if ordinary && matches!(phase, FramePhase::Construct | FramePhase::FrameScripts)
-                    && goto_idle_root(dobj)
+                    && goto_idle_root(dobj, !prune_branches)
                 {
-                    // Enter already advanced the timelines and placed children. A fully
-                    // constructed, scriptless tree has no work in either of these phases.
+                    // Enter already advanced the timelines and placed children.
                     if let Some(i) = ordinary_stats { context.frame_profile.stats.ordinary_orphans[i].scriptless_roots += 1; }
                 } else {
                     context.tick_profile.goto.count(crate::goto_profile::Counter::OrphanExecuted, 1);
                     if profiling { context.frame_profile.stats.orphan_executed += 1; }
                     if let Some(i) = ordinary_stats { context.frame_profile.stats.ordinary_orphans[i].dispatched_roots += 1; }
-                    if ordinary && phase == FramePhase::Enter && let DisplayObject::MovieClip(clip) = dobj {
-                        clip.enter_subtree::<true>(context);
+                    if ordinary && phase == FramePhase::Enter {
+                        enter_ordinary_orphan(dobj, context);
                     } else if prune_branches && phase == FramePhase::Construct {
                         crate::display_object::MovieClip::walk_ordinary_orphan::<false>(dobj, None, context);
                     } else if prune_branches && phase == FramePhase::FrameScripts {
@@ -198,22 +207,83 @@ fn valid_orphan<'gc>(
     dobj.upgrade(mc).filter(|dobj| dobj.parent().is_none())
 }
 
+pub(crate) fn enter_ordinary_child<'gc>(child: DisplayObject<'gc>, context: &mut UpdateContext<'gc>) {
+    if child.base().timeline_quiet() {
+        if context.frame_profile.is_active() {
+            context.frame_profile.stats.ordinary_orphans[0].sleeping_descendants += 1;
+        }
+    } else {
+        enter_ordinary_orphan(child, context);
+    }
+}
+
+fn enter_ordinary_orphan<'gc>(object: DisplayObject<'gc>, context: &mut UpdateContext<'gc>) {
+    match object {
+        DisplayObject::MovieClip(clip) => clip.enter_subtree::<true>(context),
+        DisplayObject::LoaderDisplay(loader) => loader.enter_subtree::<true>(context),
+        DisplayObject::Avm2Button(button) => button.enter_subtree::<true>(context),
+        _ => {
+            object.enter_frame(context);
+            // Static leaves have no Enter hook to consume the allocator's skip.
+            if static_leaf(object) && object.base().should_skip_next_enter_frame() {
+                object.base().set_skip_next_enter_frame(false);
+            }
+        }
+    }
+    // Re-read the live child list after callbacks, checking only direct proofs.
+    prove_sleep::<false>(object);
+}
+
+pub(crate) fn static_leaf(object: DisplayObject<'_>) -> bool {
+    matches!(object, DisplayObject::Bitmap(_) | DisplayObject::Graphic(_) | DisplayObject::MorphShape(_)
+        | DisplayObject::Text(_) | DisplayObject::EditText(_))
+}
+
+/// A detached state can wake itself, but only a parent link propagates a wake
+/// to the button. Constructed static leaves have no timeline or children to mutate.
+fn children_proven<'gc, const RECURSE: bool>(
+    parent: DisplayObject<'gc>,
+    children: impl Iterator<Item = DisplayObject<'gc>>,
+    prove: impl Fn(DisplayObject<'gc>) -> bool,
+) -> bool {
+    let button = matches!(parent, DisplayObject::Avm2Button(_));
+    let mut all = true;
+    for child in children {
+        let linked = is_child_of(child, parent);
+        // Visit every state (including detached timelines) and every linked
+        // sibling on a recursive scan, even after the parent proof has failed.
+        let proven = (linked || button) && prove(child);
+        all &= proven && (linked || static_leaf(child));
+        if !RECURSE && !all { break; }
+    }
+    all
+}
+
 /// Cache the proof for a whole stopped tree. Mutation wakes it through parent links.
 /// Unsupported display types stay active; visibility and screen coordinates do not decide sleep.
 pub(crate) fn sleeping_subtree(object: DisplayObject<'_>) -> bool {
+    prove_sleep::<true>(object)
+}
+
+fn prove_sleep<const RECURSE: bool>(object: DisplayObject<'_>) -> bool {
     if object.base().timeline_quiet() { return true; }
-    crate::aoqi_work::SLEEP_SCANNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if RECURSE {
+        crate::aoqi_work::SLEEP_SCANNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let prove = |child: DisplayObject<'_>| {
+        if RECURSE { sleeping_subtree(child) } else { child.base().timeline_quiet() }
+    };
     let quiet = match object {
         DisplayObject::MovieClip(clip) => clip.timeline_can_sleep()
-            && clip.iter_render_list().all(|child| is_child_of(child, object) && sleeping_subtree(child)),
+            && children_proven::<RECURSE>(object, clip.iter_render_list(), prove),
         DisplayObject::LoaderDisplay(loader) => object.object2().is_some()
             && !object.base().should_skip_next_enter_frame()
-            && loader.iter_render_list().all(|child| is_child_of(child, object) && sleeping_subtree(child)),
-        DisplayObject::Bitmap(_) | DisplayObject::Graphic(_) | DisplayObject::MorphShape(_)
-        | DisplayObject::Text(_) => object.object2().is_some()
-            && !object.base().should_skip_next_enter_frame(),
-        // EditText has no Enter hook; its allocator's skip flag isn't consumed.
+            && children_proven::<RECURSE>(object, loader.iter_render_list(), prove),
+        DisplayObject::Avm2Button(button) => button.can_sleep_self()
+            && children_proven::<RECURSE>(object, button.all_state_children(false), prove),
+        // EditText's allocator flag doesn't require an Enter.
         DisplayObject::EditText(_) => object.object2().is_some(),
+        _ if static_leaf(object) => object.object2().is_some() && !object.base().should_skip_next_enter_frame(),
         _ => false,
     };
     if quiet { object.base().mark_timeline_quiet(); }
@@ -224,36 +294,33 @@ pub(crate) fn is_child_of<'gc>(child: DisplayObject<'gc>, parent: DisplayObject<
     child.parent().is_some_and(|actual| DisplayObject::ptr_eq(actual, parent))
 }
 
-fn goto_idle_root(object: DisplayObject<'_>) -> bool {
+fn goto_idle_root(object: DisplayObject<'_>, recurse: bool) -> bool {
     let base = object.base();
-    if base.goto_orphan_rejected() || base.timeline_quiet() { return false; }
-    if goto_idle_subtree::<true>(object) { return true; }
-    base.set_goto_orphan_rejected(true);
-    false
+    if base.timeline_quiet() { return false; }
+    if base.goto_orphan_idle() { return true; }
+    if base.goto_orphan_rejected() { return false; }
+    let idle = if recurse { goto_idle_subtree::<true>(object) } else { goto_idle_subtree::<false>(object) };
+    if !idle { base.set_goto_orphan_rejected(true); }
+    idle
 }
 
 /// Construction and frame scripts can be idle even while a timeline plays.
-/// Require real parent links so mutations invalidate every cached ancestor.
-// Mixed ordinary roots are already being traversed. In that path only consult
-// immediate children's cached proofs to avoid a recursive second walk.
+/// Only consult immediate children's cached proofs in a bottom-up walk.
 pub(crate) fn goto_idle_subtree<const RECURSE: bool>(object: DisplayObject<'_>) -> bool {
     let base = object.base();
     if base.goto_orphan_idle() { return true; }
+    let prove = |child: DisplayObject<'_>| {
+        if RECURSE { goto_idle_subtree::<true>(child) }
+        else { child.base().timeline_quiet() || child.base().goto_orphan_idle() }
+    };
     let idle = match object {
         DisplayObject::MovieClip(clip) => clip.idle_during_inner_goto()
-            && clip.iter_render_list().all(|child| is_child_of(child, object) && if RECURSE {
-                goto_idle_subtree::<true>(child)
-            } else {
-                child.base().goto_orphan_idle()
-            }),
+            && children_proven::<RECURSE>(object, clip.iter_render_list(), prove),
         DisplayObject::LoaderDisplay(loader) => object.object2().is_some()
-            && loader.iter_render_list().all(|child| is_child_of(child, object) && if RECURSE {
-                goto_idle_subtree::<true>(child)
-            } else {
-                child.base().goto_orphan_idle()
-            }),
-        DisplayObject::Bitmap(_) | DisplayObject::Graphic(_) | DisplayObject::MorphShape(_)
-        | DisplayObject::Text(_) | DisplayObject::EditText(_) => object.object2().is_some(),
+            && children_proven::<RECURSE>(object, loader.iter_render_list(), prove),
+        DisplayObject::Avm2Button(button) => button.can_goto_idle_self()
+            && children_proven::<RECURSE>(object, button.all_state_children(false), prove),
+        _ if static_leaf(object) => object.object2().is_some(),
         _ => false,
     };
     if idle { base.mark_goto_orphan_idle(); }
@@ -263,9 +330,10 @@ pub(crate) fn goto_idle_subtree<const RECURSE: bool>(object: DisplayObject<'_>) 
 #[cfg(test)]
 mod stage3_tests {
     use super::{DisplayObject, FramePhase, OrphanManager, TDisplayObject, TDisplayObjectContainer};
-    use super::{goto_idle_subtree, sleeping_subtree};
+    use super::{enter_ordinary_orphan, goto_idle_subtree, sleeping_subtree};
     use crate::avm2::{Activation, ClassObject, Value, object::LoaderStream};
     use crate::context::UpdateContext;
+    use crate::display_object::{ButtonState, GotoInfo, MovieClip, StopOrPlay};
     use crate::frame_lifecycle::run_all_phases_avm2;
     use crate::string::AvmString;
     use std::sync::{Arc, Mutex, atomic::Ordering::Relaxed};
@@ -310,16 +378,18 @@ mod stage3_tests {
     }
 
     fn loader_enter_dispatched<'gc>(loader: DisplayObject<'gc>, context: &mut UpdateContext<'gc>) -> bool {
+        // The optimized Enter dispatch bypasses the fallback callback. Isolate
+        // this root so the phase counter measures both dispatch paths.
+        let previous = std::mem::take(context.orphan_manager);
+        context.orphan_manager.add_orphan_obj(loader);
+        context.frame_profile.begin_frame();
+        let before = context.frame_profile.stats.ordinary_orphans[0].dispatched_roots;
         *context.frame_phase = FramePhase::Enter;
-        let mut dispatched = false;
-        OrphanManager::each_orphan_obj::<false>(context, |orphan, context| {
-            if DisplayObject::ptr_eq(orphan, loader) {
-                dispatched = true;
-                orphan.enter_frame(context);
-            }
-        });
+        OrphanManager::each_orphan_obj::<false>(context, |orphan, ctx| orphan.enter_frame(ctx));
         *context.frame_phase = FramePhase::Idle;
-        dispatched
+        context.frame_profile.finish_frame(true);
+        *context.orphan_manager = previous;
+        context.frame_profile.stats.ordinary_orphans[0].dispatched_roots > before
     }
 
     #[test]
@@ -410,10 +480,7 @@ mod stage3_tests {
         });
     }
 
-    #[test]
-    fn aola_ordinary_multiframe_orphan_reuses_idle_proof_and_wakes_on_mutation() {
-        use crate::avm2::FunctionArgs;
-        use crate::vminterface::Instantiator;
+    fn with_test_movie(f: impl for<'gc> FnOnce(&mut UpdateContext<'gc>)) {
         use swf::{Compression, FileAttributes, Fixed8, Header, Sprite, Tag};
 
         let mut bytes = Vec::new();
@@ -441,15 +508,264 @@ mod stage3_tests {
         let player = crate::PlayerBuilder::new().with_movie(movie).build();
         let mut player = player.lock().unwrap();
         player.run_frame();
-        player.mutate_with_update_context(|context| {
-            let root = context.library.library_for_movie(context.stage.movie()).unwrap()
-                .instantiate_by_id(1, context.gc()).unwrap();
-            let clip = root.as_movie_clip().unwrap();
-            root.post_instantiation(context, None, Instantiator::Movie, false);
-            root.enter_frame(context);
-            root.construct_frame(context);
-            root.set_placed_by_avm2_script(true);
-            assert_eq!(clip.current_frame(), 1);
+        player.mutate_with_update_context(f);
+    }
+
+    fn test_clip<'gc>(context: &mut UpdateContext<'gc>) -> MovieClip<'gc> {
+        let root = context.library.library_for_movie(context.stage.movie()).unwrap()
+            .instantiate_by_id(1, context.gc()).unwrap();
+        root.post_instantiation(context, None, crate::vminterface::Instantiator::Movie, false);
+        root.enter_frame(context);
+        root.construct_frame(context);
+        root.set_placed_by_avm2_script(true);
+        let clip = root.as_movie_clip().unwrap();
+        assert_eq!(clip.current_frame(), 1);
+        clip
+    }
+
+    fn add_stop<'gc>(clip: MovieClip<'gc>, context: &mut UpdateContext<'gc>) {
+        let mut activation = Activation::from_nothing(context);
+        let value = Value::from(clip.object2().unwrap());
+        let stop = AvmString::new_utf8(activation.gc(), "stop");
+        let method = value.get_public_property(stop, &mut activation).unwrap();
+        let add = AvmString::new_utf8(activation.gc(), "addFrameScript");
+        value.call_public_property(add, crate::avm2::FunctionArgs::from_slice(&[0.into(), method]), &mut activation).unwrap();
+    }
+
+    #[test]
+    fn button_static_states_sleep_and_mutations_wake_ancestors() {
+        with_test_movie(|context| {
+            let mut panel = test_clip(context);
+            panel.stop(context);
+            let mut a = Activation::from_nothing(context);
+            let object = construct_display(a.avm2().classes().simplebutton, &mut a);
+            let button = object.as_avm2_button().unwrap();
+            let shape = construct_display(a.avm2().classes().shape, &mut a);
+            let text = construct_display(a.avm2().classes().textfield, &mut a);
+            button.set_state_child(context, swf::ButtonState::UP, Some(shape));
+            button.set_state_child(context, swf::ButtonState::OVER, Some(text));
+            panel.insert_at_index(context, object, 0);
+            enter_ordinary_orphan(panel.into(), context);
+            assert!(panel.base().timeline_quiet() && object.base().timeline_quiet());
+            assert!(text.parent().is_none() && goto_idle_subtree::<true>(panel.into()));
+
+            button.set_state(context, ButtonState::Over);
+            for node in [object, panel.into()] {
+                assert!(!node.base().timeline_quiet() && !node.base().goto_orphan_idle());
+            }
+            assert!(shape.parent().is_none() && sleeping_subtree(panel.into()));
+            assert!(goto_idle_subtree::<true>(panel.into()));
+            button.set_state_child(context, swf::ButtonState::UP, None);
+            assert!(!panel.base().timeline_quiet() && !panel.base().goto_orphan_idle());
+            assert!(sleeping_subtree(panel.into()));
+        });
+    }
+
+    #[test]
+    fn timeline_button_constructs_all_states_and_consumes_first_script_order() {
+        with_test_movie(|context| {
+            let tag = swf::Button {
+                id: 2, is_track_as_menu: false, actions: Vec::new(),
+                records: vec![swf::ButtonRecord {
+                    states: swf::ButtonState::all(), id: 1, depth: 1, matrix: Default::default(),
+                    color_transform: Default::default(), filters: Vec::new(), blend_mode: swf::BlendMode::Normal,
+                }],
+            };
+            let button = crate::display_object::Avm2Button::from_swf_tag(&tag, context.stage.movie(), context, true);
+            button.post_instantiation(context, None, crate::vminterface::Instantiator::Movie, false);
+            assert!(!goto_idle_subtree::<true>(button.into()));
+            *context.frame_phase = FramePhase::Construct;
+            MovieClip::walk_ordinary_orphan::<false>(button.into(), None, context);
+            assert!(button.object2().is_some());
+            assert_eq!(button.all_state_children(false).count(), 4);
+            assert!(!button.can_goto_idle_self(), "the initial script order is still pending");
+            for state in button.all_state_children(false) {
+                add_stop(state.as_movie_clip().unwrap(), context);
+            }
+            *context.frame_phase = FramePhase::FrameScripts;
+            MovieClip::walk_ordinary_orphan::<true>(button.into(), None, context);
+            assert!(button.can_goto_idle_self() && !button.can_sleep_self());
+            for state in button.all_state_children(false) {
+                assert!(!state.as_movie_clip().unwrap().playing());
+            }
+            *context.frame_phase = FramePhase::Enter;
+            enter_ordinary_orphan(button.into(), context);
+            assert!(button.can_sleep_self());
+            assert!(!button.base().timeline_quiet(), "the other timeline states are detached");
+        });
+    }
+
+    #[test]
+    fn button_detached_timeline_prunes_locally_and_wakes_independently() {
+        with_test_movie(|context| {
+            let mut a = Activation::from_nothing(context);
+            let object = construct_display(a.avm2().classes().simplebutton, &mut a);
+            let button = object.as_avm2_button().unwrap();
+            let state = test_clip(context);
+            state.stop(context);
+            button.set_state_child(context, swf::ButtonState::OVER, Some(state.into()));
+            assert!(state.parent().is_none());
+            assert!(!sleeping_subtree(object) && state.base().timeline_quiet());
+            assert!(!goto_idle_subtree::<true>(object) && state.base().goto_orphan_idle());
+            context.frame_profile.begin_frame();
+            enter_ordinary_orphan(object, context);
+            *context.frame_phase = FramePhase::Construct;
+            MovieClip::walk_ordinary_orphan::<false>(object, None, context);
+            *context.frame_phase = FramePhase::FrameScripts;
+            MovieClip::walk_ordinary_orphan::<true>(object, None, context);
+            for stats in &context.frame_profile.stats.ordinary_orphans {
+                assert_eq!(stats.sleeping_descendants, 1);
+            }
+            context.frame_profile.finish_frame(true);
+            assert!(!object.base().timeline_quiet() && !object.base().goto_orphan_idle());
+            state.play();
+            enter_ordinary_orphan(object, context);
+            assert_eq!(state.current_frame(), 2);
+            state.stop(context);
+            button.set_state(context, ButtonState::Over);
+            assert!(sleeping_subtree(object) && goto_idle_subtree::<true>(object));
+            state.play();
+            assert!(!object.base().timeline_quiet() && !object.base().goto_orphan_idle());
+            state.stop(context);
+            let mut a = Activation::from_nothing(context);
+            let loader = construct_display(a.avm2().classes().loader, &mut a);
+            let nested = construct_display(a.avm2().classes().simplebutton, &mut a);
+            for detached in [loader, nested] {
+                button.set_state_child(context, swf::ButtonState::UP, Some(detached));
+                enter_ordinary_orphan(object, context);
+                assert!(detached.base().timeline_quiet() && !object.base().timeline_quiet());
+                assert!(!goto_idle_subtree::<true>(object) && detached.base().goto_orphan_idle());
+            }
+        });
+    }
+
+    #[test]
+    fn loader_enter_propagates_skip_before_pruning_and_builds_both_proofs() {
+        with_test_movie(|context| {
+            let mut a = Activation::from_nothing(context);
+            let object = construct_display(a.avm2().classes().loader, &mut a);
+            let DisplayObject::LoaderDisplay(mut loader) = object else { unreachable!() };
+            let mut panel = test_clip(context);
+            let child = test_clip(context);
+            child.stop(context);
+            panel.insert_at_index(context, child.into(), 0);
+            loader.insert_at_index(context, panel.into(), 0);
+            assert!(sleeping_subtree(child.into()));
+            assert!(object.base().should_skip_next_enter_frame());
+            context.frame_profile.begin_frame();
+            enter_ordinary_orphan(object, context);
+            assert_eq!(panel.current_frame(), 1);
+            assert_eq!(context.frame_profile.stats.ordinary_orphans[0].sleeping_descendants, 0);
+            for node in [object, panel.into(), child.into()] {
+                assert!(!node.base().should_skip_next_enter_frame());
+            }
+            enter_ordinary_orphan(object, context);
+            assert_eq!(panel.current_frame(), 2);
+            assert_eq!(context.frame_profile.stats.ordinary_orphans[0].sleeping_descendants, 1);
+            *context.frame_phase = FramePhase::Construct;
+            MovieClip::walk_ordinary_orphan::<false>(object, None, context);
+            assert!(object.base().goto_orphan_idle() && !object.base().timeline_quiet());
+            panel.stop(context);
+            enter_ordinary_orphan(object, context);
+            assert!(object.base().timeline_quiet());
+            child.play();
+            assert!(!object.base().timeline_quiet());
+            context.frame_profile.finish_frame(true);
+        });
+    }
+
+    #[test]
+    fn stopped_script_reuses_construct_proof_until_play_goto_registration_or_cleanup() {
+        with_test_movie(|context| {
+            let mut parent = test_clip(context);
+            let mut clip = test_clip(context);
+            let child = test_clip(context);
+            clip.insert_at_index(context, child.into(), 0);
+            parent.insert_at_index(context, clip.into(), 0);
+            add_stop(clip, context);
+            assert!(!goto_idle_subtree::<true>(parent.into()));
+            *context.frame_phase = FramePhase::Construct;
+            MovieClip::walk_ordinary_orphan::<false>(parent.into(), None, context);
+            assert!(!clip.base().goto_orphan_idle());
+            *context.frame_phase = FramePhase::FrameScripts;
+            MovieClip::walk_ordinary_orphan::<true>(parent.into(), None, context);
+            assert!(!clip.playing() && clip.last_queued_script_frame() == Some(1));
+            *context.frame_phase = FramePhase::Construct;
+            MovieClip::walk_ordinary_orphan::<false>(parent.into(), None, context);
+            assert!(clip.base().goto_orphan_idle() && parent.base().goto_orphan_idle());
+            assert!(!clip.base().timeline_quiet());
+
+            clip.play();
+            assert!(!parent.base().goto_orphan_idle() && !goto_idle_subtree::<true>(clip.into()));
+            clip.stop(context);
+            assert!(goto_idle_subtree::<true>(parent.into()));
+            clip.set_last_queued_script_frame(None);
+            assert!(!parent.base().goto_orphan_idle() && !goto_idle_subtree::<true>(clip.into()));
+            clip.construct_frame(context);
+            clip.run_frame_scripts(context);
+            assert!(goto_idle_subtree::<true>(parent.into()));
+            add_stop(clip, context);
+            assert!(!parent.base().goto_orphan_idle() && clip.has_pending_script());
+            clip.run_frame_scripts(context);
+            assert!(goto_idle_subtree::<true>(parent.into()));
+            *context.frame_phase = FramePhase::Idle;
+            clip.goto_frame(context, GotoInfo { frame: 2, stop_or_play: StopOrPlay::Play });
+            assert_eq!(clip.current_frame(), 2);
+            assert!(!parent.base().goto_orphan_idle());
+            clip.stop(context);
+            assert!(goto_idle_subtree::<true>(parent.into()), "a script on another frame is idle");
+            clip.goto_frame(context, GotoInfo { frame: 1, stop_or_play: StopOrPlay::Play });
+            assert!(!clip.playing() && clip.last_queued_script_frame() == Some(1));
+        });
+    }
+
+    #[test]
+    fn playing_single_frame_still_needs_enter_to_stop() {
+        with_test_movie(|context| {
+            let clip = context.stage.root_clip().unwrap().as_movie_clip().unwrap();
+            assert_eq!((clip.header_frames(), clip.current_frame()), (1, 1));
+            clip.play();
+            assert!(!sleeping_subtree(clip.into()));
+            let mut sample = crate::orphan_census::OrdinaryRootSample::new(1, 1, false);
+            sample.observe(0, Some(clip.into()), context.library);
+            assert_eq!(sample.finish().sleep_blockers.playing_single_frame, 1);
+            enter_ordinary_orphan(clip.into(), context);
+            assert!(!clip.playing());
+        });
+    }
+
+    #[test]
+    fn active_first_sibling_does_not_block_later_proofs_or_change_sampling() {
+        with_test_movie(|context| {
+            let mut root = test_clip(context);
+            root.stop(context);
+            let active = test_clip(context);
+            let quiet = test_clip(context);
+            quiet.stop(context);
+            add_stop(active, context);
+            root.insert_at_index(context, active.into(), 0);
+            root.insert_at_index(context, quiet.into(), 1);
+            assert!(!sleeping_subtree(root.into()) && quiet.base().timeline_quiet());
+            assert!(!goto_idle_subtree::<true>(root.into()) && quiet.base().goto_orphan_idle());
+            let mut sample = crate::orphan_census::OrdinaryRootSample::new(4, 1, false);
+            for (i, node) in [Some(root.into()), Some(active.into()), Some(quiet.into()), None].into_iter().enumerate() {
+                sample.observe(i, node, context.library);
+            }
+            let sample = sample.finish();
+            assert_eq!(sample.invalid, 1);
+            assert_eq!(sample.sleep_blockers.active_descendant, 1);
+            assert_eq!(sample.sleep_blockers.pending_script, 1);
+            assert_eq!(sample.sleep_blockers.playing_multi_frame, 0);
+            assert!(!root.base().timeline_quiet() && !root.base().goto_orphan_idle());
+        });
+    }
+
+    #[test]
+    fn aola_ordinary_multiframe_orphan_reuses_idle_proof_and_wakes_on_mutation() {
+        use crate::avm2::FunctionArgs;
+        with_test_movie(|context| {
+            let clip = test_clip(context);
+            let root = DisplayObject::from(clip);
             assert!(goto_idle_subtree::<true>(root));
 
             context.battle_maintenance.enter(1);

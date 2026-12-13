@@ -12,7 +12,8 @@ use ruffle_render::bitmap::{
 use ruffle_wstr::WStr;
 use std::cell::Ref;
 use std::fmt::Debug;
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
+use std::sync::atomic::{AtomicU64, Ordering};
 use swf::{Rectangle, Twips};
 use tracing::instrument;
 
@@ -364,12 +365,109 @@ impl<'gc> BitmapData<'gc> {
     }
 }
 
+static LIVE_COUNT: AtomicU64 = AtomicU64::new(0);
+static LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
+static PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// CPU allocations with nonzero capacity, excluding dummy and disposed bitmaps.
+#[derive(Debug, Clone, Copy)]
+pub struct BitmapDataCpuStats {
+    pub live_count: u64,
+    pub live_bytes: u64,
+    pub peak_bytes: u64,
+}
+
+pub fn bitmap_data_cpu_stats() -> BitmapDataCpuStats {
+    let live_bytes = LIVE_BYTES.load(Ordering::Relaxed);
+    BitmapDataCpuStats {
+        live_count: LIVE_COUNT.load(Ordering::Relaxed),
+        live_bytes,
+        peak_bytes: PEAK_BYTES.load(Ordering::Relaxed).max(live_bytes),
+    }
+}
+
+// The GC object itself is no_drop. Its static fields still run their destructors.
+#[derive(Debug, Default)]
+struct TrackedPixels(Vec<Color>);
+
+impl TrackedPixels {
+    fn capacity_bytes(&self) -> u64 {
+        (self.0.capacity() * size_of::<Color>()) as u64
+    }
+
+    fn refresh_accounting(before: u64, after: u64) {
+        if after > before {
+            if before == 0 {
+                LIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+            let added = after - before;
+            let live = LIVE_BYTES.fetch_add(added, Ordering::Relaxed) + added;
+            PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+        } else if after < before {
+            LIVE_BYTES.fetch_sub(before - after, Ordering::Relaxed);
+            if after == 0 {
+                LIVE_COUNT.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl From<Vec<Color>> for TrackedPixels {
+    fn from(pixels: Vec<Color>) -> Self {
+        let tracked = Self(pixels);
+        Self::refresh_accounting(0, tracked.capacity_bytes());
+        tracked
+    }
+}
+
+impl Clone for TrackedPixels {
+    fn clone(&self) -> Self {
+        self.0.clone().into()
+    }
+}
+
+impl Drop for TrackedPixels {
+    fn drop(&mut self) {
+        Self::refresh_accounting(self.capacity_bytes(), 0);
+    }
+}
+
+impl Deref for TrackedPixels {
+    type Target = [Color];
+    fn deref(&self) -> &[Color] { &self.0 }
+}
+
+impl DerefMut for TrackedPixels {
+    fn deref_mut(&mut self) -> &mut [Color] { &mut self.0 }
+}
+
+// Only raw_pixels_mut exposes Vec operations. Pixel-only writes need no atomics.
+struct RawPixelsMut<'a> {
+    pixels: &'a mut TrackedPixels,
+    before: u64,
+}
+
+impl Deref for RawPixelsMut<'_> {
+    type Target = Vec<Color>;
+    fn deref(&self) -> &Self::Target { &self.pixels.0 }
+}
+
+impl DerefMut for RawPixelsMut<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.pixels.0 }
+}
+
+impl Drop for RawPixelsMut<'_> {
+    fn drop(&mut self) {
+        TrackedPixels::refresh_accounting(self.before, self.pixels.capacity_bytes());
+    }
+}
+
 #[derive(Collect)]
 #[collect(no_drop)]
 pub struct BitmapRawData<'gc> {
     /// The pixels in the bitmap, stored as a array of pre-multiplied ARGB colour values
     #[collect(require_static)]
-    pixels: Vec<Color>,
+    pixels: TrackedPixels,
 
     width: u32,
     height: u32,
@@ -476,7 +574,7 @@ mod wrapper {
             BitmapRawDataWrapper(Gc::new(
                 mc,
                 BitmapRawData {
-                    pixels: Vec::new(),
+                    pixels: Default::default(),
                     width: 0,
                     height: 0,
                     transparency: false,
@@ -718,6 +816,74 @@ mod wrapper {
 
 pub use wrapper::BitmapRawDataWrapper;
 
+#[cfg(test)]
+mod cpu_tests {
+    use super::*;
+    use gc_arena::{Arena, Rootable};
+    use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
+
+    #[test]
+    fn counts_pixel_capacity_through_clone_resize_dispose_and_gc() {
+        // Other tests allocate BitmapData concurrently. Measure the actual global
+        // counters in a fresh process so their allocations cannot affect deltas.
+        const ISOLATED: &str = "RUFFLE_TEST_BITMAP_CPU_ISOLATED";
+        if std::env::var_os(ISOLATED).is_none() {
+            let case = "bitmap::bitmap_data::cpu_tests::counts_pixel_capacity_through_clone_resize_dispose_and_gc";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", case])
+                .env(ISOLATED, "1")
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains(case),
+                "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let base = bitmap_data_cpu_stats();
+        let check = |count, bytes| {
+            let stats = bitmap_data_cpu_stats();
+            assert_eq!(stats.live_count, base.live_count + count);
+            assert_eq!(stats.live_bytes, base.live_bytes + bytes);
+            assert!(stats.peak_bytes >= stats.live_bytes);
+        };
+        let mut renderer = NullRenderer::new(ViewportDimensions {
+            width: 32, height: 32, scale_factor: 1.0,
+        });
+        let mut arena = Arena::<Rootable![Option<BitmapData<'_>>]>::new(|mc| {
+            let _dummy = BitmapData::dummy(mc);
+            let original = BitmapData::new(mc, 3, 2, true, 0);
+            check(1, 24);
+            let clone = original.clone_data(mc, &mut renderer);
+            check(2, 48);
+            let raw = original.sync(&mut renderer);
+            {
+                let mut data = raw.borrow_mut(mc);
+                data.display_objects.reserve(4);
+                data.raw_pixels_mut().reserve(64);
+                assert!(data.pixels.capacity_bytes() > 24);
+                check(2, data.pixels.capacity_bytes() + 24);
+            }
+            original.dispose(mc);
+            check(1, 24);
+            original.dispose(mc);
+            assert_eq!(raw.borrow().pixels.capacity_bytes(), 0);
+            assert_eq!(raw.borrow().display_objects.capacity(), 0);
+            check(1, 24);
+            let mut padded = Vec::with_capacity(32);
+            padded.push(Color::default());
+            let _unrooted = BitmapData::new_with_pixels(mc, 1, 1, true, padded);
+            check(2, 24 + 128);
+            Some(clone)
+        });
+        let peak = bitmap_data_cpu_stats().peak_bytes;
+        arena.finish_cycle();
+        check(1, 24);
+        arena.mutate_root(|_, root| *root = None);
+        arena.finish_cycle();
+        check(0, 0);
+        assert!(bitmap_data_cpu_stats().peak_bytes >= peak);
+    }
+}
+
 impl std::fmt::Debug for BitmapRawData<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BitmapRawData")
@@ -737,7 +903,7 @@ impl<'gc> BitmapRawData<'gc> {
             pixels: vec![
                 Color::bgra_u32(fill_color).to_premultiplied_alpha(transparency);
                 width as usize * height as usize
-            ],
+            ].into(),
             width,
             height,
             transparency,
@@ -758,7 +924,7 @@ impl<'gc> BitmapRawData<'gc> {
         pixels: Vec<Color>,
     ) -> Self {
         Self {
-            pixels,
+            pixels: pixels.into(),
             width,
             height,
             transparency,
@@ -779,7 +945,8 @@ impl<'gc> BitmapRawData<'gc> {
     pub fn dispose(&mut self) {
         self.width = 0;
         self.height = 0;
-        self.pixels = Vec::new(); // free the CPU pixel buffer
+        self.pixels = TrackedPixels::default();
+        self.display_objects = Vec::new();
         self.bitmap_handle = None;
         // There's no longer a handle to update
         self.dirty_state = DirtyState::Clean;
@@ -915,8 +1082,8 @@ impl<'gc> BitmapRawData<'gc> {
         self.pixels[(x + y * self.width()) as usize]
     }
 
-    pub fn raw_pixels_mut(&mut self) -> &mut Vec<Color> {
-        &mut self.pixels
+    pub fn raw_pixels_mut(&mut self) -> impl DerefMut<Target = Vec<Color>> + '_ {
+        RawPixelsMut { before: self.pixels.capacity_bytes(), pixels: &mut self.pixels }
     }
 
     pub fn raw_pixels(&self) -> &[Color] {

@@ -5,12 +5,24 @@ use ruffle_render::commands::CommandHandler;
 use ruffle_render::shape_utils::{
     DistilledShape, DrawCommand, DrawPath, FillRule, cubic_curve_bounds, quadratic_curve_bounds,
 };
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use swf::{FillStyle, LineStyle, Point, Rectangle, Twips};
+use web_time::Instant;
+
+pub(crate) fn expire_shape_handle(slot: &mut Option<(Instant, ShapeHandle)>, now: Instant) -> bool {
+    if let Some((used, handle)) = slot
+        && now.saturating_duration_since(*used) >= crate::tessellation_cache::GPU_CACHE_IDLE
+        && std::sync::Arc::strong_count(&handle.0) == 1
+    {
+        *slot = None;
+        return true;
+    }
+    false
+}
 
 #[derive(Clone, Debug)]
 pub struct Drawing {
-    render_handle: OnceCell<ShapeHandle>,
+    render_handle: RefCell<Option<(Instant, ShapeHandle)>>,
     shape_bounds: Rectangle<Twips>,
     edge_bounds: Rectangle<Twips>,
     paths: Vec<DrawingPath>,
@@ -31,10 +43,44 @@ impl Default for Drawing {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tessellation_cache::GPU_CACHE_IDLE;
+    use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
+    use std::sync::Arc;
+
+    #[test]
+    fn drawing_expiry_refreshes_and_rebuilds_only_after_last_reader() {
+        let mut renderer = NullRenderer::new(ViewportDimensions { width: 32, height: 32, scale_factor: 1.0 });
+        let mut drawing = Drawing::new();
+        assert!(drawing.register_or_replace(&mut renderer).is_none());
+        drawing.set_fill_style(Some(FillStyle::Color(swf::Color::WHITE)));
+        drawing.draw_command(DrawCommand::LineTo(Point::new(Twips::new(10), Twips::new(20))));
+        let first = drawing.register_or_replace(&mut renderer).unwrap();
+        let weak = Arc::downgrade(&first.0);
+        drawing.render_handle.borrow_mut().as_mut().unwrap().0 = Instant::now() - GPU_CACHE_IDLE;
+        let second = drawing.register_or_replace(&mut renderer).unwrap();
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        drop((first, second));
+        assert!(!drawing.expire_gpu_cache(Instant::now()));
+        let used = drawing.render_handle.borrow().as_ref().unwrap().0;
+        let copy = drawing.clone();
+        assert!(!drawing.expire_gpu_cache(used + GPU_CACHE_IDLE));
+        drop(copy);
+        assert!(!drawing.expire_gpu_cache(used + GPU_CACHE_IDLE - web_time::Duration::from_millis(1)));
+        assert!(drawing.expire_gpu_cache(used + GPU_CACHE_IDLE));
+        assert!(!drawing.has_gpu_handle() && weak.upgrade().is_none());
+        assert!(drawing.register_or_replace(&mut renderer).is_some());
+        drawing.clear();
+        assert!(!drawing.has_gpu_handle());
+    }
+}
+
 impl Drawing {
     pub fn new() -> Self {
         Self {
-            render_handle: OnceCell::new(),
+            render_handle: RefCell::new(None),
             shape_bounds: Default::default(),
             edge_bounds: Default::default(),
             paths: Vec::new(),
@@ -51,7 +97,7 @@ impl Drawing {
 
     pub fn from_swf_shape(shape: &swf::Shape) -> Self {
         let mut this = Self {
-            render_handle: OnceCell::new(),
+            render_handle: RefCell::new(None),
             shape_bounds: shape.shape_bounds,
             edge_bounds: shape.edge_bounds,
             paths: Vec::new(),
@@ -245,7 +291,12 @@ impl Drawing {
             return None;
         }
 
-        let handle = self.render_handle.get_or_init(|| {
+        if let Some((used, handle)) = self.render_handle.borrow_mut().as_mut() {
+            *used = Instant::now();
+            return Some(handle.clone());
+        }
+
+        let handle = {
             let mut paths = Vec::with_capacity(self.paths.len());
 
             for path in &self.paths {
@@ -312,9 +363,17 @@ impl Drawing {
                 id: 0,
             };
             renderer.register_shape(shape, self)
-        });
+        };
+        *self.render_handle.borrow_mut() = Some((Instant::now(), handle.clone()));
+        Some(handle)
+    }
 
-        Some(handle.clone())
+    pub(crate) fn has_gpu_handle(&self) -> bool {
+        self.render_handle.borrow().is_some()
+    }
+
+    pub(crate) fn expire_gpu_cache(&self, now: Instant) -> bool {
+        self.has_gpu_handle() && expire_shape_handle(&mut self.render_handle.borrow_mut(), now)
     }
 
     pub fn render(&self, context: &mut RenderContext) {

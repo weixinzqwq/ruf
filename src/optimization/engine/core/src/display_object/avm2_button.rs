@@ -281,6 +281,7 @@ impl<'gc> Avm2Button<'gc> {
 
     /// Change the rendered state of the button.
     pub fn set_state(self, context: &mut UpdateContext<'gc>, state: ButtonState) {
+        self.base().wake_timeline();
         self.invalidate_cached_bitmap();
         self.0.state.set(state);
 
@@ -293,7 +294,7 @@ impl<'gc> Avm2Button<'gc> {
     }
 
     /// Get all the display objects representing button states.
-    fn all_state_children(
+    pub(crate) fn all_state_children(
         &self,
         weird_order: bool,
     ) -> impl Iterator<Item = DisplayObject<'gc>> + '_ {
@@ -315,6 +316,18 @@ impl<'gc> Avm2Button<'gc> {
         children.into_iter().filter_map(Lock::get)
     }
 
+    pub(crate) fn can_sleep_self(self) -> bool {
+        self.can_goto_idle_self()
+            && !self.0.skip_current_frame.get()
+            && !self.base().should_skip_next_enter_frame()
+    }
+
+    pub(crate) fn can_goto_idle_self(self) -> bool {
+        self.0.object.get().is_some()
+            && !self.0.needs_frame_construction.get()
+            && !self.0.weird_framescript_order.get()
+    }
+
     /// Get the display object that represents a particular button state.
     pub fn get_state_child(self, state: swf::ButtonState) -> Option<DisplayObject<'gc>> {
         match state {
@@ -333,6 +346,7 @@ impl<'gc> Avm2Button<'gc> {
         state: swf::ButtonState,
         child: Option<DisplayObject<'gc>>,
     ) {
+        self.base().wake_timeline();
         let child_was_on_stage = child.map(|c| c.is_on_stage(context)).unwrap_or(false);
         let old_state_child = self.get_state_child(state);
         let is_cur_state = swf::ButtonState::from(self.0.state.get()) == state;
@@ -412,46 +426,35 @@ impl<'gc> Avm2Button<'gc> {
     pub fn set_avm2_class(self, mc: &Mutation<'gc>, class: Avm2ClassObject<'gc>) {
         unlock!(Gc::write(mc, self.0), Avm2ButtonData, class).set(class);
     }
-}
 
-impl<'gc> TDisplayObject<'gc> for Avm2Button<'gc> {
-    fn base(self) -> Gc<'gc, DisplayObjectBase<'gc>> {
-        HasPrefixField::as_prefix_gc(self.raw_interactive())
-    }
-
-    fn id(self) -> CharacterId {
-        self.0.shared.id
-    }
-
-    fn movie(self) -> SwfMovie<'gc> {
-        self.0.shared.swf
-    }
-
-    fn post_instantiation(
-        self,
-        context: &mut UpdateContext<'gc>,
-        _init_object: Option<Avm1Object<'gc>>,
-        _instantiated_by: Instantiator,
-        _run_frame: bool,
-    ) {
-        self.set_default_instance_name(context);
-    }
-
-    fn enter_frame(self, context: &mut UpdateContext<'gc>) {
+    pub(crate) fn enter_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) {
+        // Consume the button's own flags without propagating them. Its states
+        // always receive Enter, including on the first frame.
+        self.0.skip_current_frame.set(false);
+        self.base().set_skip_next_enter_frame(false);
         for state in self.all_state_children(false) {
-            state.enter_frame(context);
+            if ORDINARY {
+                crate::orphan_manager::enter_ordinary_child(state, context);
+            } else {
+                state.enter_frame(context);
+            }
         }
     }
 
-    fn construct_frame(self, context: &mut UpdateContext<'gc>) {
+    pub(crate) fn construct_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) {
         for state in self.all_state_children(false) {
-            state.construct_frame(context);
+            if ORDINARY {
+                MovieClip::walk_ordinary_orphan::<false>(state, Some(self.into()), context);
+            } else {
+                state.construct_frame(context);
+            }
         }
 
         let needs_avm2_construction = self.0.object.get().is_none();
         let class = self.0.class.get();
 
         if self.0.needs_frame_construction.get() {
+            self.base().wake_timeline();
             if needs_avm2_construction {
                 let object_cell = unlock!(Gc::write(context.gc(), self.0), Avm2ButtonData, object);
                 let object = Avm2StageObject::for_display_object(context.gc(), self.into(), class);
@@ -483,6 +486,8 @@ impl<'gc> TDisplayObject<'gc> for Avm2Button<'gc> {
                     .any(|display| display.as_movie_clip().is_some())
             };
 
+            // Creating a state can re-enter AS and rebuild a proof for the old slots.
+            self.base().wake_timeline();
             let write = Gc::write(context.gc(), self.0);
             unlock!(write, Avm2ButtonData, up_state).set(Some(up_state));
             unlock!(write, Avm2ButtonData, over_state).set(Some(over_state));
@@ -525,6 +530,7 @@ impl<'gc> TDisplayObject<'gc> for Avm2Button<'gc> {
                 self.set_state(context, ButtonState::Up);
 
                 if has_movie_clip_state && self.movie().version() > 9 {
+                    self.base().wake_timeline();
                     self.0.weird_framescript_order.set(true);
 
                     let stage = context.stage;
@@ -560,10 +566,54 @@ impl<'gc> TDisplayObject<'gc> for Avm2Button<'gc> {
         }
     }
 
-    fn run_frame_scripts(self, context: &mut UpdateContext<'gc>) {
-        for state in self.all_state_children(self.0.weird_framescript_order.take()) {
-            state.run_frame_scripts(context);
+    pub(crate) fn run_scripts_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) {
+        let weird_order = self.0.weird_framescript_order.take();
+        if weird_order {
+            self.base().wake_timeline();
         }
+        for state in self.all_state_children(weird_order) {
+            if ORDINARY {
+                MovieClip::walk_ordinary_orphan::<true>(state, Some(self.into()), context);
+            } else {
+                state.run_frame_scripts(context);
+            }
+        }
+    }
+}
+
+impl<'gc> TDisplayObject<'gc> for Avm2Button<'gc> {
+    fn base(self) -> Gc<'gc, DisplayObjectBase<'gc>> {
+        HasPrefixField::as_prefix_gc(self.raw_interactive())
+    }
+
+    fn id(self) -> CharacterId {
+        self.0.shared.id
+    }
+
+    fn movie(self) -> SwfMovie<'gc> {
+        self.0.shared.swf
+    }
+
+    fn post_instantiation(
+        self,
+        context: &mut UpdateContext<'gc>,
+        _init_object: Option<Avm1Object<'gc>>,
+        _instantiated_by: Instantiator,
+        _run_frame: bool,
+    ) {
+        self.set_default_instance_name(context);
+    }
+
+    fn enter_frame(self, context: &mut UpdateContext<'gc>) {
+        self.enter_subtree::<false>(context);
+    }
+
+    fn construct_frame(self, context: &mut UpdateContext<'gc>) {
+        self.construct_subtree::<false>(context);
+    }
+
+    fn run_frame_scripts(self, context: &mut UpdateContext<'gc>) {
+        self.run_scripts_subtree::<false>(context);
     }
 
     fn render_self(self, context: &mut RenderContext<'_, 'gc>) {
@@ -667,6 +717,7 @@ impl<'gc> TDisplayObject<'gc> for Avm2Button<'gc> {
     }
 
     fn set_object2(self, context: &mut UpdateContext<'gc>, to: Avm2StageObject<'gc>) {
+        self.base().wake_timeline();
         let write = Gc::write(context.gc(), self.0);
         unlock!(write, Avm2ButtonData, object).set(Some(to));
     }

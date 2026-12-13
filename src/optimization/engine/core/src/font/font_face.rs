@@ -3,11 +3,50 @@ use crate::font::{FontMetrics, Glyph};
 use crate::prelude::*;
 use ruffle_render::shape_utils::{DrawCommand, FillRule};
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
 use swf::FillStyle;
 
 struct GlyphToDrawing<'a>(&'a mut Drawing);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::glyph::GlyphRenderData;
+    use crate::tessellation_cache::GPU_CACHE_IDLE;
+    use ruffle_render::backend::{ViewportDimensions, null::NullRenderer};
+    use std::io::Read;
+    use web_time::Instant;
+
+    #[test]
+    fn font_face_sweeps_only_loaded_indices_and_rebuilds_the_outline() {
+        let mut data = Vec::new();
+        let font = &include_bytes!("../../assets/notosans.subset.ttf.gz")[..];
+        flate2::read::DeflateDecoder::new(font).read_to_end(&mut data).unwrap();
+        let face = FontFace::new(FontFileData::new(data), 0).unwrap();
+        let mut renderer = NullRenderer::new(ViewportDimensions { width: 32, height: 32, scale_factor: 1.0 });
+        let mut cursor = 0;
+        assert_eq!(face.expire_gpu_cache_step(&mut cursor, 8, Instant::now()), (0, 0));
+        let glyph = face.get_glyph('A').unwrap();
+        assert!(std::ptr::eq(glyph, face.get_glyph('A').unwrap()));
+        let Some(GlyphRenderData::Shape(first)) = glyph.glyph_render_data(&mut renderer) else { panic!() };
+        let weak = Arc::downgrade(&first.0);
+        let space = face.get_glyph(' ').unwrap();
+        assert!(space.glyph_render_data(&mut renderer).is_none());
+        assert_eq!(face.loaded_glyphs.borrow().len(), 2);
+        let idle = Instant::now() + GPU_CACHE_IDLE;
+        assert_eq!(face.expire_gpu_cache_step(&mut cursor, 1, idle), (1, 0));
+        assert_eq!(cursor, 1);
+        drop(first);
+        assert_eq!(face.expire_gpu_cache_step(&mut cursor, 8, idle), (1, 0));
+        assert_eq!(cursor, 0);
+        assert_eq!(face.expire_gpu_cache_step(&mut cursor, 8, idle), (2, 1));
+        assert!(weak.upgrade().is_none());
+        assert!(std::ptr::eq(glyph, face.get_glyph('A').unwrap()));
+        assert!(glyph.glyph_render_data(&mut renderer).is_some());
+        assert_eq!(face.expire_gpu_cache_step(&mut cursor, 8, Instant::now()), (2, 0));
+    }
+}
 
 /// Convert from a TTF outline, to a flash Drawing.
 ///
@@ -89,6 +128,7 @@ impl std::fmt::Debug for FontFileData {
 pub struct FontFace {
     data: FontFileData,
     glyphs: Vec<OnceCell<Option<Glyph>>>,
+    loaded_glyphs: RefCell<Vec<usize>>,
     font_index: u32,
 
     ascender: i32,
@@ -127,6 +167,7 @@ impl FontFace {
             data,
             font_index,
             glyphs,
+            loaded_glyphs: RefCell::new(Vec::new()),
             ascender,
             descender,
             leading,
@@ -164,7 +205,7 @@ impl FontFace {
                         Some(FillStyle::Color(Color::WHITE)),
                         Some(FillRule::NonZero),
                     );
-                    if face
+                    let glyph = if face
                         .outline_glyph(glyph_id, &mut GlyphToDrawing(&mut drawing))
                         .is_some()
                     {
@@ -172,16 +213,30 @@ impl FontFace {
                             || drawing.self_bounds(true).width(),
                             |a| Twips::new(a as i32),
                         );
-                        Some(Glyph::from_drawing(character, advance, drawing))
+                        Glyph::from_drawing(character, advance, drawing)
                     } else {
                         let advance = Twips::new(face.glyph_hor_advance(glyph_id)? as i32);
                         // If we have advance, then this is either an image, SVG or simply missing (ie whitespace)
-                        Some(Glyph::whitespace(character, advance))
-                    }
+                        Glyph::whitespace(character, advance)
+                    };
+                    self.loaded_glyphs.borrow_mut().push(glyph_id.0 as usize);
+                    Some(glyph)
                 })
                 .as_ref();
         }
         None
+    }
+
+    pub(crate) fn expire_gpu_cache_step(
+        &self, cursor: &mut usize, budget: usize, now: web_time::Instant,
+    ) -> (usize, usize) {
+        let loaded = self.loaded_glyphs.borrow();
+        let indices = super::glyph_sweep_range(cursor, budget, loaded.len());
+        let checked = indices.len();
+        let released = loaded[indices].iter().filter(|&&i| {
+            self.glyphs[i].get().and_then(Option::as_ref).is_some_and(|g| g.expire_gpu_cache(now))
+        }).count();
+        (checked, released)
     }
 
     pub fn has_kerning_info(&self) -> bool {

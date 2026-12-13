@@ -144,6 +144,17 @@ pub struct RenderWorkStats {
     pub direct_bitmap_groups: u64,
 }
 
+/// Current mesh storage. Slab bytes are already charged to mesh_vertex_buffer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshPoolStats {
+    pub slab_count: u64,
+    pub slab_allocation_bytes: u64,
+    pub slab_used_bytes: u64,
+    pub suballocations: u64,
+    pub retired_slices: u64,
+    pub dedicated_count: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderResourceStats {
     /// Registered bitmap textures, including their retained binding caches.
@@ -157,6 +168,7 @@ pub struct RenderResourceStats {
     pub readback_buffer: RenderResourceCategoryStats,
     /// Mesh owner count; bytes are charged to its individual resources below.
     pub mesh: RenderResourceCategoryStats,
+    pub mesh_pool: MeshPoolStats,
     pub mesh_vertex_buffer: RenderResourceCategoryStats,
     pub mesh_index_buffer: RenderResourceCategoryStats,
     pub mesh_uniform_buffer: RenderResourceCategoryStats,

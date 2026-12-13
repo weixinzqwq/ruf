@@ -13,6 +13,48 @@ use winit::window::Window;
 
 pub(super) const BUILD: &str = "swf-lifecycle-pilot-v2";
 
+fn process_memory_record(
+    memory: Option<&windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX>,
+    heap: Option<(u64, u64)>,
+) -> serde_json::Value {
+    let mut record = memory.map(crate::aoqi_host::process_memory_record)
+        .unwrap_or_else(|| json!({"available":false}));
+    if let Some((live, peak)) = heap {
+        record["rustHeapLiveBytes"] = live.into();
+        record["rustHeapPeakBytes"] = peak.into();
+    }
+    record
+}
+
+fn bitmap_data_cpu_record(cpu: ruffle_core::BitmapDataCpuStats) -> serde_json::Value {
+    json!({"liveCount":cpu.live_count, "liveBytes":cpu.live_bytes, "peakBytes":cpu.peak_bytes})
+}
+
+fn loader_retention_record(movie: &ruffle_core::MovieLoaderRetention) -> serde_json::Value {
+    let listeners = |items: &[ruffle_core::MovieRetentionListener]| {
+        items.iter().map(|listener| json!({
+            "name":listener.name, "method":listener.method, "receiverClass":listener.receiver_class,
+        })).collect::<Vec<_>>()
+    };
+    json!({
+        "urlKey":movie.url_key, "movieId":movie.instance_id, "ageCycles":movie.age_cycles,
+        "domainGroup":movie.domain_group, "domainId":movie.domain_id,
+        "loaderInfoState":movie.loader_info_state, "loaderClass":movie.loader_class,
+        "loaderHasParent":movie.loader_has_parent, "activeLoad":movie.active_load,
+        "loaderInfoListeners":listeners(&movie.loader_info_listeners),
+        "stageListeners":listeners(&movie.stage_listeners),
+        "externalCallbacks":listeners(&movie.external_callbacks),
+    })
+}
+
+fn mesh_pool_record(pool: ruffle_render::backend::MeshPoolStats) -> serde_json::Value {
+    json!({
+        "slabCount":pool.slab_count, "slabAllocationBytes":pool.slab_allocation_bytes,
+        "slabUsedBytes":pool.slab_used_bytes, "suballocations":pool.suballocations,
+        "retiredSlices":pool.retired_slices, "dedicatedCount":pool.dedicated_count,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SampleKind { Interval, MovieEnd, ProcessEnd }
 
@@ -54,6 +96,8 @@ impl PerformanceLog {
         let now = Instant::now();
         let gc = player.gc_memory_stats();
         let memory = crate::aoqi_host::process_memory_counters().ok();
+        let heap = crate::rust_heap_stats();
+        let bitmap_cpu = ruffle_core::bitmap_data_cpu_stats();
         let memory_governor = self.memory_governor.as_mut().map(|governor| governor.snapshot(
             now, gc.battle_exits, kind == SampleKind::Interval && !gc.battle_followup_pending, memory.as_ref(),
         ));
@@ -92,6 +136,10 @@ impl PerformanceLog {
         let viewport = player.renderer().viewport_dimensions();
         let cache = ruffle_core::bitmap_data_gpu_cache_stats();
         let mut gpu = renderer_memory(player.renderer());
+        if gpu["resources"].is_object() {
+            gpu["resources"]["meshPool"] = mesh_pool_record(snapshot.resources.mesh_pool);
+        }
+        gpu["bitmapDataCpu"] = bitmap_data_cpu_record(bitmap_cpu);
         gpu["bitmapDataCache"] = json!({
             "budgetBytes":cache.budget_bytes, "liveEntries":cache.live_entries, "liveBytes":cache.live_bytes,
             "evictedIdle":cache.evicted_idle, "evictedPressure":cache.evicted_pressure,
@@ -144,6 +192,7 @@ impl PerformanceLog {
                 "libraryMaintenanceCpuMs":gc.library_inventory.maintenance_ns as f64/1e6,
                 "libraryGpuCacheChecks":gc.library_gpu_cache_sweep.checks,
                 "libraryGpuMeshesReleased":gc.library_gpu_cache_sweep.mesh_entries_released,
+                "libraryGpuFontMeshesReleased":gc.library_gpu_cache_sweep.font_meshes_released,
                 "libraryGpuBitmapsReleased":gc.library_gpu_cache_sweep.bitmaps_released,
                 "libraryGpuSweepCpuMs":gc.library_gpu_cache_sweep.total_ns as f64/1e6,
                 "orphanSlots":gc.orphan_slots});
@@ -155,7 +204,7 @@ impl PerformanceLog {
                 "policy":gc.battle_cleanup_policy, "mainCycles":gc.battle_main_cycles,
                 "fullFollowupCycles":gc.battle_full_followup_cycles,
                 "followupSlices":gc.battle_followup_slices, "pending":gc.battle_followup_pending},
-            "processMemory":memory.as_ref().map(crate::aoqi_host::process_memory_record).unwrap_or_else(|| json!({"available":false})),
+            "processMemory":process_memory_record(memory.as_ref(), heap),
             "memoryGovernor":memory_governor,
             "audioDefinitions":player.audio().sound_definition_stats().map(|s| json!({
                 "registered":s.registered, "tracked":s.tracked, "activeInstances":s.active_instances,
@@ -243,20 +292,8 @@ impl PerformanceLog {
                     "petGroups":pets,
                 });
                 if !snapshot.loader_retention.is_empty() {
-                    let listeners = |items: &[ruffle_core::MovieRetentionListener]| {
-                        items.iter().map(|listener| json!({
-                            "name":listener.name, "method":listener.method, "receiverClass":listener.receiver_class,
-                        })).collect::<Vec<_>>()
-                    };
-                    row["knownMoviesBreakdown"]["loaderRetention"] = json!(snapshot.loader_retention.iter().map(|movie| json!({
-                        "urlKey":movie.url_key, "movieId":movie.instance_id,
-                        "ageCycles":movie.age_cycles, "domainGroup":movie.domain_group,
-                        "loaderInfoState":movie.loader_info_state, "loaderClass":movie.loader_class,
-                        "loaderHasParent":movie.loader_has_parent, "activeLoad":movie.active_load,
-                        "loaderInfoListeners":listeners(&movie.loader_info_listeners),
-                        "stageListeners":listeners(&movie.stage_listeners),
-                        "externalCallbacks":listeners(&movie.external_callbacks),
-                    })).collect::<Vec<_>>());
+                    row["knownMoviesBreakdown"]["loaderRetention"] =
+                        snapshot.loader_retention.iter().map(loader_retention_record).collect();
                 }
                 snapshot.completed_cycle
             });
@@ -353,6 +390,7 @@ fn orphan_census_record(c: &ruffle_core::orphan_census::Census) -> serde_json::V
 }
 
 fn ordinary_orphan_sample_record(s: &ruffle_core::orphan_census::OrdinarySnapshot) -> serde_json::Value {
+    let blockers = &s.sleep_blockers;
     let groups: Vec<_> = s.groups.iter().map(|(g, count)| json!({
         "class":g.class, "movieGroup":g.movie, "symbol":g.symbol, "rootPlayback":g.playback,
         "hasChildren":g.children, "rootPendingScript":g.pending_script,
@@ -363,6 +401,12 @@ fn ordinary_orphan_sample_record(s: &ruffle_core::orphan_census::OrdinarySnapsho
     json!({
         "ordinaryFrame":s.frame, "inBattle":s.in_battle, "slots":s.slots,
         "sampled":s.sampled, "invalid":s.invalid, "omittedRoots":s.omitted_roots,
+        "sleepBlockers": {
+            "playingMultiFrame":blockers.playing_multi_frame, "playingSingleFrame":blockers.playing_single_frame,
+            "uninitialized":blockers.uninitialized, "pendingScript":blockers.pending_script,
+            "button":blockers.button, "unsupportedType":blockers.unsupported_type,
+            "activeDescendant":blockers.active_descendant, "other":blockers.other,
+        },
         "petAndLoaderRoots":s.pet_roots.iter().map(|g| json!({
             "class":g.class, "movieId":g.movie_id, "firstChildMovieId":g.first_child_movie_id,
             "children":g.children, "timelineQuiet":g.quiet, "roots":g.roots,
@@ -438,6 +482,102 @@ fn tick_interval(old: ruffle_core::PerformanceStats, now: ruffle_core::Performan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "tracy"))]
+    #[test]
+    fn counting_system_allocator_tracks_successful_allocations_and_resize_deltas() {
+        use std::alloc::{GlobalAlloc, Layout};
+        let (live, peak) = crate::rust_heap_stats().expect("counting allocator enabled");
+        assert!(live > 0 && peak >= live);
+        // Use the same allocator with isolated counters so other test threads cannot skew deltas.
+        let allocator = crate::counting_allocator::CountingSystemAllocator::default();
+        let layout = |size| Layout::from_size_align(size, 8).expect("valid layout");
+        // SAFETY: check each result before use and free with the last successful layout.
+        unsafe {
+            let first = allocator.alloc(layout(24));
+            assert!(!first.is_null());
+            let second = allocator.alloc_zeroed(layout(32));
+            assert!(!second.is_null());
+            assert_eq!(std::slice::from_raw_parts(second, 32), &[0; 32]);
+            assert_eq!(allocator.stats(), (56, 56));
+            let grown = allocator.realloc(first, layout(24), 96);
+            assert!(!grown.is_null());
+            assert_eq!(allocator.stats(), (128, 128));
+            let shrunk = allocator.realloc(grown, layout(96), 16);
+            assert!(!shrunk.is_null());
+            assert_eq!(allocator.stats(), (48, 128));
+            allocator.dealloc(shrunk, layout(16));
+            allocator.dealloc(second, layout(32));
+            assert_eq!(allocator.stats(), (0, 128));
+        }
+    }
+
+    #[test]
+    fn cpu_memory_records_keep_native_counters_and_omit_unavailable_heap() {
+        let memory = windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX {
+            PrivateUsage: 900, WorkingSetSize: 800, ..Default::default()
+        };
+        let native = crate::aoqi_host::process_memory_record(&memory);
+        assert_eq!(process_memory_record(Some(&memory), None), native);
+        let mut expected = native;
+        expected["rustHeapLiveBytes"] = json!(256);
+        expected["rustHeapPeakBytes"] = json!(512);
+        assert_eq!(process_memory_record(Some(&memory), Some((256, 512))), expected);
+        assert_eq!(process_memory_record(None, Some((2, 3))), json!({
+            "available":false, "rustHeapLiveBytes":2, "rustHeapPeakBytes":3,
+        }));
+        assert_eq!(bitmap_data_cpu_record(ruffle_core::BitmapDataCpuStats {
+            live_count: 5, live_bytes: 80, peak_bytes: 128,
+        }), json!({"liveCount":5,"liveBytes":80,"peakBytes":128}));
+    }
+
+    #[test]
+    fn loader_retention_includes_persistent_id_and_snapshot_group() {
+        let mut movie = ruffle_core::MovieLoaderRetention {
+            url_key: "movie.swf".into(), instance_id: 77, age_cycles: 11,
+            domain_id: Some(123456), domain_group: Some(2),
+            loader_info_state: "unobserved", loader_class: None,
+            loader_has_parent: false, active_load: false,
+            loader_info_listeners: vec![], stage_listeners: vec![], external_callbacks: vec![],
+        };
+        let row = loader_retention_record(&movie);
+        assert_eq!(row["movieId"], 77);
+        assert_eq!(row["domainGroup"], 2);
+        assert_eq!(row["domainId"], 123456);
+        movie.domain_id = None;
+        movie.domain_group = None;
+        let row = loader_retention_record(&movie);
+        assert_eq!(row.get("domainId"), Some(&serde_json::Value::Null));
+        assert_eq!(row.get("domainGroup"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
+    fn mesh_pool_record_reports_backing_and_live_slices_separately() {
+        let pool = ruffle_render::backend::MeshPoolStats {
+            slab_count: 1, slab_allocation_bytes: 2162688, slab_used_bytes: 25600,
+            suballocations: 400, retired_slices: 7, dedicated_count: 2,
+        };
+        assert_eq!(mesh_pool_record(pool), json!({
+            "slabCount":1, "slabAllocationBytes":2162688, "slabUsedBytes":25600,
+            "suballocations":400, "retiredSlices":7, "dedicatedCount":2,
+        }));
+    }
+
+    #[test]
+    fn aola_ordinary_orphan_sleep_blockers_are_fixed_counters() {
+        use ruffle_core::orphan_census::{OrdinarySnapshot, SleepBlockers};
+        let snapshot = OrdinarySnapshot {
+            sleep_blockers: SleepBlockers {
+                playing_multi_frame: 1, playing_single_frame: 2, uninitialized: 3, pending_script: 4,
+                button: 5, unsupported_type: 6, active_descendant: 7, other: 8,
+            },
+            ..Default::default()
+        };
+        assert_eq!(ordinary_orphan_sample_record(&snapshot)["sleepBlockers"], json!({
+            "playingMultiFrame":1, "playingSingleFrame":2, "uninitialized":3, "pendingScript":4,
+            "button":5, "unsupportedType":6, "activeDescendant":7, "other":8,
+        }));
+    }
 
     #[test]
     fn aola_orphan_movie_links_are_distinct_from_the_loader_shell() {

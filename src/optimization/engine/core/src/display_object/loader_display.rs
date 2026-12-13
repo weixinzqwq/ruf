@@ -64,6 +64,22 @@ impl<'gc> LoaderDisplay<'gc> {
     pub fn downgrade(self) -> LoaderDisplayWeak<'gc> {
         LoaderDisplayWeak(Gc::downgrade(self.0))
     }
+
+    pub(crate) fn enter_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) {
+        let skip_frame = self.base().should_skip_next_enter_frame();
+        for child in self.iter_render_list() {
+            // Propagate before checking the child's proof, as in MovieClip::enter_frame.
+            if skip_frame {
+                child.base().set_skip_next_enter_frame(true);
+            }
+            if ORDINARY {
+                crate::orphan_manager::enter_ordinary_child(child, context);
+            } else {
+                child.enter_frame(context);
+            }
+        }
+        self.base().set_skip_next_enter_frame(false);
+    }
 }
 
 impl<'gc> TDisplayObject<'gc> for LoaderDisplay<'gc> {
@@ -97,15 +113,7 @@ impl<'gc> TDisplayObject<'gc> for LoaderDisplay<'gc> {
     }
 
     fn enter_frame(self, context: &mut UpdateContext<'gc>) {
-        let skip_frame = self.base().should_skip_next_enter_frame();
-        for child in self.iter_render_list() {
-            // See MovieClip::enter_frame for an explanation of this.
-            if skip_frame {
-                child.base().set_skip_next_enter_frame(true);
-            }
-            child.enter_frame(context);
-        }
-        self.base().set_skip_next_enter_frame(false);
+        self.enter_subtree::<false>(context);
     }
 
     fn construct_frame(self, context: &mut UpdateContext<'gc>) {
