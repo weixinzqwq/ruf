@@ -101,6 +101,32 @@ fn png(w: u32, h: u32) -> Vec<u8> {
     out.into_inner()
 }
 
+#[test]
+fn single_bone_ik_tracks_targets_under_mirrored_parents() {
+    use serde_json::json;
+    // A five-unit bone aims at (3, 4) in the parent's space. The marker is at its tip.
+    for (sx, child_sx, shear) in [(1, 1, 0), (-1, 1, 0), (-2, 1, 0), (-1, -1, 15), (0, 1, 0)] {
+        let mut fixture: serde_json::Value = serde_json::from_slice(&skeleton("3.7.89")).unwrap();
+        fixture["bones"] = json!([
+            {"name":"root"},
+            {"name":"hip", "parent":"root", "x":10, "y":20, "rotation":90, "scaleX":sx},
+            {"name":"leg", "parent":"hip", "x":2, "y":1, "length":5, "scaleX":child_sx, "shearX":shear},
+            {"name":"target", "parent":"hip", "x":5, "y":5}
+        ]);
+        fixture["slots"][0]["bone"] = json!("leg");
+        fixture["skins"]["default"]["a"]["body"]["x"] = json!(5);
+        fixture["ik"] = json!([{"name":"foot", "bones":["leg"], "target":"target"}]);
+        let model = SpineAsset::parse(&serde_json::to_vec(&fixture).unwrap(), ATLAS, &[(4, 2), (2, 4)]).unwrap();
+        let mut scratch = EvalScratch::default();
+        let vertices = &scratch.evaluate(&model, "0", 0.0)[0].vertices;
+        let center = |axis: usize| vertices.iter().map(|v| v[axis]).sum::<f32>() / vertices.len() as f32;
+        // A collapsed parent has no inverse. Keep the setup rotation and finite coordinates.
+        let expected_x = if sx == 0 { 9.0 } else { 5.0 };
+        assert!((center(0) - expected_x).abs() < 1e-4, "parent scale {sx}, child scale {child_sx}");
+        assert!((center(1) + (20 + 5 * sx) as f32).abs() < 1e-4);
+    }
+}
+
 fn asset() -> DecodedAsset {
     // Residency fixture with mirrored 4x2 and 2x4 pages.
     fixed_size_asset(&skeleton("3.8.99"), ATLAS, &[png(4, 2), png(2, 4)], 4)

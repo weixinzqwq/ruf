@@ -315,16 +315,22 @@ impl SpineAsset {
         if ik.bones.len() == 1 {
             let bi = ik.bones[0];
             let p_world = self.bones[bi].parent.map(|pi| world[pi]);
-            let (pa, pb, pc, pd, px, py) = p_world.map_or((1.0, 0.0, 0.0, 1.0, 0.0, 0.0), |w| {
-                (w.a, w.b, w.c, w.d, w.x, w.y)
+            let (pa, pb, pc, pd) = p_world.map_or((1.0, 0.0, 0.0, 1.0), |w| {
+                (w.a, w.b, w.c, w.d)
             });
-            let bx = world[bi].x;
-            let by = world[bi].y;
-            let dx = tx - bx;
-            let dy = ty - by;
-            let target_world_rot = dy.atan2(dx).to_degrees();
-            let parent_rot = pc.atan2(pa).to_degrees();
-            let mut diff = target_world_rot - parent_rot - locals[bi].rotation;
+            // The target direction must follow reflections and nonuniform scale in the parent.
+            let det = pa * pd - pb * pc;
+            if det == 0.0 {
+                return;
+            }
+            let dx = tx - world[bi].x;
+            let dy = ty - world[bi].y;
+            let local_x = (pd * dx - pb * dy) / det;
+            let local_y = (pa * dy - pc * dx) / det;
+            let mut diff = local_y.atan2(local_x).to_degrees() - locals[bi].shear_x - locals[bi].rotation;
+            if locals[bi].scale_x < 0.0 {
+                diff += 180.0;
+            }
             while diff > 180.0 {
                 diff -= 360.0;
             }
@@ -342,7 +348,6 @@ impl SpineAsset {
                     locals[bi].scale_x += (target_sx - locals[bi].scale_x) * mix;
                 }
             }
-            let _ = (pb, pd, px, py);
             self.update_bone_world(bi, locals, world);
             self.update_descendants(bi, locals, world);
             return;
