@@ -1,5 +1,13 @@
 # 背包详情与SWF去重
 
+## 12 月 13 日切宠实测
+
+[PID 28664 启动日志](../dist/aola-wx/aola-data/diagnostics/startup-1797133921472-28664.jsonl) 第 149 行命中 ToteBag 版本 `2026111247635694`，之后记录了 29 次 `backpack-close-gc`。从第 30 轮至第 205 轮共 49 份独立分组快照，`ToteBag_Code`、`ToteBag_MainPl`、`ToteBag_LineUpTipsView` 每组均为 1 份。上版 PID 9088 第 4 场后各 4 份，旧 PID 10384 第 20 场后各 20 份。
+
+编号 999、1000 对应的 LoaderInfo 长期为 `current`，采到的 Loader 无父容器、无活动加载。1001 的 LoaderInfo 为 `collected`。第 170 轮采到一次 `onKChange`，第 175 轮及之后的同编号样本都未再出现。未发现逐次复制，仍有一组影片长期存活。
+
+详情外层响应 272 次，无丢样，P95 为 715.52 ms。仅第 439 行一次超过 1 秒，耗时 1,041.45 ms。另有 66 次战斗切宠事件，其中 61 次有呈现间隔，P95 为 170.33 ms。两个指标口径不同。孤儿槽位峰值 2,223，末次 445，进入、构造和脚本执行占帧阶段独占 CPU 时间 71.65%。[复测报告](../build/audit-28664/report.html)
+
 ## 12 月 13 日 ToteBag 释放与复用
 
 PID 9088 的日志中有多个 ToteBag Loader 跨轮 GC 存活。原 `TotePanel.initUI` 每次通过 `ResDomain.createDomain` 建立新域。内层 `ToteBag_MainPl.dispose` 已移除两项宠物数据监听并释放预设列表，但阵容提示框的 `_mcHolder` 被移到了外层 `PetPackagePanel`，原预设列表没有调用提示框自己的清理函数。
