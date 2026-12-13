@@ -1,5 +1,13 @@
 # goto与子树遍历
 
+## M5 普通孤儿单次遍历
+
+PID 10136 的一段 300 帧样本中，普通孤儿构造耗时 939.2 ms，脚本耗时 32.4 ms。M5 前工作区的 `prove_sleep::<false>` 和 `goto_idle_subtree::<false>` 已经只查直接子节点的缓存，失败即可退出。活跃路径确实有重复检查，样本本身无法证明二次复杂度。
+
+- [orphan_manager.rs](../src/optimization/engine/core/src/orphan_manager.rs) 在普通 Enter 入口只跳过已有 `timeline_quiet` 的根。刚停播的根在当次 Enter 返回时可以建立证明，同帧后续阶段即可跳过。首次进入仍计入分发，后续已休眠帧计入 `sleeping_roots`。保留内层 goto 的独立递归证明。
+- [movie_clip.rs](../src/optimization/engine/core/src/display_object/movie_clip.rs)、[loader_display.rs](../src/optimization/engine/core/src/display_object/loader_display.rs) 和 [avm2_button.rs](../src/optimization/engine/core/src/display_object/avm2_button.rs) 按原顺序汇总 Enter、Construct 的子节点结果。遇到活跃子节点仍执行后续兄弟，返回时不再扫描列表。仅当自身和已访问子节点都满足条件后，复核当前直接子节点的父链与缓存，防止构造回调改动快照。新构造、未加载、延后构造和跳过未构造子节点的路径均不据此建立空闲证明。FrameScripts 只读取缓存。离树按钮影片可以单独休眠，重新挂接前无法向按钮传播唤醒，因此阻止整按钮休眠。
+- 定向测试包含深度 10 的活跃路径和 20 个静止兄弟。播放端注册第 1 帧 `play()`，避免无脚本播放本来就可以跳过构造的情况。连续 5 帧 Construct 和 FrameScripts 各访问 11 个 MovieClip，预热后额外子列表证明扫描为 0。停播后两项访问都降到 0，恢复播放后各为 11。另测按钮状态和 [AppendSibling.as](../src/optimization/engine/core/src/orphan_manager/AppendSibling.as) 在 AVM2 构造中追加带脚本的兄弟。配套 `AppendSibling.abc` 用仓库内 `tools/asc/asc.jar` 与本地 `playerglobal_import.abc` 编译，回归直接嵌入字节码。
+
 ## 12 月 13 日普通孤儿休眠与分支剪枝扩展（M1）
 
 PID 28664 的 48 分钟实测中，普通帧孤儿对象仍占帧 CPU 总时间的 71.9%（688.68 / 958.28 秒）。根因包括：① 递归验证子树的 `children_proven` 在首个无法证明休眠的子节点处提前短路，导致同一容器下其余可休眠兄弟分支从未缓存 `timeline_quiet`；② `Avm2Button` 此前无休眠/分支剪枝路径，每次都整棵向下遍历其四个状态；③ `LoaderDisplay` 与 `Avm2Button` 未纳入普通孤儿 `Enter` 分支剪枝分发；④ 静态叶节点（如 `EditText`/`Graphic`/`Bitmap`）上的待处理跳过标记未在普通孤儿 `Enter` 中消费；⑤ `idle_during_inner_goto` 拒绝了所有带 `frame_scripts` 的已停播影片，且 `construct_subtree` 未自底向上建立 `goto_orphan_idle`；⑥ `set_current_frame` 与 `set_last_queued_script_frame` 在部分路径未触发父链唤醒。

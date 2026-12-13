@@ -6,6 +6,7 @@ use crate::context3d::WgpuContext3D;
 use crate::dynamic_transforms::DynamicTransforms;
 use crate::filters::FilterSource;
 use crate::mesh::{CommonGradient, Mesh, PendingDraw};
+use crate::gradient_pool::GradientAtlas;
 use crate::mesh_pool::MeshBufferPool;
 use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::resource_metrics::ResourceKind;
@@ -583,6 +584,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         for gradient in lyon_mesh.gradients {
             gradients.push(CommonGradient::new(
                 &self.descriptors,
+                &self.active_frame.gradient_atlas,
                 gradient,
                 &mut uniform_buffer,
             ));
@@ -604,16 +606,10 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         }
 
         let uniforms = (!gradients.is_empty()).then(|| {
-            let started = web_time::Instant::now();
-            let buffer = uniform_buffer.finish(
-                &self.descriptors.device,
+            Arc::new(self.active_frame.uniform_pool.allocate(
+                &self.descriptors, uniform_buffer, ResourceKind::MeshUniformBuffer,
                 create_debug_label!("Shape {} uniforms", shape_id),
-                wgpu::BufferUsages::UNIFORM,
-            );
-            let lease = self.descriptors.resource_metrics.buffer_lease(
-                &self.descriptors.device, ResourceKind::MeshUniformBuffer, &buffer, started.elapsed(),
-            );
-            (buffer, Arc::new(lease))
+            ))
         });
         let vertex_buffer = self.active_frame.mesh_pool.allocate(
             &self.descriptors, vertex_buffer, ResourceKind::MeshVertexBuffer,
@@ -628,9 +624,6 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             .into_iter()
             .map(|d| d.finish(&self.descriptors, uniforms.as_ref(), &gradients))
             .collect();
-        if let Some((_, lease)) = uniforms {
-            lease.wrapper_released();
-        }
 
         self.descriptors.resource_metrics.record_work(|s| s.mesh_registration_ns += registration_started.elapsed().as_nanos() as u64);
         Mesh {
@@ -677,7 +670,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             drop(pass);
             source = destination;
         }
-        self.active_frame.mesh_pool.flush_upload(&descriptors.queue);
+        self.active_frame.flush_mesh_uploads(&descriptors.queue);
         descriptors.queue.submit([encoder.finish()]);
         self.active_frame.mesh_pool.on_auxiliary_submit();
     }
@@ -770,6 +763,11 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         true
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn gradient_suballocations(&self) -> usize {
+        self.active_frame.gradient_atlas.suballocations()
+    }
+
     pub fn descriptors(&self) -> &Arc<Descriptors> {
         &self.descriptors
     }
@@ -816,6 +814,8 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
 impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
     fn trim_idle_caches(&mut self) {
         self.active_frame.mesh_pool.reclaim_retired();
+        self.active_frame.uniform_pool.reclaim_retired();
+        self.active_frame.gradient_atlas.reclaim_retired();
         // An offscreen pass can have staged writes even before its first counted draw.
         if self.active_frame.draws_since_flush == 0 && !self.active_frame.staging_dirty {
             self.active_frame.staging_belt =
@@ -1765,6 +1765,8 @@ impl RenderTargetMode {
 
 pub struct ActiveFrame {
     mesh_pool: MeshBufferPool,
+    uniform_pool: MeshBufferPool,
+    gradient_atlas: GradientAtlas,
     staging_belt: wgpu::util::StagingBelt,
     staging_dirty: bool,
     pub command_encoder: wgpu::CommandEncoder,
@@ -1780,6 +1782,8 @@ impl ActiveFrame {
     pub fn new(descriptors: &Descriptors) -> Self {
         Self {
             mesh_pool: MeshBufferPool::default(),
+            uniform_pool: MeshBufferPool::uniforms(),
+            gradient_atlas: GradientAtlas::default(),
             command_encoder: descriptors
                 .device
                 .create_command_encoder(&Default::default()),
@@ -1814,6 +1818,18 @@ impl ActiveFrame {
         }
     }
 
+    fn flush_mesh_uploads(&self, queue: &wgpu::Queue) {
+        self.mesh_pool.flush_upload(queue);
+        self.uniform_pool.flush_upload(queue);
+        self.gradient_atlas.flush_upload(queue);
+    }
+
+    fn on_mesh_submit(&self) {
+        self.mesh_pool.on_queue_submit();
+        self.uniform_pool.on_queue_submit();
+        self.gradient_atlas.on_queue_submit();
+    }
+
     pub fn submit_for_target<T: RenderTarget>(
         &mut self,
         descriptors: &Descriptors,
@@ -1842,7 +1858,7 @@ impl ActiveFrame {
         let commands = draw_encoder.finish();
         let command_finish_ns = finish_started.elapsed().as_nanos() as u64;
         let queue_started = web_time::Instant::now();
-        self.mesh_pool.flush_upload(&descriptors.queue);
+        self.flush_mesh_uploads(&descriptors.queue);
         let index = target.submit(
             &descriptors.device,
             &descriptors.queue,
@@ -1850,7 +1866,7 @@ impl ActiveFrame {
             frame,
         );
         let queue_execute_ns = queue_started.elapsed().as_nanos() as u64;
-        self.mesh_pool.on_queue_submit();
+        self.on_mesh_submit();
         #[cfg(not(target_arch = "wasm32"))]
         let native_after = wgpu::wgc::aoqi_timing::snapshot();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1902,10 +1918,10 @@ impl ActiveFrame {
         let commands = draw_encoder.finish();
         let command_finish_ns = finish_started.elapsed().as_nanos() as u64;
         let queue_started = web_time::Instant::now();
-        self.mesh_pool.flush_upload(&descriptors.queue);
+        self.flush_mesh_uploads(&descriptors.queue);
         let index = descriptors.queue.submit(Some(commands));
         let queue_execute_ns = queue_started.elapsed().as_nanos() as u64;
-        self.mesh_pool.on_queue_submit();
+        self.on_mesh_submit();
         #[cfg(not(target_arch = "wasm32"))]
         let native_after = wgpu::wgc::aoqi_timing::snapshot();
         #[cfg(not(target_arch = "wasm32"))]

@@ -61,6 +61,7 @@ mod filters;
 mod layouts;
 mod mesh;
 mod mesh_pool;
+mod gradient_pool;
 mod shaders;
 mod surface;
 
@@ -167,11 +168,16 @@ struct GradientUniforms {
     interpolation: i32,
     shape: i32,
     repeat: i32,
+    tex_v: f32,
+    padding: [f32; 3],
 }
 
-impl From<TessGradient> for GradientUniforms {
-    fn from(gradient: TessGradient) -> Self {
+impl GradientUniforms {
+    fn new(gradient: TessGradient, row: u8) -> Self {
         Self {
+            // (2 * row + 1) / 512 is exactly representable for all 256 rows.
+            tex_v: (f32::from(row) + 0.5) / gradient_pool::GRADIENT_SIZE as f32,
+            padding: [0.0; 3],
             focal_point: gradient.focal_point.to_f32().clamp(-0.98, 0.98),
             interpolation: (gradient.interpolation == swf::GradientInterpolation::LinearRgb) as i32,
             shape: match gradient.gradient_type {

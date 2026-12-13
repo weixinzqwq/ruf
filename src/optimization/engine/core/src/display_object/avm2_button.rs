@@ -427,24 +427,27 @@ impl<'gc> Avm2Button<'gc> {
         unlock!(Gc::write(mc, self.0), Avm2ButtonData, class).set(class);
     }
 
-    pub(crate) fn enter_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) {
+    pub(crate) fn enter_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) -> bool {
+        let mut all_quiet = true;
         // Consume the button's own flags without propagating them. Its states
         // always receive Enter, including on the first frame.
         self.0.skip_current_frame.set(false);
         self.base().set_skip_next_enter_frame(false);
         for state in self.all_state_children(false) {
             if ORDINARY {
-                crate::orphan_manager::enter_ordinary_child(state, context);
+                all_quiet &= crate::orphan_manager::enter_ordinary_child(state, context);
             } else {
                 state.enter_frame(context);
             }
         }
+        all_quiet
     }
 
-    pub(crate) fn construct_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) {
+    pub(crate) fn construct_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) -> bool {
+        let mut all_idle = true;
         for state in self.all_state_children(false) {
             if ORDINARY {
-                MovieClip::walk_ordinary_orphan::<false>(state, Some(self.into()), context);
+                all_idle &= MovieClip::walk_ordinary_orphan::<false>(state, Some(self.into()), context);
             } else {
                 state.construct_frame(context);
             }
@@ -563,7 +566,10 @@ impl<'gc> Avm2Button<'gc> {
                 // set the button object on a parent field (and we don't want to re-run a setter)
                 self.fire_added_events(context);
             }
+            return false;
         }
+        ORDINARY && all_idle && self.can_goto_idle_self()
+            && crate::orphan_manager::finish_ordinary_construct(self.into(), self.all_state_children(false))
     }
 
     pub(crate) fn run_scripts_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) {

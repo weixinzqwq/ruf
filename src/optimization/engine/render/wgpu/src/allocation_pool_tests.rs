@@ -170,6 +170,12 @@ fn dx12_mesh_gradient_and_native_retirement() {
         fn bitmap_handle(&self,_:u16,_:&mut dyn RenderBackend)->Option<BitmapHandle>{None}
     }
     let mut renderer = WgpuRenderBackend::for_offscreen((64,64),wgpu::Backends::DX12,wgpu::PowerPreference::HighPerformance).unwrap();
+    for _ in 0..2 {
+        renderer.submit_frame(Color::BLACK, ruffle_render::commands::CommandList::new(), vec![]);
+        renderer.device().poll(wgpu::PollType::Wait {
+            submission_index: None, timeout: Some(std::time::Duration::from_secs(10)),
+        }).unwrap();
+    }
     let before = renderer.driver_stats().unwrap();
     let style = swf::FillStyle::LinearGradient(swf::Gradient {matrix:swf::Matrix::IDENTITY,
         spread:swf::GradientSpread::Pad,interpolation:swf::GradientInterpolation::Rgb,
@@ -185,19 +191,26 @@ fn dx12_mesh_gradient_and_native_retirement() {
     assert_eq!(live.mesh_vertex_buffer.live_count,1);
     assert_eq!(live.mesh_index_buffer.live_count,1);
     assert_eq!(live.mesh_uniform_buffer.live_count,1);
-    assert!(live.gradient_texture.binding_only_allocation_bytes>=65536);
-    assert!(live.mesh_uniform_buffer.binding_only_allocation_bytes>=65536);
-    assert_eq!(live.gradient_texture.live_wrapper_count,0);
-    assert_eq!(live.mesh_uniform_buffer.live_wrapper_count,0);
+    for backing in [live.gradient_texture, live.mesh_uniform_buffer] {
+        assert_eq!((backing.live_wrapper_count, backing.binding_references), (1, 1));
+        assert_eq!(backing.binding_only_allocation_bytes, 0);
+    }
+    assert_eq!(live.gradient_texture.live_estimated_bytes, 256 * 1024);
+    assert_eq!(live.mesh_uniform_buffer.live_estimated_bytes, 2 << 20);
     let native=renderer.driver_stats().unwrap();
-    assert!(native.native_buffers.unwrap().created_count>=before.native_buffers.unwrap().created_count+3);
-    assert!(native.native_textures.unwrap().created_count>=before.native_textures.unwrap().created_count+1);
+    let samplers = native.native_sampler_buffers.unwrap().live_count - before.native_sampler_buffers.unwrap().live_count;
+    assert_eq!(samplers, 1);
+    assert_eq!(native.native_buffers.unwrap().live_count, before.native_buffers.unwrap().live_count + 2 + samplers);
+    assert_eq!(native.native_textures.unwrap().live_count, before.native_textures.unwrap().live_count + 1);
     drop(shape);
     assert_eq!(renderer.resource_stats().unwrap().mesh.live_count,1);
     drop(clone);
     let logical = renderer.resource_stats().unwrap();
     assert_eq!((logical.mesh_vertex_buffer.live_count, logical.mesh_index_buffer.live_count), (0, 0));
     assert_eq!(logical.mesh_pool.retired_slices, 2);
+    for backing in [logical.gradient_texture, logical.mesh_uniform_buffer] {
+        assert_eq!((backing.live_count, backing.binding_references), (1, 0));
+    }
     // Only the backing bytes remain charged during quarantine.
     for _ in 0..2 {
         renderer.submit_frame(Color::BLACK, ruffle_render::commands::CommandList::new(), vec![]);
@@ -214,8 +227,8 @@ fn dx12_mesh_gradient_and_native_retirement() {
         assert_eq!(c.created_count-c.released_count,c.live_count);
         assert_eq!(c.created_allocation_bytes-c.released_allocation_bytes,c.live_allocation_bytes);
     }
-    assert!(retired.native_buffers.unwrap().released_count>=before.native_buffers.unwrap().released_count+3);
-    assert!(retired.native_textures.unwrap().released_count>=before.native_textures.unwrap().released_count+1);
+    assert_eq!(retired.native_buffers.unwrap().live_count, before.native_buffers.unwrap().live_count);
+    assert_eq!(retired.native_textures.unwrap().live_count, before.native_textures.unwrap().live_count);
     println!("mesh_gradient last_owner_release=true native_retirement=true");
 }
 
@@ -244,7 +257,10 @@ mod mesh_pool {
     }
 
     fn squares(renderer: &mut Renderer, color: Color, count: usize) -> ShapeHandle {
-        let style = swf::FillStyle::Color(color);
+        filled_squares(renderer, swf::FillStyle::Color(color), count)
+    }
+
+    fn filled_squares(renderer: &mut Renderer, style: swf::FillStyle, count: usize) -> ShapeHandle {
         let p = |x, y| swf::Point::new(Twips::from_pixels(x), Twips::from_pixels(y));
         let bounds = swf::Rectangle { x_min: Twips::ZERO, y_min: Twips::ZERO,
             x_max: Twips::from_pixels(16.0), y_max: Twips::from_pixels(16.0) };
@@ -258,6 +274,119 @@ mod mesh_pool {
         }).collect();
         renderer.register_shape(DistilledShape { id: 1, paths, shape_bounds: bounds, edge_bounds: bounds },
             &NullBitmapSource)
+    }
+
+    fn gradient(renderer: &mut Renderer, color: Color) -> ShapeHandle {
+        filled_squares(renderer, swf::FillStyle::LinearGradient(swf::Gradient {
+            matrix: swf::Matrix::IDENTITY,
+            spread: swf::GradientSpread::Pad,
+            interpolation: swf::GradientInterpolation::Rgb,
+            records: vec![swf::GradientRecord { ratio: 0, color }, swf::GradientRecord { ratio: 255, color }],
+        }), 1)
+    }
+
+    fn row(shape: &ShapeHandle) -> &std::sync::Arc<crate::gradient_pool::GradientRowLease> {
+        let crate::mesh::DrawType::Gradient { _row, .. } = &as_mesh(shape).draws[0].draw_type else {
+            panic!("expected a gradient draw");
+        };
+        _row
+    }
+
+    fn assert_pixels(renderer: &mut Renderer, shape: &ShapeHandle, rgb: [u8; 3]) {
+        let mut commands = CommandList::new();
+        commands.render_shape(shape.clone(), Transform::default());
+        frame(renderer, commands);
+        for (x, y, pixel) in renderer.capture_frame().unwrap().enumerate_pixels() {
+            let expected = if x < 16 && y < 16 { [rgb[0], rgb[1], rgb[2], 255] } else { [0, 0, 0, 255] };
+            assert_eq!(pixel.0, expected, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn dx12_gradient_atlas_packs_200_gradients_and_deduplicates() {
+        let mut renderer = renderer();
+        // Keep geometry and the shared DX12 sampler-index buffer in the
+        // baseline so only the uniform slab contributes a new native buffer.
+        let _anchor = squares(&mut renderer, Color::WHITE, 1);
+        let layout = renderer.device().create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None, entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None,
+            }],
+        });
+        let _sampler = renderer.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &layout, entries: &[wgpu::BindGroupEntry {
+                binding: 0, resource: wgpu::BindingResource::Sampler(
+                    renderer.descriptors().bitmap_samplers.get_sampler(false, true)),
+            }],
+        });
+        frame(&mut renderer, CommandList::new());
+        frame(&mut renderer, CommandList::new());
+        let native = |r: &Renderer| {
+            let stats = r.driver_stats().unwrap();
+            (stats.native_textures.unwrap().live_count, stats.native_buffers.unwrap().live_count)
+        };
+        let before = native(&renderer);
+        let shapes: Vec<_> = (0..250).map(|i| {
+            gradient(&mut renderer, Color { r: (i % 200) as u8, g: 12, b: 34, a: 255 })
+        }).collect();
+        for i in 0..50 {
+            assert!(std::sync::Arc::ptr_eq(row(&shapes[i]), row(&shapes[200 + i])));
+        }
+        assert_eq!(renderer.gradient_suballocations(), 200);
+        let live = renderer.resource_stats().unwrap();
+        for backing in [live.gradient_texture, live.mesh_uniform_buffer] {
+            assert_eq!((backing.created_count, backing.live_count, backing.binding_references), (1, 1, 250));
+        }
+        let packed = (before.0 + 1, before.1 + 1);
+        assert_eq!(native(&renderer), packed);
+        frame(&mut renderer, CommandList::new());
+        assert_eq!(native(&renderer), packed);
+        println!("adapter={} shapes=250 rows=200 atlas_bytes={} uniform_bytes={}",
+            renderer.descriptors().adapter.get_info().name,
+            live.gradient_texture.live_allocation_bytes, live.mesh_uniform_buffer.live_allocation_bytes);
+        drop(shapes);
+        assert_eq!(renderer.gradient_suballocations(), 0);
+        frame(&mut renderer, CommandList::new());
+        renderer.trim_idle_caches();
+        assert_eq!(native(&renderer), packed);
+        frame(&mut renderer, CommandList::new());
+        renderer.trim_idle_caches();
+        assert_eq!(native(&renderer), before);
+        let released = renderer.resource_stats().unwrap();
+        assert_eq!((released.gradient_texture.live_count, released.mesh_uniform_buffer.live_count), (0, 0));
+    }
+
+    #[test]
+    fn dx12_gradient_atlas_adjacent_rows_have_zero_vertical_bleed() {
+        let mut renderer = renderer();
+        let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
+        let shapes = colors.map(|[r, g, b]| gradient(&mut renderer, Color { r, g, b, a: 255 }));
+        for (i, shape) in shapes.iter().enumerate() {
+            assert_eq!(row(shape).row as usize, i);
+            assert_pixels(&mut renderer, shape, colors[i]);
+        }
+    }
+
+    #[test]
+    fn dx12_gradient_atlas_row_recycle_preserves_exact_pixels() {
+        let mut renderer = renderer();
+        let mut shapes: Vec<_> = (0..=255).map(|r| gradient(&mut renderer,
+            Color { r, g: 0, b: 0, a: 255 })).collect();
+        let original = shapes.swap_remove(0);
+        assert_eq!(row(&original).row, 0);
+        assert_pixels(&mut renderer, &original, [0, 0, 0]);
+        drop(original);
+        frame(&mut renderer, CommandList::new());
+        let interim = gradient(&mut renderer, Color::BLACK);
+        assert_eq!(renderer.resource_stats().unwrap().gradient_texture.live_count, 2);
+        frame(&mut renderer, CommandList::new());
+        let recycled = gradient(&mut renderer, Color::from_rgba(0xff00ff00));
+        assert_eq!(row(&recycled).row, 0);
+        assert_eq!(row(&recycled).view, row(&shapes[0]).view);
+        assert_ne!(row(&recycled).view, row(&interim).view);
+        assert_pixels(&mut renderer, &recycled, [0, 255, 0]);
+        assert_pixels(&mut renderer, &shapes[0], [255, 0, 0]);
     }
 
     #[test]
@@ -435,7 +564,14 @@ mod mesh_pool {
     #[test]
     fn dx12_mipmap_submits_do_not_flush_mesh_encoder() {
         let mut renderer = renderer();
-        let shape = squares(&mut renderer, Color::WHITE, 1);
+        let shape = gradient(&mut renderer, Color::WHITE);
+        let offset = |shape: &ShapeHandle| {
+            let crate::mesh::DrawType::Gradient { _uniforms, .. } = &as_mesh(shape).draws[0].draw_type else {
+                unreachable!()
+            };
+            _uniforms.offset
+        };
+        assert_eq!((row(&shape).row, offset(&shape)), (0, 0));
         let mut commands = CommandList::new();
         commands.render_shape(shape, Transform::default());
         let target = renderer.register_bitmap(Bitmap::new(32, 32, BitmapFormat::Rgba, vec![0; 4096])).unwrap();
@@ -446,8 +582,10 @@ mod mesh_pool {
         }
         renderer.trim_idle_caches();
         assert_eq!(renderer.resource_stats().unwrap().mesh_pool.retired_slices, 2);
-        let replacement = squares(&mut renderer, Color::BLACK, 1);
+        let replacement = gradient(&mut renderer, Color::BLACK);
         assert_ne!(as_mesh(&replacement).vertex_buffer.offset, 0);
+        assert_eq!(row(&replacement).row, 1);
+        assert_eq!(offset(&replacement), u64::from(renderer.descriptors().limits.min_uniform_buffer_offset_alignment));
         let mut pixel = [0; 4];
         renderer.resolve_sync_handle(sync, Box::new(|rgba, stride| {
             let i = stride as usize * 8 + 8 * 4;
@@ -455,6 +593,13 @@ mod mesh_pool {
         })).unwrap();
         assert_eq!(pixel, [255; 4]);
         assert_eq!(renderer.resource_stats().unwrap().mesh_pool.retired_slices, 0);
+        // The uniform and atlas fences count only main encoder submissions.
+        let interim = gradient(&mut renderer, Color::from_rgba(0xffff0000));
+        assert_eq!(row(&interim).row, 2);
+        assert!(offset(&interim) > offset(&replacement));
+        frame(&mut renderer, CommandList::new());
+        let recycled = gradient(&mut renderer, Color::WHITE);
+        assert_eq!((row(&recycled).row, offset(&recycled)), (0, 0));
     }
 
     #[test]
@@ -512,6 +657,24 @@ mod mesh_pool {
         advance();
         advance();
         assert_eq!((pool.stats().slab_count, pool.stats().dedicated_count), (0, 0));
+
+        let uniforms = MeshBufferPool::uniforms();
+        let allocate = |bytes| {
+            let mut builder = BufferBuilder::new(&descriptors.limits, descriptors.limits.min_uniform_buffer_offset_alignment);
+            builder.add(&vec![0u8; bytes]).unwrap();
+            uniforms.allocate(descriptors, builder, ResourceKind::MeshUniformBuffer, None)
+        };
+        let exact = allocate(65536);
+        let large = allocate(65540);
+        assert_eq!((uniforms.stats().slab_count, uniforms.stats().dedicated_count), (1, 1));
+        assert_eq!(renderer.resource_stats().unwrap().mesh_uniform_buffer.live_count, 2);
+        drop((exact, large));
+        uniforms.flush_upload(&descriptors.queue);
+        for expected in [1, 0] {
+            descriptors.queue.submit([]);
+            uniforms.on_queue_submit();
+            assert_eq!(renderer.resource_stats().unwrap().mesh_uniform_buffer.live_count, expected);
+        }
     }
 }
 
@@ -672,6 +835,7 @@ fn dx12_rebuilt_library_resources_preserve_pixels() {
             println!("library_resource_rebuild cycle={cycle} max_channel_difference={difference}");
         } else { reference=Some(pixels); }
         drop((mesh,bitmap));
+        for _ in 0..2 { renderer.submit_frame(Color::BLACK, CommandList::new(), Vec::new()); }
         let stats=renderer.resource_stats().unwrap();
         assert_eq!((stats.mesh.live_count,stats.gradient_texture.live_count,stats.uploaded_bitmap.live_count),(0,0,0));
     }

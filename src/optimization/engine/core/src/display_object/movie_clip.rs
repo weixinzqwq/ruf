@@ -2581,7 +2581,7 @@ impl<'gc> MovieClip<'gc> {
     // Buttons, loaders and calls re-entering from AS use their original entry points.
     pub(crate) fn construct_goto_orphan(object: DisplayObject<'gc>, context: &mut UpdateContext<'gc>) {
         match object {
-            DisplayObject::MovieClip(clip) => clip.construct_subtree::<true, false>(context),
+            DisplayObject::MovieClip(clip) => { clip.construct_subtree::<true, false>(context); }
             other => other.construct_frame(context),
         }
     }
@@ -2593,60 +2593,64 @@ impl<'gc> MovieClip<'gc> {
         }
     }
 
+    // The return value is the bottom-up proof for Construct. FrameScripts
+    // only consumes cached proofs, since scripts can change the live tree.
     pub(crate) fn walk_ordinary_orphan<const SCRIPTS: bool>(
         object: DisplayObject<'gc>, parent: Option<DisplayObject<'gc>>, context: &mut UpdateContext<'gc>,
-    ) {
-        use crate::orphan_manager::{goto_idle_subtree, is_child_of, static_leaf};
+    ) -> bool {
+        use crate::orphan_manager::{finish_ordinary_construct, is_child_of, static_leaf};
         if let Some(parent) = parent {
-            // Render lists are snapshots, but button state slots are read live
-            // and include detached states. Only prune a snapshot at a live edge.
-            let state = matches!(parent, DisplayObject::Avm2Button(_));
-            if !state && !is_child_of(object, parent) {
+            // Button slots include detached states. A stale render-list edge
+            // still gets its original callback but cannot prove the parent idle.
+            if !matches!(parent, DisplayObject::Avm2Button(_)) && !is_child_of(object, parent) {
                 if SCRIPTS { object.run_frame_scripts(context); }
                 else { object.construct_frame(context); }
-                return;
+                return false;
             }
             let sleeping = object.base().timeline_quiet();
-            if sleeping || object.base().goto_orphan_idle()
-                || ((state || static_leaf(object)) && goto_idle_subtree::<false>(object))
-            {
+            let cached = sleeping || object.base().goto_orphan_idle();
+            if cached || (static_leaf(object) && object.object2().is_some()) {
+                if !SCRIPTS && !cached { object.base().mark_goto_orphan_idle(); }
                 if context.frame_profile.is_active() {
                     let phase = if SCRIPTS { 2 } else { 1 };
                     let stats = &mut context.frame_profile.stats.ordinary_orphans[phase];
                     if sleeping { stats.sleeping_descendants += 1; }
                     else { stats.scriptless_descendants += 1; }
                 }
-                return;
+                return true;
             }
         }
         match object {
             DisplayObject::MovieClip(clip) => {
-                if SCRIPTS { clip.run_scripts_subtree::<false, true>(context); }
-                else { clip.construct_subtree::<false, true>(context); }
+                if !SCRIPTS { return clip.construct_subtree::<false, true>(context); }
+                clip.run_scripts_subtree::<false, true>(context);
             }
             DisplayObject::LoaderDisplay(loader) => {
+                let mut all_idle = true;
                 for child in loader.iter_render_list() {
-                    Self::walk_ordinary_orphan::<SCRIPTS>(child, Some(object), context);
+                    all_idle &= Self::walk_ordinary_orphan::<SCRIPTS>(child, Some(object), context);
                 }
-                if !SCRIPTS { goto_idle_subtree::<false>(object); }
+                return !SCRIPTS && all_idle && object.object2().is_some()
+                    && finish_ordinary_construct(object, loader.iter_render_list());
             }
             DisplayObject::Avm2Button(button) => {
-                if SCRIPTS { button.run_scripts_subtree::<true>(context); }
-                else { button.construct_subtree::<true>(context); }
-                goto_idle_subtree::<false>(object);
+                if !SCRIPTS { return button.construct_subtree::<true>(context); }
+                button.run_scripts_subtree::<true>(context);
             }
             _ if SCRIPTS => object.run_frame_scripts(context),
             _ => {
                 object.construct_frame(context);
                 if static_leaf(object) && object.object2().is_some() {
                     object.base().mark_goto_orphan_idle();
+                    return true;
                 }
             }
         }
+        false
     }
 
     /// Construct objects placed on this frame.
-    fn construct_subtree<const GOTO_ORPHAN: bool, const ORDINARY_BRANCH: bool>(self, context: &mut UpdateContext<'gc>) {
+    fn construct_subtree<const GOTO_ORPHAN: bool, const ORDINARY_BRANCH: bool>(self, context: &mut UpdateContext<'gc>) -> bool {
         context.tick_profile.goto.count(crate::goto_profile::Counter::ConstructVisits, 1);
         if GOTO_ORPHAN && self.0.initialized() && self.0.object2.get().is_some()
             && !self.0.loop_queued() && self.num_children() == 0
@@ -2657,8 +2661,9 @@ impl<'gc> MovieClip<'gc> {
                 self.check_has_pending_script();
             }
             context.tick_profile.goto.count(crate::goto_profile::Counter::ConstructLeafHits, 1);
-            return;
+            return false;
         }
+        let mut all_children_idle = false;
         // AVM1 code expects to execute in line with timeline instructions, so
         // it's exempted from frame construction.
         if self.movie().is_action_script_3()
@@ -2688,17 +2693,8 @@ impl<'gc> MovieClip<'gc> {
                 let running_construct_frame = self
                     .0
                     .contains_flag(MovieClipFlags::RUNNING_CONSTRUCT_FRAME);
-                let children = self.iter_render_list();
-                // A cold leaf under a scripted parent can skip even its first
-                // pending-script check. Reuse the iterator we already need.
-                if ORDINARY_BRANCH && children.len() == 0 && self.idle_during_inner_goto() {
-                    self.base().mark_goto_orphan_idle();
-                    if context.frame_profile.is_active() && self.parent().is_some() {
-                        context.frame_profile.stats.ordinary_orphans[1].scriptless_descendants += 1;
-                    }
-                    return;
-                }
-                for child in children {
+                all_children_idle = ORDINARY_BRANCH;
+                for child in self.iter_render_list() {
                     // Under some conditions, we won't run `construct_frame` on
                     // a not-yet-constructed child
                     if child.object2().is_none() {
@@ -2708,6 +2704,7 @@ impl<'gc> MovieClip<'gc> {
                         // on this clip, Flash avoids running `construct_frame` on
                         // the non-constructed children of this clip.
                         if running_construct_frame {
+                            all_children_idle = false;
                             continue;
                         }
 
@@ -2716,6 +2713,7 @@ impl<'gc> MovieClip<'gc> {
                         // However, if the child has already been constructed, we run
                         // `construct_frame` like normal.
                         if child.manual_frame_construct() {
+                            all_children_idle = false;
                             continue;
                         }
                     }
@@ -2723,7 +2721,7 @@ impl<'gc> MovieClip<'gc> {
                     if GOTO_ORPHAN {
                         Self::construct_goto_orphan(child, context);
                     } else if ORDINARY_BRANCH {
-                        Self::walk_ordinary_orphan::<false>(child, Some(self.into()), context);
+                        all_children_idle &= Self::walk_ordinary_orphan::<false>(child, Some(self.into()), context);
                     } else {
                         child.construct_frame(context);
                     }
@@ -2743,10 +2741,19 @@ impl<'gc> MovieClip<'gc> {
             } else {
                 self.check_has_pending_script();
             }
-            if ORDINARY_BRANCH {
-                crate::orphan_manager::goto_idle_subtree::<false>(self.into());
+            if ORDINARY_BRANCH && all_children_idle && self.idle_during_inner_goto() {
+                let live = self.iter_render_list();
+                if live.len() == 0 {
+                    self.base().mark_goto_orphan_idle();
+                    if context.frame_profile.is_active() && self.parent().is_some() {
+                        context.frame_profile.stats.ordinary_orphans[1].scriptless_descendants += 1;
+                    }
+                    return true;
+                }
+                return crate::orphan_manager::finish_ordinary_construct(self.into(), live);
             }
         }
+        false
     }
 
     fn run_scripts_subtree<const GOTO_ORPHAN: bool, const ORDINARY_BRANCH: bool>(self, context: &mut UpdateContext<'gc>) {
@@ -2786,7 +2793,8 @@ impl<'gc> MovieClip<'gc> {
         self.set_has_pending_script(has_pending_script);
     }
 
-    pub(crate) fn enter_subtree<const ORDINARY_ORPHAN: bool>(self, context: &mut UpdateContext<'gc>) {
+    pub(crate) fn enter_subtree<const ORDINARY_ORPHAN: bool>(self, context: &mut UpdateContext<'gc>) -> bool {
+        let mut all_quiet = true;
         let skip_frame = self.base().should_skip_next_enter_frame();
         //Child removals from looping gotos appear to resolve in reverse order.
         for child in self.iter_render_list().rev() {
@@ -2802,7 +2810,7 @@ impl<'gc> MovieClip<'gc> {
                 child.base().set_skip_next_enter_frame(true);
             }
             if ORDINARY_ORPHAN {
-                crate::orphan_manager::enter_ordinary_child(child, context);
+                all_quiet &= crate::orphan_manager::enter_ordinary_child(child, context);
             } else {
                 child.enter_frame(context);
             }
@@ -2810,7 +2818,7 @@ impl<'gc> MovieClip<'gc> {
 
         if skip_frame {
             self.base().set_skip_next_enter_frame(false);
-            return;
+            return all_quiet;
         }
 
         if self.movie().is_action_script_3() {
@@ -2838,6 +2846,7 @@ impl<'gc> MovieClip<'gc> {
                 }
             }
         }
+        all_quiet
     }
 }
 

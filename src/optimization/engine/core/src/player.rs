@@ -685,6 +685,13 @@ impl Player {
             let (movies, pruned) = self.enter_arena(|_, root, _|
                 (root.library.registered_movie_count(), root.avm2.weak_dictionary_stats.get().pruned));
             report.finish_maintenance(&mut self.battle_maintenance, movies, pruned, maintenance_time);
+            // Main always leaves a Followup pending. Only the completed Followup
+            // may trim, after library/audio maintenance and outside the GC arena.
+            if !self.battle_maintenance.is_active() && !self.battle_maintenance.pending()
+                && ruffle_render::backend::aola_long_run_maintenance()
+            {
+                self.renderer.trim_idle_caches();
+            }
         }
     }
 

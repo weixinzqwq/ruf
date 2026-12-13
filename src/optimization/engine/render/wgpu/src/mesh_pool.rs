@@ -1,6 +1,6 @@
 use crate::Descriptors;
 use crate::buffer_builder::BufferBuilder;
-use crate::resource_metrics::{ResourceKind, ResourceLease};
+use crate::resource_metrics::{BindingLease, ResourceKind, ResourceLease};
 use ruffle_render::backend::MeshPoolStats;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -11,27 +11,32 @@ use wgpu::BufferUsages;
 const SLAB_SIZE: u64 = 2 * 1024 * 1024;
 const MAX_SUBALLOC_BYTES: u64 = 64 * 1024;
 const SUBALLOC_ALIGN: u64 = 16;
-const RETIRE_LATENCY_SUBMISSIONS: u64 = 2;
+pub(crate) const RETIRE_LATENCY_SUBMISSIONS: u64 = 2;
 
 #[derive(Debug)]
 struct Backing {
     buffer: wgpu::Buffer,
-    lease: ResourceLease,
+    lease: Arc<ResourceLease>,
 }
 
 impl Backing {
-    fn new(descriptors: &Descriptors, size: u64) -> Self {
+    fn new(descriptors: &Descriptors, size: u64, uniform: bool) -> Self {
+        let (label, usage, kind) = if uniform {
+            ("Shared gradient uniforms", BufferUsages::UNIFORM, ResourceKind::MeshUniformBuffer)
+        } else {
+            ("Shared mesh buffer", BufferUsages::VERTEX | BufferUsages::INDEX, ResourceKind::MeshBacking)
+        };
         let started = web_time::Instant::now();
         let buffer = descriptors.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Shared mesh buffer"),
+            label: Some(label),
             size,
-            usage: BufferUsages::VERTEX | BufferUsages::INDEX | BufferUsages::COPY_DST,
+            usage: usage | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let lease = descriptors.resource_metrics.buffer_lease(
-            &descriptors.device, ResourceKind::MeshBacking, &buffer, started.elapsed(),
+            &descriptors.device, kind, &buffer, started.elapsed(),
         );
-        Self { buffer, lease }
+        Self { buffer, lease: Arc::new(lease) }
     }
 }
 
@@ -126,7 +131,7 @@ impl MeshBufferPoolInner {
         }
     }
 
-    fn reserve(&mut self, descriptors: &Descriptors, size: u64) -> (usize, wgpu::Buffer, u64) {
+    fn reserve(&mut self, descriptors: &Descriptors, size: u64, uniform: bool) -> (usize, wgpu::Buffer, u64) {
         for (id, slot) in self.slabs.iter_mut().enumerate() {
             if let Some(slab) = slot
                 && let Some(offset) = slab.allocate(size)
@@ -134,7 +139,7 @@ impl MeshBufferPoolInner {
                 return (id, slab.backing.buffer.clone(), offset);
             }
         }
-        let backing = Backing::new(descriptors, SLAB_SIZE);
+        let backing = Backing::new(descriptors, SLAB_SIZE, uniform);
         let buffer = backing.buffer.clone();
         let slab = Slab {
             backing,
@@ -156,11 +161,16 @@ impl MeshBufferPoolInner {
 /// advance our retirement fence by flushing its own command buffers.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MeshBufferPool {
+    uniform: bool,
     inner: Arc<Mutex<MeshBufferPoolInner>>,
     submission_epoch: Arc<AtomicU64>,
 }
 
 impl MeshBufferPool {
+    pub fn uniforms() -> Self {
+        Self { uniform: true, ..Default::default() }
+    }
+
     // Queue writes precede the submitted draws, including the first use of
     // each new mesh. Previously submitted reads are ordered on the same queue.
     pub fn flush_upload(&self, queue: &wgpu::Queue) {
@@ -187,18 +197,28 @@ impl MeshBufferPool {
     pub fn allocate(&self, descriptors: &Descriptors, builder: BufferBuilder, kind: ResourceKind,
                     label: Option<String>) -> MeshBufferSlice {
         let bytes = builder.data().len() as u64;
-        let size = bytes.next_multiple_of(SUBALLOC_ALIGN);
+        debug_assert_eq!(self.uniform, matches!(kind, ResourceKind::MeshUniformBuffer));
+        let alignment = if self.uniform {
+            u64::from(descriptors.limits.min_uniform_buffer_offset_alignment).max(SUBALLOC_ALIGN)
+        } else {
+            SUBALLOC_ALIGN
+        };
+        let size = bytes.next_multiple_of(alignment);
         let mut inner = self.inner.lock().unwrap();
         inner.reclaim(self.submission_epoch.load(Ordering::Relaxed));
         let (slab_id, buffer, offset, lease) = if bytes == 0 {
-            let dummy = inner.dummy.get_or_insert_with(|| Backing::new(descriptors, 64));
-            (None, dummy.buffer.clone(), 0, descriptors.resource_metrics.mesh_slice_lease(kind, 0))
+            debug_assert!(!self.uniform);
+            let dummy = inner.dummy.get_or_insert_with(|| Backing::new(descriptors, 64, false));
+            (None, dummy.buffer.clone(), 0, SliceLease::Geometry {
+                _lease: descriptors.resource_metrics.mesh_slice_lease(kind, 0),
+            })
         } else if size > MAX_SUBALLOC_BYTES {
             inner.dedicated_count += 1;
             drop(inner);
             let usage = match kind {
                 ResourceKind::MeshVertexBuffer => BufferUsages::VERTEX,
                 ResourceKind::MeshIndexBuffer => BufferUsages::INDEX,
+                ResourceKind::MeshUniformBuffer => BufferUsages::UNIFORM,
                 _ => unreachable!(),
             };
             let started = web_time::Instant::now();
@@ -206,9 +226,14 @@ impl MeshBufferPool {
             let lease = descriptors.resource_metrics.buffer_lease(
                 &descriptors.device, kind, &buffer, started.elapsed(),
             );
+            let lease = if self.uniform {
+                SliceLease::Uniform(Arc::new(lease))
+            } else {
+                SliceLease::Geometry { _lease: lease }
+            };
             (None, buffer, 0, lease)
         } else {
-            let (id, buffer, offset) = inner.reserve(descriptors, size);
+            let (id, buffer, offset) = inner.reserve(descriptors, size, self.uniform);
             if inner.pending.as_ref().is_some_and(|p| {
                 p.slab_id != id || p.offset + p.bytes.len() as u64 != offset
             }) {
@@ -220,10 +245,15 @@ impl MeshBufferPool {
             let end = upload.bytes.len() + size as usize;
             upload.bytes.extend_from_slice(builder.data());
             upload.bytes.resize(end, 0);
-            drop(inner);
-            (Some(id), buffer, offset, descriptors.resource_metrics.mesh_slice_lease(kind, bytes))
+            let lease = if self.uniform {
+                SliceLease::Uniform(inner.slabs[id].as_ref().unwrap().backing.lease.clone())
+            } else {
+                drop(inner);
+                SliceLease::Geometry { _lease: descriptors.resource_metrics.mesh_slice_lease(kind, bytes) }
+            };
+            (Some(id), buffer, offset, lease)
         };
-        MeshBufferSlice { buffer, offset, size, slab_id, pool: self.clone(), _lease: lease }
+        MeshBufferSlice { buffer, offset, size, slab_id, pool: self.clone(), lease }
     }
 
     pub fn stats(&self) -> MeshPoolStats {
@@ -243,6 +273,16 @@ impl MeshBufferPool {
     }
 }
 
+// MeshPoolStats covers geometry. Uniform metrics count native backings only,
+// with one binding reference per draw sharing the mesh's uniform slice.
+#[derive(Debug)]
+enum SliceLease {
+    Geometry { _lease: ResourceLease },
+    Uniform(Arc<ResourceLease>),
+}
+
+pub(crate) type UniformBufferSlice = Arc<MeshBufferSlice>;
+
 #[derive(Debug)]
 pub(crate) struct MeshBufferSlice {
     buffer: wgpu::Buffer,
@@ -250,10 +290,15 @@ pub(crate) struct MeshBufferSlice {
     size: u64,
     slab_id: Option<usize>,
     pool: MeshBufferPool,
-    _lease: ResourceLease,
+    lease: SliceLease,
 }
 
 impl MeshBufferSlice {
+    pub fn uniform_binding(&self) -> (&wgpu::Buffer, BindingLease) {
+        let SliceLease::Uniform(lease) = &self.lease else { unreachable!() };
+        (&self.buffer, BindingLease::new(lease.clone()))
+    }
+
     pub fn slice(&self, range: Range<u64>) -> wgpu::BufferSlice<'_> {
         debug_assert!(range.end <= self.size);
         self.buffer.slice(self.offset + range.start..self.offset + range.end)

@@ -488,6 +488,69 @@ mod tests {
     }
 
     #[test]
+    fn player_trims_idle_gpu_caches_only_after_battle_followup() {
+        use ruffle_render::backend::{BitmapCacheEntry, Context3D, Context3DProfile, PixelBenderOutput,
+            PixelBenderTarget, RenderBackend, ShapeHandle, ViewportDimensions};
+        use ruffle_render::bitmap::{Bitmap, BitmapHandle, BitmapSource, PixelRegion, RgbaBufRead, SyncHandle};
+        use ruffle_render::commands::CommandList;
+        use ruffle_render::error::Error;
+        use ruffle_render::pixel_bender::{PixelBenderShader, PixelBenderShaderHandle};
+        use ruffle_render::pixel_bender_support::PixelBenderShaderArgument;
+        use ruffle_render::quality::StageQuality;
+        use ruffle_render::shape_utils::DistilledShape;
+        use std::{borrow::Cow, cell::Cell, num::NonZeroU32, rc::Rc};
+
+        struct Recorder(Rc<Cell<u32>>);
+        impl RenderBackend for Recorder {
+            fn trim_idle_caches(&mut self) { self.0.set(self.0.get() + 1); }
+            fn viewport_dimensions(&self) -> ViewportDimensions {
+                ViewportDimensions { width: 1, height: 1, scale_factor: 1.0 }
+            }
+            fn set_viewport_dimensions(&mut self, _: ViewportDimensions) {}
+            fn set_quality(&mut self, _: StageQuality) {}
+            fn debug_info(&self) -> Cow<'static, str> { Cow::Borrowed("recorder") }
+            fn name(&self) -> &'static str { "recorder" }
+            fn register_shape(&mut self, _: DistilledShape, _: &dyn BitmapSource) -> ShapeHandle { unreachable!() }
+            fn render_offscreen(&mut self, _: BitmapHandle, _: CommandList, _: StageQuality, _: PixelRegion)
+                -> Option<Box<dyn SyncHandle>> { unreachable!() }
+            fn submit_frame(&mut self, _: swf::Color, _: CommandList, _: Vec<BitmapCacheEntry>) { unreachable!() }
+            fn create_empty_texture(&mut self, _: NonZeroU32, _: NonZeroU32) -> Result<BitmapHandle, Error> { unreachable!() }
+            fn register_bitmap(&mut self, _: Bitmap<'_>) -> Result<BitmapHandle, Error> { unreachable!() }
+            fn update_texture(&mut self, _: &BitmapHandle, _: Bitmap<'_>, _: PixelRegion) -> Result<(), Error> { unreachable!() }
+            fn create_context3d(&mut self, _: Context3DProfile) -> Result<Box<dyn Context3D>, Error> { unreachable!() }
+            fn compile_pixelbender_shader(&mut self, _: PixelBenderShader) -> Result<PixelBenderShaderHandle, Error> { unreachable!() }
+            fn run_pixelbender_shader(&mut self, _: PixelBenderShaderHandle, _: &[PixelBenderShaderArgument],
+                _: &PixelBenderTarget) -> Result<PixelBenderOutput, Error> { unreachable!() }
+            fn resolve_sync_handle(&mut self, _: Box<dyn SyncHandle>, _: RgbaBufRead) -> Result<(), Error> { unreachable!() }
+        }
+
+        let trims = Rc::new(Cell::new(0));
+        let player = crate::PlayerBuilder::new().with_renderer(Recorder(trims.clone())).build();
+        let mut player = player.lock().unwrap();
+        player.gc_slice = Duration::from_millis(10);
+        player.battle_maintenance.legacy_followup_only = false;
+        player.battle_maintenance.enter(1);
+        player.collect_gc_with_interval(Duration::ZERO, Duration::ZERO);
+        player.battle_maintenance.managers_returned = Some(1);
+        player.battle_maintenance.finish_dispose(None, Some(1), true, Instant::now(), true);
+        for _ in 0..100 {
+            player.collect_gc_with_interval(Duration::ZERO, Duration::ZERO);
+            if player.battle_maintenance.main_cycles == 1 { break; }
+        }
+        assert!(matches!(player.battle_maintenance.work, Some(BattleWork::Followup(_))));
+        assert_eq!(trims.get(), 0);
+        player.battle_maintenance.work = Some(BattleWork::Followup(Instant::now()));
+        player.collect_gc_with_interval(Duration::ZERO, Duration::ZERO);
+        assert_eq!(player.battle_maintenance.followup_slices, 1);
+        let expected = u32::from(ruffle_render::backend::aola_long_run_maintenance());
+        assert_eq!(trims.get(), expected);
+        player.collect_gc_with_interval(Duration::ZERO, Duration::ZERO);
+        player.battle_maintenance.enter(2);
+        player.collect_gc_with_interval(Duration::ZERO, Duration::ZERO);
+        assert_eq!(trims.get(), expected);
+    }
+
+    #[test]
     fn battle_due_waits_for_a_claimed_frame_and_nonzero_budget() {
         let mut arena = Arena::<Rootable![()]>::new(|_| ());
         let mut scheduler = Scheduler::default();

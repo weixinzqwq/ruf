@@ -14,6 +14,10 @@ struct Gradient {
     interpolation: i32,
     shape: i32,
     repeat: i32,
+    tex_v: f32,
+    padding0: f32,
+    padding1: f32,
+    padding2: f32,
 };
 
 @group(2) @binding(0) var<uniform> gradient: Gradient;
@@ -66,7 +70,7 @@ fn main_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         t = fract(t);
     }
 
-    var color = textureSample(texture, texture_sampler, vec2<f32>(t, 0.0));
+    var color = textureSampleLevel(texture, texture_sampler, vec2<f32>(t, gradient.tex_v), 0.0);
     if (gradient.interpolation != 0) {
         color = common__linear_to_srgb(color);
     }

@@ -65,7 +65,8 @@ impl<'gc> LoaderDisplay<'gc> {
         LoaderDisplayWeak(Gc::downgrade(self.0))
     }
 
-    pub(crate) fn enter_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) {
+    pub(crate) fn enter_subtree<const ORDINARY: bool>(self, context: &mut UpdateContext<'gc>) -> bool {
+        let mut all_quiet = true;
         let skip_frame = self.base().should_skip_next_enter_frame();
         for child in self.iter_render_list() {
             // Propagate before checking the child's proof, as in MovieClip::enter_frame.
@@ -73,12 +74,13 @@ impl<'gc> LoaderDisplay<'gc> {
                 child.base().set_skip_next_enter_frame(true);
             }
             if ORDINARY {
-                crate::orphan_manager::enter_ordinary_child(child, context);
+                all_quiet &= crate::orphan_manager::enter_ordinary_child(child, context);
             } else {
                 child.enter_frame(context);
             }
         }
         self.base().set_skip_next_enter_frame(false);
+        all_quiet
     }
 }
 

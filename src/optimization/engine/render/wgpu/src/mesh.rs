@@ -1,11 +1,11 @@
 use crate::backend::WgpuRenderBackend;
-use crate::mesh_pool::MeshBufferSlice;
+use crate::gradient_pool::{GRADIENT_SIZE, GradientAtlas, GradientRowLease};
+use crate::mesh_pool::{MeshBufferSlice, UniformBufferSlice};
 use crate::target::RenderTarget;
 use crate::{Descriptors, GradientUniforms, PosColorVertex, PosUvVertex, as_texture};
 use std::any::Any;
 use std::ops::Range;
-use wgpu::util::DeviceExt;
-use crate::resource_metrics::{BindingLease, ResourceKind, ResourceLease};
+use crate::resource_metrics::{BindingLease, ResourceLease};
 use std::sync::Arc;
 
 use crate::buffer_builder::BufferBuilder;
@@ -13,9 +13,6 @@ use ruffle_render::backend::{ShapeHandle, ShapeHandleImpl};
 use ruffle_render::bitmap::BitmapSource;
 use ruffle_render::tessellator::{Bitmap, Draw as LyonDraw, DrawType as TessDrawType, Gradient};
 use swf::{CharacterId, GradientInterpolation};
-
-/// How big to make gradient textures. Larger will keep more detail, but be slower and use more memory.
-const GRADIENT_SIZE: usize = 256;
 
 #[derive(Debug)]
 pub struct Mesh {
@@ -45,7 +42,7 @@ impl PendingDraw {
     pub fn finish(
         self,
         descriptors: &Descriptors,
-        uniforms: Option<&(wgpu::Buffer, Arc<ResourceLease>)>,
+        uniforms: Option<&UniformBufferSlice>,
         gradients: &[CommonGradient],
     ) -> Draw {
         Draw {
@@ -198,7 +195,7 @@ impl PendingDrawType {
     pub fn finish(
         self,
         descriptors: &Descriptors,
-        uniforms: Option<&(wgpu::Buffer, Arc<ResourceLease>)>,
+        uniforms: Option<&UniformBufferSlice>,
         gradients: &[CommonGradient],
     ) -> DrawType {
         match self {
@@ -207,7 +204,8 @@ impl PendingDrawType {
                 gradient_index,
                 bind_group_label,
             } => {
-                let (uniform_buffer, uniform_lease) = uniforms.expect("gradient needs uniforms");
+                let slice = uniforms.expect("gradient needs uniforms");
+                let (uniform_buffer, uniform_lease) = slice.uniform_binding();
                 let common = &gradients[gradient_index];
                 let bind_group = descriptors
                     .device
@@ -218,7 +216,7 @@ impl PendingDrawType {
                                 binding: 0,
                                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                     buffer: uniform_buffer,
-                                    offset: common.buffer_offset,
+                                    offset: slice.offset + common.buffer_offset,
                                     size: wgpu::BufferSize::new(
                                         std::mem::size_of::<GradientUniforms>() as u64,
                                     ),
@@ -226,7 +224,7 @@ impl PendingDrawType {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(&common.texture_view),
+                                resource: wgpu::BindingResource::TextureView(&common.row.view),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 2,
@@ -237,8 +235,13 @@ impl PendingDrawType {
                         ],
                         label: bind_group_label.as_deref(),
                     });
-                DrawType::Gradient { bind_group, _resource_lease: BindingLease::new(common.resource_lease.clone()),
-                    _uniform_lease: BindingLease::new(uniform_lease.clone()) }
+                DrawType::Gradient {
+                    bind_group,
+                    _resource_lease: BindingLease::new(common.row.resource.clone()),
+                    _uniform_lease: uniform_lease,
+                    _row: common.row.clone(),
+                    _uniforms: slice.clone(),
+                }
             }
             PendingDrawType::Bitmap { binds } => DrawType::Bitmap { binds },
         }
@@ -248,24 +251,26 @@ impl PendingDrawType {
 #[derive(Debug)]
 pub enum DrawType {
     Color,
-    Gradient { bind_group: wgpu::BindGroup, _resource_lease: BindingLease, _uniform_lease: BindingLease },
+    Gradient {
+        bind_group: wgpu::BindGroup,
+        _resource_lease: BindingLease,
+        _uniform_lease: BindingLease,
+        _row: Arc<GradientRowLease>,
+        _uniforms: UniformBufferSlice,
+    },
     Bitmap { binds: BitmapBinds },
 }
 
 #[derive(Debug)]
 pub struct CommonGradient {
-    resource_lease: Arc<ResourceLease>,
-    texture_view: wgpu::TextureView,
+    row: Arc<GradientRowLease>,
     buffer_offset: wgpu::BufferAddress,
-}
-
-impl Drop for CommonGradient {
-    fn drop(&mut self) { self.resource_lease.wrapper_released(); }
 }
 
 impl CommonGradient {
     pub fn new(
         descriptors: &Descriptors,
+        atlas: &GradientAtlas,
         gradient: Gradient,
         uniform_buffers: &mut BufferBuilder,
     ) -> Self {
@@ -330,42 +335,13 @@ impl CommonGradient {
 
             colors
         };
-        let creation_started = web_time::Instant::now();
-        let texture = descriptors.device.create_texture_with_data(
-            &descriptors.queue,
-            &wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: GRADIENT_SIZE as u32,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &colors[..],
-        );
-        let view = texture.create_view(&Default::default());
-        let bytes = (GRADIENT_SIZE * 4) as u64;
-        let allocated = crate::resource_metrics::allocation_bytes(&descriptors.device, &texture, bytes);
-        let resource_lease = Arc::new(descriptors.resource_metrics.texture_lease(
-            ResourceKind::GradientTexture, bytes, allocated, creation_started.elapsed()));
-
+        let row = atlas.allocate(descriptors, colors);
         let buffer_offset = uniform_buffers
-            .add(&[GradientUniforms::from(gradient)])
+            .add(&[GradientUniforms::new(gradient, row.row)])
             .expect("Mesh uniform buffer was too large!")
             .start;
 
-        Self {
-            resource_lease,
-            texture_view: view,
-            buffer_offset,
-        }
+        Self { row, buffer_offset }
     }
 }
 
