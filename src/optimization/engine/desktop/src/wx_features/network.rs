@@ -435,7 +435,7 @@ impl Worker {
             };
             *observed += 1;
             let checkpoint = (packet.direction == Direction::Receive
-                && matches!(packet.command.as_str(), "2303" | "2304" | "2401" | "2411" | "2413" | "2423" | "2426" | "2404" | "2309"))
+                && BattleState::is_battle_command(&packet.command))
                 .then(|| {
                     let battle = view.lock().unwrap().battle.clone();
                     json!({"event":"battle","timeUtc":now.to_rfc3339(),"processId":std::process::id(),

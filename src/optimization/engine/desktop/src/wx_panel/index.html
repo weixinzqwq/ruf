@@ -169,7 +169,11 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
 </section>
 <section id="battle" hidden>
   <article class="card">
-    <div class="row between"><h2>敌方阵容</h2><div class="row">
+    <div class="row between"><div class="row" role="group" aria-label="查看阵容">
+      <h2>阵容</h2>
+      <button class="btn small" id="battle-enemy" aria-pressed="true">敌方</button>
+      <button class="btn small" id="battle-own" aria-pressed="false">己方</button>
+    </div><div class="row" role="group" aria-label="查看内容">
       <button class="btn small" id="battle-attributes" aria-pressed="true">属性</button>
       <button class="btn small" id="battle-config" aria-pressed="false">配置</button></div></div>
     <div id="enemy-pets">等待可识别的敌方阵容</div>
@@ -338,7 +342,7 @@ let packetPage=null, packetAfter, packetHistory=[], packetQuery=0, packetWriting
 const packetSelected=new Set();
 const commandLabels = {
   "session.pause":"暂停播放","session.resume":"继续播放","panel_capture.list":"面板采集",
-  "packets.page":"消息抓包","battle.snapshot":"敌方阵容","settings.patch":"游戏表现",
+  "packets.page":"消息抓包","battle.snapshot":"战斗阵容","settings.patch":"游戏表现",
   "workshop.validate":"发包校验","workshop.start":"发包执行","morph.rules.read":"形态规则","lineups.read":"阵容","assets.list":"本地资源"
 };
 const cap = cmd => snapshot?.capabilities?.[cmd]?.available === true;
@@ -1324,10 +1328,10 @@ $("packet-newer").onclick=operation(async()=>{
 $("packet-latest").onclick=operation(async()=>{
   packetHistory=[]; packetAfter=undefined; packetSelected.clear(); await readPackets();
 });
-let battleView="attributes", enemyDetails=null, enemyRevision="", itemNames=null, namesRequest=null;
+let battleSide="enemy", battleView="attributes", battleDetails=null, battleRevision="", itemNames=null, namesRequest=null;
 const loadoutNames={"equipment":"装备","soul-card":"魂卡","soul-artifact":"魂器","crystal-key":"晶钥"};
 function resetBattle() {
-  enemyDetails=null; enemyRevision=""; renderEnemy();
+  battleDetails=null; battleRevision=""; setBattleSide("enemy");
 }
 function battleText(tag,text,style) {
   const node=document.createElement(tag); node.textContent=text;
@@ -1385,8 +1389,8 @@ function petConfiguration(card,pet) {
   if(!row.childElementCount) row.append(battleText("span","暂无配置","hint"));
   card.append(row);
 }
-function renderEnemy() {
-  const container=$("enemy-pets"), pets=enemyDetails?.enemy?.pets || [];
+function renderRoster() {
+  const container=$("enemy-pets"), pets=battleDetails?.[battleSide]?.pets || [];
   const statsList=pets.map(petSums);
   const maxAtk=Math.max(...statsList.map(stats=>stats.atkSum ?? -Infinity));
   const maxDef=Math.max(...statsList.map(stats=>stats.defSum ?? -Infinity));
@@ -1423,23 +1427,31 @@ function renderEnemy() {
   container.replaceChildren(...cards);
   $("enemy-summary")?.remove();
   if(!cards.length) {
-    container.textContent=enemyDetails?.state==="ended" ? "战斗已结束" : "等待可识别的敌方阵容";
+    container.textContent=battleDetails?.state==="ended" ? "战斗已结束" :
+      battleSide==="own" ? "等待可识别的己方阵容" : "等待可识别的敌方阵容";
   } else if(summaryRows.length) {
     const summary=document.createElement("div"); summary.id="enemy-summary"; summary.className="enemy-summary";
     summary.append(...summaryRows);
     container.after(summary);
   }
 }
+function setBattleSide(side) {
+  battleSide=side;
+  for(const id of ["enemy","own"]) $("battle-"+id).setAttribute("aria-pressed",String(id===side));
+  renderRoster();
+}
 function setBattleView(view) {
   battleView=view;
   for(const id of ["attributes","config"]) $("battle-"+id).setAttribute("aria-pressed",String(id===view));
-  renderEnemy();
+  renderRoster();
   if(view==="config" && !namesRequest) {
     namesRequest=fetch("/battle-assets/names.json").then(r=>r.ok ? r.json() : {}).then(names=>{
-      itemNames=names; if(activeTab==="battle" && battleView==="config") renderEnemy();
+      itemNames=names; if(activeTab==="battle" && battleView==="config") renderRoster();
     }).catch(()=>{namesRequest=null;});
   }
 }
+$("battle-enemy").onclick=()=>setBattleSide("enemy");
+$("battle-own").onclick=()=>setBattleSide("own");
 $("battle-attributes").onclick=()=>setBattleView("attributes");
 $("battle-config").onclick=()=>setBattleView("config");
 async function readBattle() {
@@ -1448,7 +1460,7 @@ async function readBattle() {
   const battle=await command("battle.snapshot");
   if(view!==epoch || version!==sessionVersion || activeTab!=="battle") return;
   const details=battle.details ?? null, revision=JSON.stringify(details);
-  if(revision!==enemyRevision) { enemyDetails=details; enemyRevision=revision; renderEnemy(); }
+  if(revision!==battleRevision) { battleDetails=details; battleRevision=revision; renderRoster(); }
 }
 let busy=false;
 async function refresh() {

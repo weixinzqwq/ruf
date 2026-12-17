@@ -51,8 +51,28 @@ pub(super) struct BattleState {
     self_id: Option<u32>,
     last_command: Option<String>,
     sides: BTreeMap<i64, Vec<Pet>>,
+    summons: BTreeMap<i64, Summon>,
     double_pve: Option<[i64; 2]>,
     too_many_owners: bool,
+}
+
+struct Summon {
+    owner: i64,
+    caller: i64,
+    pet: Pet,
+}
+
+// FightData mirrors the two halves of the field for the second player.
+fn left_side(slot: i64) -> Option<bool> {
+    match slot {
+        0..=5 | 12 => Some(true),
+        6..=11 | 13 => Some(false),
+        _ => None,
+    }
+}
+
+fn caller_id(view: &Value) -> Option<i64> {
+    number(&view["mmId"]).filter(|id| *id != 0)
 }
 
 fn active_slot_owner(item: &Value) -> Option<(i64, i64)> {
@@ -91,7 +111,13 @@ fn has_both_active_sides(param: &Value, player_id: Option<u32>) -> bool {
     let Some(player) = player_id.map(i64::from) else {
         return false;
     };
-    let Some([a, b]) = param["pmmList"].as_array().map(Vec::as_slice) else {
+    let Some(entries) = param["pmmList"].as_array() else {
+        return false;
+    };
+    let mut players = entries
+        .iter()
+        .filter(|e| caller_id(&e["battleView"]).is_none());
+    let (Some(a), Some(b), None) = (players.next(), players.next(), players.next()) else {
         return false;
     };
     matches!((active_slot_owner(a), active_slot_owner(b)), (Some((_, x)), Some((_, y)))
@@ -99,18 +125,31 @@ fn has_both_active_sides(param: &Value, player_id: Option<u32>) -> bool {
 }
 
 impl BattleState {
+    pub(super) fn is_battle_command(cmd: &str) -> bool {
+        matches!(
+            cmd,
+            "2303"
+                | "2304"
+                | "2401"
+                | "2426"
+                | "2411"
+                | "2413"
+                | "2422"
+                | "2423"
+                | "2432"
+                | "2437"
+                | "2404"
+                | "2309"
+        )
+    }
+
     pub(super) fn observe(
         &mut self,
         cmd: &str,
         param: &Value,
         connection_player_id: Option<u32>,
     ) -> bool {
-        if !param.is_object()
-            || !matches!(
-                cmd,
-                "2303" | "2304" | "2401" | "2426" | "2411" | "2413" | "2423" | "2404" | "2309"
-            )
-        {
+        if !param.is_object() || !Self::is_battle_command(cmd) {
             return false;
         }
         let opening = matches!(cmd, "2303" | "2304" | "2401");
@@ -119,7 +158,7 @@ impl BattleState {
             match self.phase {
                 Phase::Ended => return false,
                 Phase::Waiting
-                    if !(matches!(cmd, "2411" | "2413" | "2423")
+                    if !(matches!(cmd, "2411" | "2413" | "2423" | "2432" | "2437")
                         && has_both_active_sides(param, connection_player_id)) =>
                 {
                     return false;
@@ -144,6 +183,24 @@ impl BattleState {
             };
             return true;
         }
+        if cmd == "2422" {
+            let before = self.summons.len();
+            for key in ["ss", "xx"] {
+                if let Some(slots) = param[key].as_str() {
+                    for slot in slots
+                        .split('#')
+                        .filter_map(|s| s.trim_start_matches('-').parse::<i64>().ok())
+                    {
+                        self.summons.remove(&slot);
+                    }
+                }
+            }
+            if self.summons.len() == before {
+                return false;
+            }
+            self.last_command = Some(cmd.to_owned());
+            return true;
+        }
         let wrapped = ["b", "pmmList"].into_iter().flat_map(|key| {
             param[key]
                 .as_array()
@@ -160,7 +217,7 @@ impl BattleState {
                     number(&view["pmmId"])?,
                     number(&view["slotId"]),
                     view["pmList"].as_array()?,
-                    view.get("oldPM"),
+                    view,
                 ))
             })
             .collect();
@@ -187,19 +244,48 @@ impl BattleState {
         if cmd == "2401" {
             self.double_pve = double_pve_opponents(param, self.self_id);
         }
+        let established = !opening
+            && self.phase == Phase::Active
+            && self
+                .self_id
+                .is_some_and(|me| self.sides.keys().any(|&id| id != i64::from(me)));
         self.phase = match cmd {
             "2303" | "2304" if self.phase != Phase::Active => Phase::Roster,
             _ => Phase::Active,
         };
         self.last_command = Some(cmd.to_owned());
-        for (owner, slot, pets, old_pet) in views {
+        for (owner, slot, pets, view) in views {
+            // A summoned PMM is a slot occupant, not another participant with a roster.
+            let caller = caller_id(view).or_else(|| {
+                self.summons
+                    .get(&slot?)
+                    .filter(|unit| unit.owner == owner)
+                    .map(|unit| unit.caller)
+            });
+            let extra = established
+                && !self.sides.contains_key(&owner)
+                && Some(owner) != self.self_id.map(i64::from);
+            if caller.is_some() || extra {
+                let Some(slot) = slot.filter(|s| left_side(*s).is_some()) else {
+                    continue;
+                };
+                if let Some(caller) = caller.or_else(|| self.owner_on_side(slot))
+                    && let Some(raw) = pets.first()
+                {
+                    self.update_summon(slot, owner, caller, raw);
+                }
+                continue;
+            }
+            if let Some(slot) = slot {
+                self.summons.remove(&slot);
+            }
             if self.sides.len() >= 3 && !self.sides.contains_key(&owner) {
                 self.too_many_owners = true;
                 continue;
             }
             let side = self.sides.entry(owner).or_default();
             if cmd == "2413"
-                && let Some(old_pet) = old_pet
+                && let Some(old_pet) = view.get("oldPM")
             {
                 // The outgoing pet's final values belong to its instance, never to the new slot occupant.
                 merge_pet(side, old_pet, None);
@@ -211,35 +297,82 @@ impl BattleState {
         true
     }
 
+    // Without mmId, only trust a slot on a side with an unambiguous owner.
+    fn owner_on_side(&self, slot: i64) -> Option<i64> {
+        let left = left_side(slot)?;
+        let mut owners = self.sides.iter().filter(|(_, roster)| {
+            roster
+                .iter()
+                .any(|p| p.slot.and_then(left_side) == Some(left))
+        });
+        let (&owner, _) = owners.next()?;
+        owners.next().is_none().then_some(owner)
+    }
+
+    fn update_summon(&mut self, slot: i64, owner: i64, caller: i64, raw: &Value) {
+        let Some(view) = raw["pmSView"].as_object() else {
+            return;
+        };
+        let uqi = pet_id(raw);
+        let mut pet = self
+            .summons
+            .remove(&slot)
+            .filter(|unit| {
+                unit.owner == owner
+                    && unit.caller == caller
+                    && unit.pet.uqi.zip(uqi).is_none_or(|(a, b)| a == b)
+            })
+            .map(|unit| unit.pet)
+            .unwrap_or_default();
+        update_pet(&mut pet, raw, view, uqi, Some(slot));
+        if composite(&raw["pmSView"]["c0"]).is_none_or(|(_, hp)| hp > 0) {
+            self.summons.insert(slot, Summon { owner, caller, pet });
+        }
+    }
+
+    fn side_snapshot(&self, owners: &[i64]) -> Option<Value> {
+        let mut pets = Vec::new();
+        for owner in owners {
+            for pet in self.sides.get(owner)? {
+                let mut snapshot = pet.snapshot();
+                if owners.len() > 1 {
+                    snapshot["pmmId"] = json!(owner);
+                }
+                pets.push(snapshot);
+            }
+        }
+        for unit in self.summons.values() {
+            if owners.contains(&unit.caller) {
+                let mut snapshot = unit.pet.snapshot();
+                snapshot["pmmId"] = json!(unit.owner);
+                pets.push(snapshot);
+            }
+        }
+        let owner = (owners.len() == 1).then(|| owners[0]);
+        Some(json!({"pmmId":owner,"pets":pets}))
+    }
+
     pub(super) fn snapshot(&self) -> Value {
-        let enemy = self.self_id.and_then(|player| {
+        let player = self.self_id.map(i64::from);
+        let own = player.and_then(|id| self.side_snapshot(&[id]));
+        let enemy = player.and_then(|player| {
             if self.too_many_owners {
                 return None;
             }
             if let Some(opponents) = self.double_pve {
-                let mut pets = Vec::new();
-                for owner in opponents {
-                    for pet in self.sides.get(&owner)? {
-                        let mut snapshot = pet.snapshot();
-                        snapshot["pmmId"] = json!(owner);
-                        pets.push(snapshot);
-                    }
-                }
-                return Some(json!({"pmmId":null,"pets":pets}));
+                return self.side_snapshot(&opponents);
             }
-            let mut other = self
-                .sides
-                .iter()
-                .filter(|(owner, _)| **owner != i64::from(player));
-            let (owner, pets) = other.next()?;
-            other.next().is_none().then(
-                || json!({"pmmId":owner,"pets":pets.iter().map(Pet::snapshot).collect::<Vec<_>>()}),
-            )
+            let mut other = self.sides.keys().copied().filter(|&id| id != player);
+            let owner = other.next()?;
+            if other.next().is_some() {
+                return None;
+            }
+            self.side_snapshot(&[owner])
         });
         json!({
             "state":match self.phase {Phase::Waiting=>"unknown", Phase::Ended=>"ended", _=>"active"},
             "battleUniqueId":self.battle_id, "selfPmmId":self.self_id,
-            "lastCommand":self.last_command, "enemy":enemy
+            "lastCommand":self.last_command, "enemy":enemy, "own":own
         })
     }
 }
@@ -253,15 +386,17 @@ struct Pet {
     loadout: Map<String, Value>,
 }
 
+fn pet_id(raw: &Value) -> Option<i64> {
+    number(&raw["pmSView"]["uqi"])
+        .or_else(|| number(&raw["uqi"]))
+        .filter(|id| *id != 0)
+}
+
 fn merge_pet(side: &mut Vec<Pet>, raw: &Value, slot: Option<i64>) {
     let Some(view) = raw["pmSView"].as_object() else {
         return;
     };
-    let uqi = view
-        .get("uqi")
-        .and_then(number)
-        .or_else(|| number(&raw["uqi"]))
-        .filter(|id| *id != 0);
+    let uqi = pet_id(raw);
     if slot.is_none() && uqi.is_none() {
         return;
     }
@@ -290,6 +425,17 @@ fn merge_pet(side: &mut Vec<Pet>, raw: &Value, slot: Option<i64>) {
         side.push(Pet::default());
         side.last_mut().unwrap()
     };
+    update_pet(pet, raw, view, uqi, slot);
+    side.retain(|pet| pet.uqi.is_some() || pet.slot.is_some());
+}
+
+fn update_pet(
+    pet: &mut Pet,
+    raw: &Value,
+    view: &Map<String, Value>,
+    uqi: Option<i64>,
+    slot: Option<i64>,
+) {
     pet.uqi = uqi.or(pet.uqi);
     pet.slot = slot.or(pet.slot);
     for field in [
@@ -330,7 +476,6 @@ fn merge_pet(side: &mut Vec<Pet>, raw: &Value, slot: Option<i64>) {
     if let Some(pcp) = view.get("pcp") {
         update_pcp(&mut pet.loadout, pcp);
     }
-    side.retain(|pet| pet.uqi.is_some() || pet.slot.is_some());
 }
 
 impl Pet {
@@ -493,6 +638,131 @@ mod tests {
         let mut entry = side(owner, json!([pet]));
         entry["battleView"]["slotId"] = json!(slot);
         entry
+    }
+
+    #[test]
+    fn six_vs_six_summons_keep_roster_and_merge_by_slot_until_dismissed() {
+        let mut state = BattleState::default();
+        let me = Some(1);
+        let own = at_slot(1, 11, pet(10));
+        let mut enemy = at_slot(2, 0, pet(20));
+        enemy["battleView"]["pmList"] = json!((20..26).map(pet).collect::<Vec<_>>());
+        state.observe("2401", &json!({"pmmList":[own,enemy]}), me);
+        let original = state.snapshot()["enemy"]["pets"].clone();
+        let summon = |owner, caller, slot| {
+            let mut entry = at_slot(owner, slot, pet(20));
+            entry["battleView"]["mmId"] = json!(caller);
+            entry
+        };
+        let first = summon(-3, 2, 1);
+        let second = summon(-4, 2, 2);
+        let ally = summon(-5, 1, 10);
+        assert!(state.observe("2432", &json!({"pmmList":[ally,first]}), me));
+        assert_eq!(
+            state.snapshot()["enemy"]["pets"].as_array().unwrap().len(),
+            7
+        );
+        assert!(state.observe("2437", &json!({"pmmList":[second]}), me));
+        let delta = at_slot(-3, 1, json!({"pmSView":{"uqi":20,"c0":7}}));
+        state.observe("2411", &json!({"pmmList":[delta,ally]}), me);
+        let snap = state.snapshot();
+        assert_eq!(snap["enemy"]["pmmId"], 2);
+        assert_eq!(snap["own"]["pmmId"], 1);
+        let allies = snap["own"]["pets"].as_array().unwrap();
+        assert_eq!(allies.len(), 2);
+        assert_eq!(allies[0]["uqi"], 10);
+        assert_eq!(allies[1]["pmmId"], -5);
+        assert_eq!(allies[1]["currentHp"], 92);
+        let pets = snap["enemy"]["pets"].as_array().unwrap();
+        assert_eq!(&pets[..6], original.as_array().unwrap());
+        assert_eq!(pets.len(), 8);
+        assert_eq!(pets[6]["currentHp"], 7);
+        assert_eq!(pets[6]["skills"][0]["pp"], "4/5");
+        assert_eq!(pets[7]["currentHp"], 92);
+        assert!(state.observe("2422", &json!({"ss":"-1","xx":"2#10"}), me));
+        assert_eq!(state.snapshot()["enemy"]["pets"], original);
+        assert_eq!(state.snapshot()["own"]["pets"], json!([allies[0]]));
+        state.observe("2404", &json!({}), me);
+        assert!(!state.observe("2437", &first, me));
+        assert!(state.snapshot()["enemy"].is_null());
+        assert!(state.snapshot()["own"].is_null());
+    }
+
+    #[test]
+    fn own_party_is_available_before_enemy_and_tracks_switches_independently() {
+        let mut state = BattleState::default();
+        let me = Some(1);
+        state.observe("2303", &side(1, json!([pet(10), pet(11)])), me);
+        let snap = state.snapshot();
+        assert!(snap["enemy"].is_null());
+        assert_eq!(snap["own"]["pets"].as_array().unwrap().len(), 2);
+        let open = json!({"pmmList":[at_slot(1,0,pet(10)),at_slot(2,11,pet(10))]});
+        state.observe("2401", &open, me);
+        let enemy = state.snapshot()["enemy"].clone();
+        let mut switch = at_slot(1, 0, json!({"pmSView":{"uqi":11,"c0":55}}));
+        switch["battleView"]["oldPM"] = json!({"pmSView":{"uqi":10,"c0":8}});
+        state.observe("2413", &switch, me);
+        let snap = state.snapshot();
+        let pets = &snap["own"]["pets"];
+        assert_eq!(pets[0]["currentHp"], 8);
+        assert!(pets[0]["slotId"].is_null());
+        assert_eq!(pets[1]["slotId"], 0);
+        assert_eq!(pets[1]["currentHp"], 55);
+        assert_eq!(pets[1]["loadout"]["equipment"]["state"], "known");
+        assert_eq!(snap["enemy"], enemy);
+    }
+
+    #[test]
+    fn mid_battle_summon_and_slot_reuse_do_not_inherit_another_units_skills() {
+        let mut state = BattleState::default();
+        let mut summon = at_slot(-3, 9, pet(30));
+        summon["battleView"]["mmId"] = json!(2);
+        let pair = json!({"pmmList":[summon,at_slot(1,0,pet(10)),at_slot(2,11,pet(20))]});
+        assert!(state.observe("2437", &pair, Some(1)));
+        assert_eq!(
+            state.snapshot()["enemy"]["pets"][1]["skills"][0]["pp"],
+            "4/5"
+        );
+        let mut next = at_slot(-4, 9, json!({"pmSView":{"uqi":30,"c0":15}}));
+        next["battleView"]["mmId"] = json!(2);
+        state.observe("2432", &next, Some(1));
+        let snap = state.snapshot();
+        let pets = snap["enemy"]["pets"].as_array().unwrap();
+        assert_eq!(pets.len(), 2);
+        assert_eq!(pets[1]["currentHp"], 15);
+        assert_eq!(pets[1]["skills"], json!([]));
+        state.observe("2401", &at_slot(2, 11, pet(21)), Some(1));
+        assert_eq!(
+            state.snapshot()["enemy"]["pets"].as_array().unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn additional_owners_in_action_do_not_hide_the_opponent() {
+        let mut state = BattleState::default();
+        let me = Some(1);
+        let own = at_slot(1, 0, pet(10));
+        let enemy = at_slot(2, 11, pet(20));
+        state.observe("2401", &json!({"pmmList":[own,enemy]}), me);
+        let extra =
+            json!({"pmmList":[at_slot(-4,3,pet(30)),at_slot(-5,8,pet(40)),at_slot(-6,7,pet(50))]});
+        state.observe("2411", &extra, me);
+        let snap = state.snapshot();
+        let pets = snap["enemy"]["pets"].as_array().unwrap();
+        assert_eq!(pets.len(), 3);
+        assert_eq!(pets[0]["uqi"], 20);
+        assert_eq!(pets[1]["uqi"], 50);
+        assert_eq!(pets[2]["uqi"], 40);
+        state.observe(
+            "2423",
+            &at_slot(-5, 8, json!({"pmSView":{"uqi":40,"c0":0}})),
+            me,
+        );
+        assert_eq!(
+            state.snapshot()["enemy"]["pets"].as_array().unwrap().len(),
+            2
+        );
     }
 
     #[test]
