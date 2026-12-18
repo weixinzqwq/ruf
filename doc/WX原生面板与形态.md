@@ -281,6 +281,30 @@ cargo check @opts -j 4 -p ruffle_desktop --bin ruffle_desktop
 
 回放 PID 21332 的普通 PVE 日志，16 个战中检查点均保留己方六只亚比，核对了出场位置、血量和两次换宠（5856 → 5317 → 5564）。退场后两边清空。Edge 离线回归覆盖己方等待、召唤退场、血量刷新、配置视图切换及换会话复位。
 
+### 战斗六维字段
+
+2026 年 12 月 18 日的接收日志中，`2303` 加入战斗回包在 `param.pmmList[].battleView.pmList[].pmSView` 携带六维字符串。官方 `petfightnew~2026121050380262.swf` 的 `mmo.petfightnew.PetFightService.onJoinBattle` 把 `pmmList` 条目交给接口库的 `PlayerBattleInfo.parseInfo`。后者逐个调用 `PetBriefInfo.parseInfo`，取出 `pmSView` 交给 `parseSubInfo`。
+
+真正拆分 `ea` 的方法位于官方 `library/interfaces`（本地原件 `interfaces~2026121050380262.swf`）的 `mmo.interfaces.pet.data.PetBriefInfo.parseAbilities`。方法按 `ABILITY_KEYS` 读取 `ea0` 生命、`ea1` 攻击、`ea2` 防御、`ea3` 特攻、`ea4` 特防、`ea5` 速度。每项按 `#` 拆成以下 11 段，并累加到对应的 `_max` 属性。
+
+| 段位 | 代码字段 | 含义 |
+| --- | --- | --- |
+| 1 | `_base` | 基础能力 |
+| 2 | `_apend` | 附加能力，背包「装备」栏读取此段 |
+| 3 | `_geniusExtraAppend` | 天赋加成 |
+| 4 | `_studyExtraAppend` | 学习力加成 |
+| 5 | `_eqpExtraAppend` | 装备额外加成 |
+| 6 | `_characterExtraAppend` | 性格加成 |
+| 7 | `_astralSpiritExtraAppend` | 星灵加成 |
+| 8 | `_xinghuiPetExtraAppend` | 星辉亚比额外加成 |
+| 9 | `_godcardExtraAppend` | 神兵加成 |
+| 10 | `_hkAppend` | 魂卡加成，光启亚比的界面显示为「光启」 |
+| 11 | `_toteAppend` | 魂器加成 |
+
+第 2、7、9、10、11 段的界面取值可对照官方 `newpetpackage~2026111953323155.swf` 的 `mmo.petpackage.panel.inclusion.petdetailinfo.PetDetailAbility`。额外装备字段和「装备」栏分别对应第 5 段和第 2 段，解析器会分别计入。
+
+「星冕-愚者」样本的六维合计依次为 61,346、2,813、5,048、34,479、5,075、6,708。战斗血量由 `c0`（当前）及 `s0`（上限）提供。该 `2303` 样本两者均为 67,509，后续 `2413` 换宠包中两者均为 72,009，`ea0` 的分段值保持一致。[本地面板取值](../src/optimization/engine/desktop/src/wx_features/battle_state.rs)
+
 ### 战中新增单位与退场
 
 2026 年 12 月 17 日修复「透视」在技能召唤后整页回到等待状态的问题。原先未处理 `2432`、`2437`，后续技能或结算包里额外的 `pmmId` 又被当成新参战者，导致单人对战无法确定唯一对手。现在[战况合并](../src/optimization/engine/desktop/src/wx_features/battle_state.rs)和[收包审计](../src/optimization/engine/desktop/src/wx_features/network.rs)共用战斗消息清单。
