@@ -274,7 +274,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
   </article>
   <article class="card">
     <div class="row between"><h2>通用阵容</h2><button class="btn" id="template-save" disabled>保存通用阵容</button></div>
-    <p class="hint">用上方方案名称另存当前背包。同一运行包内可跨账号使用。预览只读取数据，不换宠、不拆装备。</p>
+    <p class="hint">用上方方案名称另存当前背包。同一运行包内可跨账号使用。按品种 ID 搜索，优先装备一致，其次战力最高。可手动改选，不换宠、不拆装备。</p>
     <div class="row"><label class="field">本机模板<select id="templates"></select></label>
       <button class="btn" id="template-preview" disabled>跨账号匹配预览</button></div>
     <p class="hint" id="template-summary" role="status"></p>
@@ -553,7 +553,7 @@ function scanRows() {
   }));
 }
 function showScan(state) {
-  const id=state?.inspectionId;
+  const id=state?.targeted ? null : state?.inspectionId;
   if(!id) {
     scanId=null; scanPets=[]; scanItems=[]; $("scan-report").hidden=true;
     $("scan-list").replaceChildren(); $("scan-summary").textContent="";
@@ -633,13 +633,13 @@ function showTemplate(state) {
     function line(text,tag="p") {
       const node=document.createElement(tag); node.textContent=text; box.append(node);
     }
-    line((i+1)+" · 品种 "+r.race+" · "+(!r.options.length?"缺少亚比":!r.selected?"请选择个体":r.issues?"需复核":"已匹配"),"strong");
+    line((i+1)+" · 品种 "+r.race+" · "+(!r.options.length?"按 ID 未找到，请用只读检查核对":!r.selected?"请选择个体":r.issues?"需复核":"已匹配"),"strong");
     if(r.shortage && r.options.length) line("该品种的个体数不足以覆盖全部位置");
     if(r.options.length) {
       const picker=document.createElement("select"); picker.style.width="100%";
       picker.setAttribute("aria-label","位置 "+(i+1)+" 的亚比");
       if(r.options.length>1 || r.shortage || preview.rows.filter(v=>v.race===r.race).length>1)
-        picker.add(new Option("请选择个体","0"));
+        picker.add(new Option(r.suggested && preview.rows.filter(v=>v.race===r.race).length===1?"自动推荐":"请选择个体","0"));
       for(const o of r.options) {
         const opt=new Option(o.text,String(o.id));
         opt.disabled=preview.rows.some((other,j)=>i!==j && other.selected===o.id);
@@ -656,6 +656,10 @@ function showTemplate(state) {
       const selected=r.options.find(o=>o.id===r.selected);
       if(selected) line("当前 · "+selected.text);
     }
+    if(r.equipment?.length) line("模板装备类型 "+r.equipment.join(" / "));
+    if(r.options.length>1) line(r.suggested?
+      "推荐个体 "+r.suggested+(r.gearMatch?" · 装备一致，优先同装备中战力最高者":" · 战力最高"):
+      "战力并列或资料不足，请手动选择");
     line("目标魂卡 "+slots(r.cards)+" · 晶钥 "+slots(r.keys));
     if(r.goals) r.goals.forEach((g,j)=>line("目标魂器 "+(j+1)+" · "+(g?
       g.ti+" ["+rolls(g.rws)+"]"+(g.ss||g.sws.length?" 赛季 "+(g.sid??"?")+" ["+rolls(g.sws)+"]":"")+
@@ -706,7 +710,7 @@ async function readLineup() {
   if(!cap("lineups.read")){showLineup(null);return;}
   const id=++lineupQuery,version=sessionVersion;
   let state=await command("lineups.read");
-  if(id===lineupQuery && version===sessionVersion && state?.inspectionId && state.inspectionId!==scanId)
+  if(id===lineupQuery && version===sessionVersion && !state?.targeted && state?.inspectionId && state.inspectionId!==scanId)
     state=await command("lineups.read",{report:true});
   if(id===lineupQuery && version===sessionVersion) showLineup(state);
 }

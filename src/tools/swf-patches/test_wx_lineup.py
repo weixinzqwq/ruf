@@ -31,8 +31,9 @@ def run(candidate, runner, work):
 inventory ready 2
 stop inspecting failed
 duplicate failed true
-scan ready 4 2 0 2
+scan ready true true 1-10-1,1-19-1,4-10-1,4-10-2,4-19-1
 preview 4 背包 33 1 1 98
+rank 5111 5001 21,32
 readonly 0 0 0 0
 capture ready test 2
 verified snapshot 111 true

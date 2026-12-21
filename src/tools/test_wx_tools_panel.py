@@ -172,9 +172,9 @@ class Fixture:
                 else:
                     if args["action"] == "choose":
                         assert args["choices"] == [82] and args["token"] == "preview-1"
-                    selected = args.get("choices", [0])[0]
+                    selected = args.get("choices", [81])[0]
                     self.preview = {"name": self.template, "token": "preview-1", "blocked": int(not selected),
-                        "rows": [{"race": 17, "selected": selected, "options": [{"id": 81,"text":"第一只"},{"id":82,"text":"第二只"}],
+                        "rows": [{"race": 17, "selected": selected, "equipment": [21,32], "suggested": 81, "gearMatch": True, "options": [{"id": 81,"text":"第一只"},{"id":82,"text":"第二只"}],
                         "cards":[1,0,0,0,0], "keys":None, "goals":[None,{"ti":12,"rws":[{"id":2,"lv":6}]*2,"ss":False,"sws":[]}],
                         "notes":["魂卡数量满足"] if selected else []}]}
             if command == "lineups.inspect":
@@ -185,6 +185,7 @@ class Fixture:
                 if hasattr(self,"template"):
                     state["templates"] = [self.template]
                     state["preview"] = getattr(self, "preview", None)
+                    state["targeted"] = bool(state["preview"])
                 if args.get("report"):
                     state["inspection"] = {"stores": [{"name": name, "pages": 1, "count": 1,
                         "rows": [{"petId": 81, "raceId": 18, "name": "仓库亚比"}]}
@@ -880,7 +881,11 @@ def main():
         expect(page.locator("#templates")).to_have_value("跨号")
         page.locator("#template-preview").click()
         expect(page.locator("#template-rows")).to_contain_text("2×6/2×6")
+        expect(page.locator("#template-rows")).to_contain_text("推荐个体 81 · 装备一致")
+        expect(page.locator("#template-rows select")).to_have_value("81")
+        expect(page.locator("#scan-report")).to_be_hidden()
         page.locator("#template-rows select").select_option("82")
+        expect(page.locator("#template-rows select")).to_have_value("82")
         expect(page.locator("#template-rows")).to_contain_text("魂卡数量满足")
         expect(page.locator("#template-summary")).to_contain_text("0 个需处理")
         assert not any(c in ("lineups.save", "lineups.restore") for c, _, _ in fixture.calls[start:])

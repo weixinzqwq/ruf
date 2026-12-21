@@ -77,7 +77,8 @@ package aola.tools {
                 sections:canEdit ? available() : [],canSave:canEdit && !plan};
             if(canEdit && report) {
                 result.inspectionId=revision;
-                if(token=="report") result.inspection={items:report.items,stores:report.stores,tt:report.tt};
+                if(report.targeted) result.targeted=true;
+                if(token=="report" && !report.targeted) result.inspection={items:report.items,stores:report.stores,tt:report.tt};
                 if(token && token==captureId && report.matchData) result.matchData=report.matchData;
             }
             if(token && token==captureId && canEdit && stage=="ready") result.captured=captured;
@@ -150,6 +151,7 @@ package aola.tools {
                 refresh(function():void {
                     plan.before=JSON.stringify(bag);
                     plan.firstTT=JSON.stringify(plan.tt);
+                    plan.firstEquip=JSON.stringify(plan.equipment);
                     readInventory(function(items:Array):void {
                         plan.items=items;
                         if(plan.inventoryOnly) completeScan();
@@ -187,16 +189,19 @@ package aola.tools {
         }
         private static function startStore(retry:Boolean):void {
             var index:int=plan.stores.length;
-            plan.part={name:stores[index],loc:index==3?19:10,page:1,rows:[],seen:{},retry:retry};
+            var keyword:String=plan.races ? plan.races[int(index/2)] : null;
+            var loc:int=plan.races ? (index%2==0?10:19) : (index==3?19:10);
+            var label:String=plan.races ? (loc==10?"普通":"展示") : stores[index];
+            plan.part={name:label,loc:loc,keyword:keyword,page:1,rows:[],seen:{},retry:retry};
             requestPage();
         }
         private static function requestPage():void {
             var p:Object=plan.part;
-            var elite:Boolean=plan.stores.length==1;
-            message=(p.retry?"重新核对":"读取")+p.name+"仓 · 第 "+p.page+(p.pages?" / "+p.pages:"")+" 页 · 已读 "+p.rows.length+" 只";
+            var elite:Boolean=!plan.races && plan.stores.length==1;
+            message=(p.retry?"重新核对":"读取")+p.name+"仓"+(p.keyword?" · 品种 "+p.keyword:"")+" · 第 "+p.page+(p.pages?" / "+p.pages:"")+" 页 · 已读 "+p.rows.length+" 只";
             listen("RSPN_QUERY_PM_IN_LOCATION",receivePage);
             emitter.sendXtMessage("PocketMonsterExtension","1226",{loc:p.loc,page:p.page,order:1,asc:false,
-                pmTypes:elite?[-1]:[-2],kw:null,race:[],stars:[plan.stores.length==2?"GQ":""],
+                pmTypes:elite?[-1]:[-2],kw:p.keyword,race:[],stars:[!plan.races && plan.stores.length==2?"GQ":""],
                 sys:"",nsk:false,elitePM:elite?1:0,label:[-1,-1,-1]});
         }
         private static function receivePage(data:Object):void {
@@ -212,6 +217,8 @@ package aola.tools {
                 p.seen[uid]=true;
                 p.rows.push({petId:uid,raceId:id(row.r,1),name:String(row.nm || ""),level:row.lv});
             }
+            if(p.keyword && p.page==1 && pages>1 && !p.rows.some(function(r:Object,...rest):Boolean { return String(r.raceId)==p.keyword; }))
+                throw new Error("搜索首屏未命中品种 "+p.keyword+"，请用只读检查核对仓库");
             if(p.rows.length>count || (p.page==pages && p.rows.length!=count)) bad=true;
             if(bad && p.retry) throw new Error(message+"，数量变化或重复，检索不完整");
             // Pace requests and keep cancellation effective between replies.
@@ -224,7 +231,7 @@ package aola.tools {
                     if(p.page<p.pages) { ++p.page; requestPage(); return; }
                     delete p.seen;
                     plan.stores.push(p);
-                    if(plan.stores.length<stores.length) startStore(false);
+                    if(plan.stores.length<(plan.races?plan.races.length*2:stores.length)) startStore(false);
                     else if(plan.races) collectCandidates();
                     else completeScan();
                 } catch(e:Error) { finish("failed",e.message); }
@@ -246,7 +253,7 @@ package aola.tools {
             };
             for each(var pet:Object in bag.pets) add(pet,"背包");
             for each(var store:Object in plan.stores)
-                for each(var row:Object in store.rows) add(row,store.name);
+                for each(var row:Object in store.rows) if(String(row.raceId)==store.keyword) add(row,store.name);
             plan.candidates=candidates;
             message="正在核对魂卡库存";
             materials("cards").getMyHKData(guarded(function(data:Object):void {
@@ -279,11 +286,15 @@ package aola.tools {
                 },advance));
             };
             c.detail=lookup(c.petId);
-            if(c.detail) { bindings(); return; }
+            if(c.detail) {
+                rankInfo(c,plan.bagRows[c.petId]);
+                bindings(); return;
+            }
             listen("RSPN_VIEW_SINGLE_PM",function(data:Object):void {
                 var v:Object=data.pm.pmPView || data.pm.pmSView;
                 if(id(v.m,1)!=plan.ownerPlayerId || id(v.r,1)!=c.raceId) throw new Error("仓库候选归属或品种不一致");
                 if(v.pcp is String) c.detail=parseBag([data.pm]).pets[0];
+                rankInfo(c,data.pm);
                 bindings();
             },function(data:Object):Boolean {
                 var v:Object=data && data.pm ? data.pm.pmPView || data.pm.pmSView : null;
@@ -291,14 +302,37 @@ package aola.tools {
             },advance);
             petClient().viewSinglePM(c.petId);
         }
+        private static function equipment(row:Object):Array {
+            if(!(row.eqp is Array)) return null;
+            var types:Array=[];
+            for each(var item:Object in row.eqp) {
+                if(!item) continue;
+                var type:int=int(String(item.eq).split(",")[1]);
+                if(type<=0) return null;
+                types.push(type);
+            }
+            return types.sort(Array.NUMERIC);
+        }
+        private static function rankInfo(c:Object,row:Object):void {
+            c.equipment=equipment(row);
+            try {
+                var brief:Class=getDefinitionByName("mmo.interfaces.pet.data.PetBriefInfo") as Class;
+                var info:Object=new brief();
+                info.parseInfo(row);
+                var services:Object=getDefinitionByName("mmo.interfaces.ServiceContainer");
+                var service:Object=services.getService(getDefinitionByName("mmo.interfaces.pet.data.IPetBattleEffDataService"));
+                var power:int=service.getPetBattleEffectiveness(info);
+                if(power>0) c.power=power;
+            } catch(ignored:Error) { /* Keep missing power unknown. */ }
+        }
         private static function completeScan():void {
             message="正在复核背包和魂器";
             refresh(function():void {
-                if(plan.before!=JSON.stringify(bag) || plan.firstTT!=JSON.stringify(plan.tt)) throw new Error("检查期间背包发生变化，请重新检查");
+                if(plan.before!=JSON.stringify(bag) || plan.firstTT!=JSON.stringify(plan.tt) || plan.firstEquip!=JSON.stringify(plan.equipment)) throw new Error("检查期间背包发生变化，请重新检查");
                 readInventory(function(items:Array):void {
                     if(JSON.stringify(items)!=JSON.stringify(plan.items)) throw new Error("检查期间魂器发生变化，请重新检查");
-                    report={stores:plan.stores,items:items,tt:plan.tt};
-                    if(captureId) report.matchData={items:items,tt:plan.tt,candidates:plan.candidates,cards:plan.cards};
+                    report={stores:plan.stores,items:items,tt:plan.tt,targeted:plan.races!=null};
+                    if(captureId) report.matchData={items:items,tt:plan.tt,equipment:plan.equipment,candidates:plan.candidates,cards:plan.cards};
                     ++revision;
                     finish("ready","只读检查完成，结果为本次快照");
                 });
@@ -380,10 +414,11 @@ package aola.tools {
                 if (ordered.length!=data.pmList.length) throw new Error("背包排序与服务器的实例资料不符");
                 bag=parseBag(ordered);
                 if(stage=="inspecting") {
-                    plan.tt={}; plan.levels={};
+                    plan.tt={}; plan.levels={}; plan.equipment={}; plan.bagRows=indexed;
                     for each(var entry:Object in ordered) {
                         var view:Object=entry.pmPView || entry.pmSView;
                         plan.levels[view.i]=view.lv;
+                        if(captureId) plan.equipment[view.i]=equipment(entry);
                         var config:XML=new XML(view.pcp);
                         if(config.@tt.length()) plan.tt[view.i]=String(config.@tt);
                     }

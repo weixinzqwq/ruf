@@ -30,9 +30,10 @@ package {
                 inspect("all","preview-1","1,4");
                 setTimeout(function():void {
                     var result:Object=JSON.parse(ExternalInterface.callbacks.aolaLineupRead("report"));
-                    trace("scan",result.stage,result.inspection.stores.length,result.inspection.stores[0].rows.length,result.inspection.stores[1].rows.length,result.inspection.items[0].sws[0].lv);
+                    trace("scan",result.stage,result.targeted,result.inspection==null,SocketClient.instance.queries.join(","));
                     var match:Object=JSON.parse(ExternalInterface.callbacks.aolaLineupRead("preview-1")).matchData;
                     trace("preview",match.candidates.length,match.candidates[0].source,match.candidates[1].bound[0],match.candidates[2].detail.petId,match.cards["11"],match.items[0].ui);
+                    trace("rank",match.candidates[0].power,match.candidates[2].power,match.equipment["111"].join(","));
                     trace("readonly",pet.writes,HKClient.writes,ToteClient.writes,CrystalKeyClient.writes);
                     pet.reads=0;
                     checkRestore(helper,pet,read,restore);
@@ -107,8 +108,17 @@ package mmo.framework.comm {
     public class SocketClient extends EventDispatcher {
         public static var instance:SocketClient=new SocketClient();
         public var bad:Boolean;
+        public var queries:Array=[];
         public function sendXtMessage(ext:String,cmd:String,q:Object):void {
             if(ext!="PocketMonsterExtension" || cmd!="1226") throw new Error("unexpected command");
+            if(q.kw!=null) {
+                queries.push(q.kw+"-"+q.loc+"-"+q.page);
+                var hit:Boolean=q.kw=="4" && q.loc==10;
+                var found:Array=hit?[{i:q.page,r:4,nm:"test",lv:10}]:[];
+                if(q.kw=="1" && q.loc==10) found.push({i:9,r:14,nm:"other",lv:9});
+                dispatchEvent(new Response(cmd,{loc:q.loc,page:q.page,storageList:found,totalCount:hit?2:found.length,totalPage:hit?2:found.length}));
+                return;
+            }
             var normal:Boolean=q.loc==10 && !q.elitePM && q.stars[0]=="";
             var rows:Array=q.elitePM?[]:[{i:bad?1:q.page,r:4,nm:"test",lv:10}];
             dispatchEvent(new Response(cmd,{loc:q.loc,page:q.page,storageList:rows,totalCount:normal?2:rows.length,totalPage:normal?2:rows.length}));
@@ -127,7 +137,7 @@ package mmo.framework.comm {
             for each(var i:int in ids) {
                 var pcp:String=i==222 ? '<p soc="0:'+cards+'#0:0#0:0#0:0#0:0" tt="'+art+'|77;22;x" ctk="'+key+'_0"/>' :
                     i==333 ? '<p soc="0:0#0:0#0:0#0:0#0:0" ctk="0_0"/>' : '<p/>';
-                out.push({pmSView:{i:i,r:1,m:700,nm:"pet",pcp:pcp}});
+                out.push({eqp:[{eq:"991,32"},{eq:"117,21"}],pmSView:{i:i,r:1,m:700,nm:"pet",pcp:pcp}});
             }
             return out;
         }
@@ -166,6 +176,23 @@ package mmo.framework.comm.material {
         public static function getBindData(id:int,cb:Function):void{cb({r:1,ids:[33]});}
         public static function equipBindKey(id:int,slot:int,key:int,cb:Function):void{
             ++writes;if(change)PetClient.instance.key=key;cb({r:1});
+        }
+    }
+}
+
+package mmo.interfaces.pet.data {
+    public class PetBriefInfo {
+        public var id:int;
+        public function parseInfo(row:Object):void { id=(row.pmPView || row.pmSView).i; }
+    }
+}
+package mmo.interfaces.pet.data {
+    public interface IPetBattleEffDataService {}
+}
+package mmo.interfaces {
+    public class ServiceContainer {
+        public static function getService(type:Object):Object {
+            return {getPetBattleEffectiveness:function(info:Object):int { return 5000+info.id; }};
         }
     }
 }
