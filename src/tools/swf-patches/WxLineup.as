@@ -4,6 +4,7 @@ package aola.tools {
     import flash.external.ExternalInterface;
     import flash.utils.clearTimeout;
     import flash.utils.getDefinitionByName;
+    import flash.utils.getQualifiedClassName;
     import flash.utils.setTimeout;
 
     public final class WxLineup {
@@ -29,6 +30,7 @@ package aola.tools {
                 panel.addEventListener(Event.REMOVED_FROM_STAGE, removed);
                 try {
                     ExternalInterface.addCallback("aolaLineupRead", readState);
+                    ExternalInterface.addCallback("aolaLineupInspect", inspect);
                     ExternalInterface.addCallback("aolaLineupCapture", capture);
                     ExternalInterface.addCallback("aolaLineupRestore", restore);
                 } catch (ignored:Error) { unbind(owner); return; }
@@ -36,17 +38,19 @@ package aola.tools {
             try {
                 var latest:Object = parseBag(rows);
                 if (plan && latest.ownerPlayerId != plan.ownerPlayerId) finish("failed","当前背包所属角色已变更");
+                if (report && JSON.stringify(latest)!=JSON.stringify(bag)) report=null;
                 bag = latest;
-            } catch (e:Error) { bag = null; finish("failed",e.message); }
+            } catch (e:Error) { report=null; bag = null; finish("failed",e.message); }
         }
         private static function removed(e:Event):void { if (e.target === panel) unbind(panel); }
         public static function unbind(owner:DisplayObject):void {
             if (!panel || owner !== panel) return;
             finish("ready","");
             panel.removeEventListener(Event.REMOVED_FROM_STAGE, removed);
-            panel = null; bag = null; captured=null; captureId="";
+            report=null; panel = null; bag = null; captured=null; captureId="";
             try {
                 ExternalInterface.addCallback("aolaLineupRead",null);
+                ExternalInterface.addCallback("aolaLineupInspect",null);
                 ExternalInterface.addCallback("aolaLineupCapture",null);
                 ExternalInterface.addCallback("aolaLineupRestore",null);
             } catch (ignored:Error) {}
@@ -71,6 +75,10 @@ package aola.tools {
             var canEdit:Boolean = permitted();
             var result:Object={current:bag,stage:canEdit ? stage : "unavailable",message:message,captureId:captureId,
                 sections:canEdit ? available() : [],canSave:canEdit && !plan};
+            if(canEdit && report) {
+                result.inspectionId=revision;
+                if(token=="report") result.inspection=report;
+            }
             if(token && token==captureId && canEdit && stage=="ready") result.captured=captured;
             return JSON.stringify(result);
         }
@@ -119,9 +127,121 @@ package aola.tools {
             }
             return {ownerPlayerId:owner,pets:pets};
         }
+        // Read-only inventory and warehouse inspection. Only expose the large report on demand.
+        private static const stores:Array=["普通","精英","GQ","展示"];
+        private static var report:Object;
+        private static var revision:uint;
+        private static var watchStage:DisplayObject;
+
+        private static function inspect(action:String):String {
+            if (action=="stop") {
+                if (stage=="inspecting") finish("failed","已停止检查，未完成的结果已丢弃");
+                return readState();
+            }
+            if (plan || !permitted()) return readState();
+            report=null;
+            stage="inspecting"; message="正在读取背包和魂器";
+            plan={ownerPlayerId:bag.ownerPlayerId,stores:[],inventoryOnly:action=="inventory"};
+            watchStage=panel.stage;
+            watchStage.addEventListener(Event.ADDED_TO_STAGE,watchWarehouse,true);
+            try {
+                refresh(function():void {
+                    plan.before=JSON.stringify(bag);
+                    plan.firstTT=JSON.stringify(plan.tt);
+                    readInventory(function(items:Array):void {
+                        plan.items=items;
+                        if(plan.inventoryOnly) completeScan();
+                        else startStore(false);
+                    });
+                });
+            } catch(e:Error) { finish("failed",e.message); }
+            return readState();
+        }
+        private static function watchWarehouse(e:Event):void {
+            if (getQualifiedClassName(e.target)=="mmo.petwarehouse.panel::PetWareHousePanel")
+                finish("failed","仓库已打开，请关闭仓库后重新检查");
+        }
+        private static function readInventory(next:Function):void {
+            materials("artifacts").getMyData(guarded(function(data:Object):void {
+                if(!data || !(data.utl is Array)) throw new Error("未收到魂器库存");
+                var seen:Object={}, items:Array=[];
+                for each(var x:Object in data.utl) {
+                    var ui:Number=id(x.ui,1);
+                    if(seen[ui] || !(x.rws is Array) || (x.sws!=null && !(x.sws is Array)))
+                        throw new Error("魂器编号重复或词条格式异常");
+                    seen[ui]=true;
+                    var item:Object={ui:ui,ti:id(x.ti,1),pi:int(x.pi),ri:x.ri,tc:x.tc,lk:x.lk,ry:x.ry,
+                        ss:x.ss,sid:x.sid,rws:x.rws,sws:x.sws || []};
+                    for each(var attr:Object in item.rws.concat(item.sws)) {
+                        id(attr.id); id(attr.lv);
+                    }
+                    for each(var key:String in ["awk","akws","akps","akc","aklc","akq","akt"])
+                        if(x.hasOwnProperty(key)) item[key]=x[key];
+                    items.push(item);
+                }
+                items.sortOn("ui",Array.NUMERIC);
+                next(items);
+            }));
+        }
+        private static function startStore(retry:Boolean):void {
+            var index:int=plan.stores.length;
+            plan.part={name:stores[index],loc:index==3?19:10,page:1,rows:[],seen:{},retry:retry};
+            requestPage();
+        }
+        private static function requestPage():void {
+            var p:Object=plan.part;
+            var elite:Boolean=plan.stores.length==1;
+            message=(p.retry?"重新核对":"读取")+p.name+"仓 · 第 "+p.page+(p.pages?" / "+p.pages:"")+" 页 · 已读 "+p.rows.length+" 只";
+            listen("RSPN_QUERY_PM_IN_LOCATION",receivePage);
+            emitter.sendXtMessage("PocketMonsterExtension","1226",{loc:p.loc,page:p.page,order:1,asc:false,
+                pmTypes:elite?[-1]:[-2],kw:null,race:[],stars:[plan.stores.length==2?"GQ":""],
+                sys:"",nsk:false,elitePM:elite?1:0,label:[-1,-1,-1]});
+        }
+        private static function receivePage(data:Object):void {
+            var p:Object=plan.part;
+            if(!data || data.loc!=p.loc || data.page!=p.page || !(data.storageList is Array))
+                throw new Error(message+"，回包不匹配，请避免同时翻页");
+            var count:Number=id(data.totalCount), pages:Number=Math.max(1,id(data.totalPage));
+            if(p.page==1) { p.count=count; p.pages=pages; }
+            var bad:Boolean=count!=p.count || pages!=p.pages || (count>0 && !data.storageList.length);
+            for each(var row:Object in data.storageList) {
+                var uid:Number=id(row.i,1);
+                if(p.seen[uid]) bad=true;
+                p.seen[uid]=true;
+                p.rows.push({petId:uid,raceId:id(row.r,1),name:String(row.nm || ""),level:row.lv});
+            }
+            if(p.rows.length>count || (p.page==pages && p.rows.length!=count)) bad=true;
+            if(bad && p.retry) throw new Error(message+"，数量变化或重复，检索不完整");
+            // Pace requests and keep cancellation effective between replies.
+            var token:uint=serial;
+            timer=setTimeout(function():void {
+                if(token!=serial || !plan) return;
+                try {
+                    if(!permitted() || bag.ownerPlayerId!=plan.ownerPlayerId) throw new Error("检查期间角色或战斗状态改变");
+                    if(bad) { startStore(true); return; }
+                    if(p.page<p.pages) { ++p.page; requestPage(); return; }
+                    delete p.seen;
+                    plan.stores.push(p);
+                    if(plan.stores.length<stores.length) startStore(false);
+                    else completeScan();
+                } catch(e:Error) { finish("failed",e.message); }
+            },300);
+        }
+        private static function completeScan():void {
+            message="正在复核背包和魂器";
+            refresh(function():void {
+                if(plan.before!=JSON.stringify(bag) || plan.firstTT!=JSON.stringify(plan.tt)) throw new Error("检查期间背包发生变化，请重新检查");
+                readInventory(function(items:Array):void {
+                    if(JSON.stringify(items)!=JSON.stringify(plan.items)) throw new Error("检查期间魂器发生变化，请重新检查");
+                    report={stores:plan.stores,items:items,tt:plan.tt};
+                    ++revision;
+                    finish("ready","只读检查完成，结果为本次快照");
+                });
+            });
+        }
         private static function capture(token:String):String {
             if(plan || !permitted()) return readState();
-            captureId=token; captured=null;
+            report=null; captureId=token; captured=null;
             plan={ownerPlayerId:bag.ownerPlayerId};stage="saving";message="正在核对两次背包读数";
             try {
                 refresh(function():void {
@@ -152,13 +272,15 @@ package aola.tools {
             listener=null; emitter=null;
         }
         private static function finish(next:String, text:String):void {
+            if(watchStage) watchStage.removeEventListener(Event.ADDED_TO_STAGE,watchWarehouse,true);
+            watchStage=null;
             disarm(); plan=null; stage=next; message=text;
         }
         private static function guarded(next:Function):Function {
             disarm();
             var token:uint=serial;
             timer=setTimeout(function():void {
-                if(token==serial) finish("failed","游戏回读超时，请重新打开背包核对后再试");
+                if(token==serial) finish("failed",stage=="inspecting"?message+"，回读超时，检索不完整":"游戏回读超时，请重新打开背包核对后再试");
             },8000);
             return function(data:Object):void {
                 if (serial!=token || !plan) return;
@@ -190,6 +312,14 @@ package aola.tools {
                 for each(var key:String in String(data.pms).split("#")) ordered.push(indexed[key]);
                 if (ordered.length!=data.pmList.length) throw new Error("背包排序与服务器的实例资料不符");
                 bag=parseBag(ordered);
+                if(stage=="inspecting") {
+                    plan.tt={};
+                    for each(var entry:Object in ordered) {
+                        var view:Object=entry.pmPView || entry.pmSView;
+                        var config:XML=new XML(view.pcp);
+                        if(config.@tt.length()) plan.tt[view.i]=String(config.@tt);
+                    }
+                }
                 if (bag.ownerPlayerId!=plan.ownerPlayerId) throw new Error("方案所属角色与当前账号不符");
                 next();
             });
@@ -202,7 +332,7 @@ package aola.tools {
                 var preset:Object=JSON.parse(raw);
                 if (preset.ownerPlayerId!=bag.ownerPlayerId || !(preset.pets is Array) || !preset.pets.length || preset.pets.length>6)
                     throw new Error("方案所属角色或名单无效");
-                captured=null; captureId=""; steps=0; plan=preset; section=part; stage="restoring"; message="正在核对背包和实例归属";
+                report=null; captured=null; captureId=""; steps=0; plan=preset; section=part; stage="restoring"; message="正在核对背包和实例归属";
                 refresh(function():void { verifyPets(0); });
             } catch(e:Error) { finish("failed",e.message); }
             return readState();

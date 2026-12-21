@@ -2,6 +2,8 @@ package {
     import flash.display.Sprite;
     import flash.events.Event;
     import flash.utils.getDefinitionByName;
+    import flash.utils.setTimeout;
+    import mmo.framework.comm.SocketClient;
     import probe.external.ExternalInterface;
     import mmo.framework.comm.PetClient;
     import mmo.framework.comm.material.HKClient;
@@ -17,6 +19,25 @@ package {
             var read:Function=function():Object{return JSON.parse(ExternalInterface.callbacks.aolaLineupRead());};
             var restore:Function=function(w:Object,k:String):Object{return JSON.parse(ExternalInterface.callbacks.aolaLineupRestore(JSON.stringify(w),k));};
             trace("initial",read().current.ownerPlayerId,read().current.pets.length,read().sections.join(","),read().canSave,pet.reads);
+            var inspect:Function=ExternalInterface.callbacks.aolaLineupInspect;
+            trace("inventory",JSON.parse(inspect("inventory")).stage,JSON.parse(ExternalInterface.callbacks.aolaLineupRead("report")).inspection.items[0].rws.length);
+            trace("stop",JSON.parse(inspect("all")).stage,JSON.parse(inspect("stop")).stage);
+            SocketClient.instance.bad=true;
+            inspect("all");
+            setTimeout(function():void {
+                trace("duplicate",read().stage,read().inspectionId==null);
+                SocketClient.instance.bad=false;
+                inspect("all");
+                setTimeout(function():void {
+                    var result:Object=JSON.parse(ExternalInterface.callbacks.aolaLineupRead("report"));
+                    trace("scan",result.stage,result.inspection.stores.length,result.inspection.stores[0].rows.length,result.inspection.stores[1].rows.length,result.inspection.items[0].sws[0].lv);
+                    trace("readonly",pet.writes,HKClient.writes,ToteClient.writes,CrystalKeyClient.writes);
+                    pet.reads=0;
+                    checkRestore(helper,pet,read,restore);
+                },2200);
+            },1300);
+        }
+        private function checkRestore(helper:Object,pet:PetClient,read:Function,restore:Function):void {
             var frozen:Object=JSON.parse(ExternalInterface.callbacks.aolaLineupCapture("test"));
             trace("capture",frozen.stage,frozen.captureId,pet.reads);
             var snap:Object=JSON.parse(ExternalInterface.callbacks.aolaLineupRead("test"));
@@ -80,11 +101,22 @@ package probe {
 }
 package mmo.framework.comm {
     import flash.events.EventDispatcher;
-    public class SocketClient {public static var instance:EventDispatcher=new EventDispatcher();}
+    import probe.Response;
+    public class SocketClient extends EventDispatcher {
+        public static var instance:SocketClient=new SocketClient();
+        public var bad:Boolean;
+        public function sendXtMessage(ext:String,cmd:String,q:Object):void {
+            if(ext!="PocketMonsterExtension" || cmd!="1226") throw new Error("unexpected command");
+            var normal:Boolean=q.loc==10 && !q.elitePM && q.stars[0]=="";
+            var rows:Array=q.elitePM?[]:[{i:bad?1:q.page,r:4,nm:"test",lv:10}];
+            dispatchEvent(new Response(cmd,{loc:q.loc,page:q.page,storageList:rows,totalCount:normal?2:rows.length,totalPage:normal?2:rows.length}));
+        }
+    }
 }
 package mmo.framework.comm {
     import probe.Response;
     public class PetClient {
+        public static const RSPN_QUERY_PM_IN_LOCATION:int=1226;
         public static const RSPN_VIEW_ALL_PM:String="bag", RSPN_VIEW_SINGLE_PM:String="pet", RSPN_SET_PM_BATTLE_LIST:String="order";
         public static var instance:PetClient=new PetClient();
         public var ids:Array=[111,222], reads:int=0,writes:int=0, key:int=0,cards:int=0,art:String="",otherOwner:int=800;
@@ -121,7 +153,7 @@ package mmo.framework.comm.material {
     import mmo.framework.comm.PetClient;
     public class ToteClient {
         public static var writes:int=0;
-        public static function getMyData(cb:Function):void{cb({utl:[{ui:98,ti:37}]});}
+        public static function getMyData(cb:Function):void{cb({utl:[{ui:98,ti:37,pi:222,ri:1,tc:5,lk:false,ry:false,ss:true,sid:3,rws:[{id:1,lv:6},{id:1,lv:6}],sws:[{id:7,lv:2}]}]});}
         public static function putOn(id:int,ui:int,cb:Function):void{++writes;PetClient.instance.art="98;37;x";cb({r:1});}
     }
 }

@@ -272,6 +272,18 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
     <label class="field">方案名称<input id="lineup-name" maxlength="64"></label>
     <button class="btn controls" id="lineup-save" disabled>保存当前阵容</button>
   </article>
+  <article class="card">
+    <div class="row between"><h2>只读检查</h2><button class="btn" id="scan-stop" hidden>停止</button></div>
+    <p class="hint">战外打开自己的背包，检查期间请勿切宠、打开仓库或更换魂器。结果仅保留在本次背包会话中。</p>
+    <div class="row"><button class="btn" id="scan-all" disabled>检查仓库和魂器</button><button class="btn" id="scan-items" disabled>只查魂器</button></div>
+    <div id="scan-report" hidden>
+      <p id="scan-summary" style="white-space:pre-line"></p>
+      <div class="filters"><label class="field">查看<select id="scan-kind"></select></label>
+      <label class="field">筛选<input id="scan-search" placeholder="名称、品种、个体或词条 ID"></label></div>
+      <div class="row between"><button class="btn" id="scan-prev">上一页</button><span id="scan-count"></span><button class="btn" id="scan-next">下一页</button></div>
+      <ol id="scan-list" style="overflow-wrap:anywhere"></ol>
+    </div>
+  </article>
   <article class="card"><h2>恢复方案</h2>
     <div class="filters"><label class="field">已保存的方案<select id="lineup-plans"></select></label>
     <label class="field">恢复项目<select id="lineup-section"></select></label></div>
@@ -513,14 +525,95 @@ function selectOptions(id, entries) {
   el.dataset.items=signature; el.replaceChildren(...entries.map(([value,title])=>new Option(title,value)));
   if(entries.some(([value])=>value===selected)) el.value=selected;
 }
+let scanId=null, scanPets=[], scanItems=[], scanPage=0;
+function scanRows() {
+  const kind=$("scan-kind").value, query=$("scan-search").value.trim().toLowerCase();
+  const rows=(kind==="魂器"?scanItems:scanPets).filter(r=>
+    (kind==="全部亚比" || kind==="魂器" || r.sources.includes(kind)) && r.text.toLowerCase().includes(query));
+  const pages=Math.max(1,Math.ceil(rows.length/20));
+  scanPage=Math.min(scanPage,pages-1);
+  $("scan-prev").disabled=!scanPage; $("scan-next").disabled=scanPage+1>=pages;
+  $("scan-count").textContent=rows.length+" 条 · "+(scanPage+1)+" / "+pages;
+  $("scan-list").start=scanPage*20+1;
+  $("scan-list").replaceChildren(...rows.slice(scanPage*20,scanPage*20+20).map(row=>{
+    const li=document.createElement("li"); li.textContent=row.text;
+    if(row.extra) {
+      const details=document.createElement("details"), title=document.createElement("summary");
+      title.textContent="扩展字段（含义待核对）"; details.append(title,document.createTextNode(row.extra)); li.append(details);
+    }
+    return li;
+  }));
+}
+function showScan(state) {
+  const id=state?.inspectionId;
+  if(!id) {
+    scanId=null; scanPets=[]; scanItems=[]; $("scan-report").hidden=true;
+    $("scan-list").replaceChildren(); $("scan-summary").textContent="";
+    return;
+  }
+  if(scanId===id || !state.inspection) return;
+  const {stores,items,tt}=state.inspection, pets=new Map(), lines=[];
+  function addPet(p,source) {
+    if(!pets.has(p.petId)) pets.set(p.petId,{...p,sources:[]});
+    pets.get(p.petId).sources.push(source);
+  }
+  for(const pet of state.current.pets) addPet(pet,"背包");
+  for(const s of stores) {
+    for(const p of s.rows) addPet(p,s.name);
+    lines.push(s.name+" "+s.rows.length+"/"+s.count+" 只 · "+s.pages+" 页"+(s.retry?"（重查）":""));
+  }
+  scanPets=Array.from(pets.values(),p=>({sources:p.sources,text:(p.name||"亚比")+" · 品种 "+p.raceId+" · 个体 "+p.petId+
+    (p.level!=null?" · Lv."+p.level:"")+" · "+p.sources.join(" / ")}));
+  if(stores.length) {
+    lines.unshift("背包与四个视图去重后 "+pets.size+" 只");
+    lines.push("普通仓以外的精英 / GQ / 展示个体数 "+stores.slice(1).map(s=>
+      s.rows.filter(p=>!pets.get(p.petId).sources.includes("普通")).length).join(" / "));
+  }
+  const inventory=new Map(items.map(x=>[x.ui,x])), worn=new Map();
+  let checked=0, missing=0;
+  for(const p of state.current.pets) {
+    const raw=tt[p.petId];
+    if(raw==null) {missing++;continue;}
+    for(const slot of raw.split("|").filter(Boolean)) {
+      const [ui,ti,values]=slot.split(";"), item=inventory.get(+ui);
+      worn.set(+ui,p.petId);
+      if(!item || item.ti!==+ti || item.pi!==p.petId) lines.push("归属或配置不一致 · 魂器 "+ui);
+      else if(item.rws.map(v=>v.id+":"+v.lv).join("#")!==values) lines.push("背包与库存词条不同 · 魂器 "+ui+" · 背包 "+values);
+      else checked++;
+    }
+  }
+  for(const x of items) if(tt[x.pi]!=null && worn.get(x.ui)!==x.pi) lines.push("背包未列出库存佩戴项 "+x.ui);
+  lines.push("魂器 "+items.length+" 件 · 已穿戴 "+items.filter(x=>x.pi>0).length+" · 回收 "+items.filter(x=>x.ry).length+
+    " · 赛季 "+items.filter(x=>x.ss).length,"背包一致 "+checked+" 件 · 未下发魂器字段 "+missing+" 只");
+  const attrs=a=>a.map(v=>v.id+":Lv."+v.lv+(v.lk?" 🔒":"")).join(" / ")||"无";
+  scanItems=items.map(x=>({
+    text:"配置 "+x.ti+" · 个体 "+x.ui+" · "+(x.pi>0?"佩戴者 "+(pets.get(x.pi)?.name||"")+" "+x.pi+"（品种 "+x.ri+"）":"空闲")+
+      (x.ry?" · 回收中":"")+(x.lk?" · 已锁":"")+" · 洗练 "+(x.tc??"未知")+" · 普通 "+attrs(x.rws)+
+      (x.ss||x.sws.length?" · 赛季 "+(x.sid??"未知")+" · "+attrs(x.sws):""),
+    extra:Object.keys(x).filter(k=>k.startsWith("ak")||k==="awk").map(k=>k+"="+JSON.stringify(x[k])).join(" ")
+  }));
+  $("scan-summary").textContent=lines.join("\n");
+  const options=stores.length?["全部亚比","背包",...stores.map(s=>s.name),"魂器"]:["魂器"];
+  selectOptions("scan-kind",options.map(x=>[x,x]));
+  $("scan-search").value=""; scanPage=0; scanRows(); scanId=id; $("scan-report").hidden=false;
+}
+$("scan-prev").onclick=()=>{scanPage--;scanRows();};
+$("scan-next").onclick=()=>{scanPage++;scanRows();};
+$("scan-search").oninput=$("scan-kind").onchange=()=>{scanPage=0;scanRows();};
+for(const [key,mode] of [["all","all"],["items","inventory"],["stop","stop"]])
+  $("scan-"+key).onclick=operation(()=>changeLineup("inspect",{mode}));
 function lineupButtons() {
-  const busy=lineupWriting || ["loading","saving","restoring"].includes(lineupState?.stage);
+  const scanning=lineupState?.stage==="inspecting";
+  const busy=lineupWriting || scanning || ["loading","saving","restoring"].includes(lineupState?.stage);
+  for(const key of ["all","items"]) setButton("scan-"+key,!busy && cap("lineups.inspect") && lineupState?.canSave===true);
+  $("scan-stop").hidden=!scanning; $("scan-stop").disabled=lineupWriting;
   setButton("lineup-read",!busy && cap("lineups.refresh") && Boolean(lineupState?.current));
   setButton("lineup-save",!busy && cap("lineups.save") && lineupState?.canSave===true && $("lineup-name").value.trim().length>0);
   setButton("lineup-restore",!busy && cap("lineups.restore") && Boolean($("lineup-plans").value && $("lineup-section").value));
 }
 function showLineup(state) {
   lineupState=state;
+  showScan(state);
   const pets=state?.current?.pets || [];
   $("lineup-pets").replaceChildren(...pets.map(pet=>{
     const row=document.createElement("li"); row.textContent=(pet.name || "亚比 "+pet.raceId)+" · 个体 "+pet.petId;
@@ -539,7 +632,10 @@ function showLineup(state) {
 async function readLineup() {
   if(lineupWriting) return;
   if(!cap("lineups.read")){showLineup(null);return;}
-  const id=++lineupQuery,version=sessionVersion,state=await command("lineups.read");
+  const id=++lineupQuery,version=sessionVersion;
+  let state=await command("lineups.read");
+  if(id===lineupQuery && version===sessionVersion && state?.inspectionId && state.inspectionId!==scanId)
+    state=await command("lineups.read",{report:true});
   if(id===lineupQuery && version===sessionVersion) showLineup(state);
 }
 async function changeLineup(action,payload) {

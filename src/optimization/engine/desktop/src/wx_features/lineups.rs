@@ -336,17 +336,21 @@ impl Lineups {
     ) -> Option<Result<Value, String>> {
         if !matches!(
             name,
-            "lineups.read" | "lineups.refresh" | "lineups.save" | "lineups.restore"
+            "lineups.read" | "lineups.inspect" | "lineups.refresh" | "lineups.save" | "lineups.restore"
         ) {
             return None;
         }
         let game = if in_battle {
             Self::unavailable()
+        } else if name == "lineups.read" && payload["report"] == true {
+            Self::call(player, "aolaLineupRead", vec![Flash::String("report".into())])
+        } else if name == "lineups.inspect" && payload["mode"] == "stop" {
+            Self::call(player, "aolaLineupInspect", vec![Flash::String("stop".into())])
         } else {
             Self::call(player, "aolaLineupRead", vec![])
         };
         let state = self.snapshot(game);
-        if name == "lineups.read" {
+        if name == "lineups.read" || (name == "lineups.inspect" && payload["mode"] == "stop") {
             return Some(Ok(state));
         }
         Some((|| {
@@ -355,6 +359,15 @@ impl Lineups {
             }
             self.message.clear();
             self.failed = false;
+            if name == "lineups.inspect" {
+                let mode = match payload["mode"].as_str() {
+                    Some("inventory") => "inventory",
+                    Some("all") => "all",
+                    _ => return Err("请选择只读检查范围".into()),
+                };
+                let feedback = Self::call(player, "aolaLineupInspect", vec![Flash::String(mode.into())]);
+                return Ok(self.snapshot(feedback));
+            }
             if name == "lineups.refresh" {
                 let (_, latest) = self.capture(player, "read")?;
                 return Ok(self.snapshot(latest));

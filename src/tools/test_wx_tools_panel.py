@@ -78,7 +78,7 @@ class Fixture:
                              "background.clear", "battle.auto.read", "battle.auto.set"]
             capabilities += ["workshop.validate", "workshop.start", "workshop.status", "workshop.stop",
                              "workshop.readOwnBag", "game.panels", "game.panel.open", "theme.read", "theme.apply",
-                             "lineups.read", "lineups.refresh", "lineups.save", "lineups.restore"]
+                             "lineups.read", "lineups.inspect", "lineups.refresh", "lineups.save", "lineups.restore"]
             return {"hasMovie": True, "playing": True, "sessionId": self.session, "targetFps": self.frame_rate,
                     "bitmapUpscale": self.bitmap_upscale, "rcasSharpness": self.rcas_sharpness,
                     "windowScale": self.window_scale, "fullscreen": False,
@@ -166,7 +166,20 @@ class Fixture:
                 self.theme = args["themeId"]
             return {"status": self.theme_status, "themeId": self.theme, "appliedThemeId": self.applied_theme}
         if command.startswith("lineups.") or command == "workshop.readOwnBag":
+            if command == "lineups.inspect":
+                self.scan = args["mode"]
+            if command in ("lineups.read", "lineups.inspect") and getattr(self, "scan", "") == "all":
+                state = {"stage": "ready", "canSave": True, "inspectionId": 1, "plans": self.plans,
+                         "current": {"pets": [{"petId": 80, "raceId": 17, "name": "背包亚比"}]}}
+                if args.get("report"):
+                    state["inspection"] = {"stores": [{"name": name, "pages": 1, "count": 1,
+                        "rows": [{"petId": 81, "raceId": 18, "name": "仓库亚比"}]}
+                        for name in ["普通", "精英", "GQ", "展示"]], "tt": {"80": "9;12;1:6#1:6|"},
+                        "items": [{"ui": 9, "ti": 12, "pi": 80, "ri": 17, "rws": [{"id": 1, "lv": 6}]*2,
+                                   "sws": [{"id": 4, "lv": 2}], "ss": True, "akt": 28}]}
+                return state
             if command == "lineups.save":
+                self.scan = ""
                 self.plans.append(args["name"])
             if command == "lineups.restore":
                 assert args == {"name": "双槽", "section": "order"}
@@ -838,6 +851,17 @@ def main():
         page.locator("#lineup-read").click()
         expect(page.locator("#lineup-read")).to_be_enabled()
         assert any(cmd == "lineups.refresh" for cmd, _, _ in fixture.calls)
+        start = len(fixture.calls)
+        page.locator("#scan-all").click()
+        expect(page.locator("#scan-summary")).to_contain_text("去重后 2 只")
+        expect(page.locator("#scan-summary")).to_contain_text("背包一致 1 件")
+        page.locator("#scan-search").fill("仓库亚比")
+        expect(page.locator("#scan-list")).to_contain_text("普通 / 精英 / GQ / 展示")
+        page.locator("#scan-search").fill("")
+        page.locator("#scan-kind").select_option("魂器")
+        expect(page.locator("#scan-list")).to_contain_text("1:Lv.6 / 1:Lv.6")
+        expect(page.locator("#scan-list")).to_contain_text("4:Lv.2")
+        assert not any(c in ("lineups.save", "lineups.restore") for c, _, _ in fixture.calls[start:])
         page.locator("#lineup-name").fill("双槽")
         page.locator("#lineup-save").click()
         page.locator("#lineup-restore").click()

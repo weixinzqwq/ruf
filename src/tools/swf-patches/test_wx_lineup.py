@@ -26,8 +26,13 @@ def run(candidate, runner, work):
     probe=raw if kind==82 else abc_tag(b"\0\0\0\0probe\0"+payload)
     body=body[:start]+abc_tag(helper)+probe+body[start+len(raw):]
     (fixture/"test.swf").write_bytes(b"FWS\x12"+struct.pack("<I",len(body)+8)+body)
-    (fixture/"test.toml").write_text("num_frames = 3\n",encoding="ascii")
+    (fixture/"test.toml").write_text("num_frames = 135\n",encoding="ascii")
     (fixture/"output.txt").write_text("""initial 700 2 order,cards,artifacts,keys true 0
+inventory ready 2
+stop inspecting failed
+duplicate failed true
+scan ready 4 2 0 2
+readonly 0 0 0 0
 capture ready test 2
 verified snapshot 111 true
 order ready 222,111 1
