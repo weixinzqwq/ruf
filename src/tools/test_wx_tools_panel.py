@@ -78,7 +78,7 @@ class Fixture:
                              "background.clear", "battle.auto.read", "battle.auto.set"]
             capabilities += ["workshop.validate", "workshop.start", "workshop.status", "workshop.stop",
                              "workshop.readOwnBag", "game.panels", "game.panel.open", "theme.read", "theme.apply",
-                             "lineups.read", "lineups.inspect", "lineups.refresh", "lineups.save", "lineups.restore"]
+                             "lineups.read", "lineups.template", "lineups.inspect", "lineups.refresh", "lineups.save", "lineups.restore"]
             return {"hasMovie": True, "playing": True, "sessionId": self.session, "targetFps": self.frame_rate,
                     "bitmapUpscale": self.bitmap_upscale, "rcasSharpness": self.rcas_sharpness,
                     "windowScale": self.window_scale, "fullscreen": False,
@@ -166,11 +166,25 @@ class Fixture:
                 self.theme = args["themeId"]
             return {"status": self.theme_status, "themeId": self.theme, "appliedThemeId": self.applied_theme}
         if command.startswith("lineups.") or command == "workshop.readOwnBag":
+            if command == "lineups.template":
+                if args["action"] == "save":
+                    self.template = args["name"]
+                else:
+                    if args["action"] == "choose":
+                        assert args["choices"] == [82] and args["token"] == "preview-1"
+                    selected = args.get("choices", [0])[0]
+                    self.preview = {"name": self.template, "token": "preview-1", "blocked": int(not selected),
+                        "rows": [{"race": 17, "selected": selected, "options": [{"id": 81,"text":"第一只"},{"id":82,"text":"第二只"}],
+                        "cards":[1,0,0,0,0], "keys":None, "goals":[None,{"ti":12,"rws":[{"id":2,"lv":6}]*2,"ss":False,"sws":[]}],
+                        "notes":["魂卡数量满足"] if selected else []}]}
             if command == "lineups.inspect":
                 self.scan = args["mode"]
-            if command in ("lineups.read", "lineups.inspect") and getattr(self, "scan", "") == "all":
+            if command in ("lineups.read", "lineups.template", "lineups.inspect") and getattr(self, "scan", "") == "all":
                 state = {"stage": "ready", "canSave": True, "inspectionId": 1, "plans": self.plans,
                          "current": {"pets": [{"petId": 80, "raceId": 17, "name": "背包亚比"}]}}
+                if hasattr(self,"template"):
+                    state["templates"] = [self.template]
+                    state["preview"] = getattr(self, "preview", None)
                 if args.get("report"):
                     state["inspection"] = {"stores": [{"name": name, "pages": 1, "count": 1,
                         "rows": [{"petId": 81, "raceId": 18, "name": "仓库亚比"}]}
@@ -861,6 +875,14 @@ def main():
         page.locator("#scan-kind").select_option("魂器")
         expect(page.locator("#scan-list")).to_contain_text("1:Lv.6 / 1:Lv.6")
         expect(page.locator("#scan-list")).to_contain_text("4:Lv.2")
+        page.locator("#lineup-name").fill("跨号")
+        page.locator("#template-save").click()
+        expect(page.locator("#templates")).to_have_value("跨号")
+        page.locator("#template-preview").click()
+        expect(page.locator("#template-rows")).to_contain_text("2×6/2×6")
+        page.locator("#template-rows select").select_option("82")
+        expect(page.locator("#template-rows")).to_contain_text("魂卡数量满足")
+        expect(page.locator("#template-summary")).to_contain_text("0 个需处理")
         assert not any(c in ("lineups.save", "lineups.restore") for c, _, _ in fixture.calls[start:])
         page.locator("#lineup-name").fill("双槽")
         page.locator("#lineup-save").click()

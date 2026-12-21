@@ -27,14 +27,16 @@ package {
             setTimeout(function():void {
                 trace("duplicate",read().stage,read().inspectionId==null);
                 SocketClient.instance.bad=false;
-                inspect("all");
+                inspect("all","preview-1","1,4");
                 setTimeout(function():void {
                     var result:Object=JSON.parse(ExternalInterface.callbacks.aolaLineupRead("report"));
                     trace("scan",result.stage,result.inspection.stores.length,result.inspection.stores[0].rows.length,result.inspection.stores[1].rows.length,result.inspection.items[0].sws[0].lv);
+                    var match:Object=JSON.parse(ExternalInterface.callbacks.aolaLineupRead("preview-1")).matchData;
+                    trace("preview",match.candidates.length,match.candidates[0].source,match.candidates[1].bound[0],match.candidates[2].detail.petId,match.cards["11"],match.items[0].ui);
                     trace("readonly",pet.writes,HKClient.writes,ToteClient.writes,CrystalKeyClient.writes);
                     pet.reads=0;
                     checkRestore(helper,pet,read,restore);
-                },2200);
+                },3400);
             },1300);
         }
         private function checkRestore(helper:Object,pet:PetClient,read:Function,restore:Function):void {
@@ -132,7 +134,7 @@ package mmo.framework.comm {
         public function viewAllPM():void {
             ++reads; SocketClient.instance.dispatchEvent(new Response("bag",{pms:ids.join("#"),pmList:rows()}));
         }
-        public function viewSinglePM(id:int):void {SocketClient.instance.dispatchEvent(new Response("pet",{pm:{pmPView:{i:id,r:1,m:otherOwner}}}));}
+        public function viewSinglePM(id:int):void {SocketClient.instance.dispatchEvent(new Response("pet",{pm:{pmPView:{i:id,r:id<10?4:1,m:id<10?700:otherOwner,pcp:"<p/>"}}}));}
         public function setPmBattleList(idsText:String):void {
             ++writes;ids=idsText.split("#"); SocketClient.instance.dispatchEvent(new Response("order",{pms:idsText}));
         }

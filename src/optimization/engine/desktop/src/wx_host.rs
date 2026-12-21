@@ -762,7 +762,7 @@ impl ToolsHost {
         let playing = state.map(|s| s.0);
         let mut capabilities = json!({});
         for name in ["session.pause","session.resume","session.frameRate.set","panel.hide","panel.reload","battle.auto.read","battle.auto.set",
-            "game.panels","game.panel.open","theme.read","theme.apply","workshop.readOwnBag","lineups.read","lineups.inspect","lineups.refresh","lineups.save","lineups.restore"] {
+            "game.panels","game.panel.open","theme.read","theme.apply","workshop.readOwnBag","lineups.read","lineups.template","lineups.inspect","lineups.refresh","lineups.save","lineups.restore"] {
             let available = matches!(name,"panel.hide"|"panel.reload"|"game.panels") || playing.is_some();
             capabilities[name] = json!({"available":available,"reason":if available {""} else {"游戏尚未载入"}});
         }
@@ -918,7 +918,7 @@ impl ToolsHost {
             }),
             name @ ("game.panels" | "game.panel.open" | "theme.read" | "theme.apply") =>
                 self.game_ui.command(player,name,req.payload).unwrap_or_else(|| Err("UnsupportedCapability".into())),
-            name @ ("lineups.read" | "lineups.inspect" | "lineups.refresh" | "lineups.save" | "lineups.restore") =>
+            name @ ("lineups.read" | "lineups.template" | "lineups.inspect" | "lineups.refresh" | "lineups.save" | "lineups.restore") =>
                 self.lineups.command(name,req.payload,player,crate::wx_services::in_battle()).unwrap_or_else(|| Err("UnsupportedCapability".into())),
             name => self.services.command(name, req.payload)
                 .or_else(|| self.features.command(name, req.payload))

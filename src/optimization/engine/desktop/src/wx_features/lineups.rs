@@ -79,6 +79,9 @@ fn validate_name(name: &str) -> Result<(), String> {
     }
     Ok(())
 }
+mod templates;
+use templates::{Template,Preview};
+
 type Plans = BTreeMap<(u32, String), Preset>;
 fn load(dir: &Path) -> Result<Plans, String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -131,6 +134,7 @@ fn write(dir: &Path, preset: &Preset) -> Result<(), String> {
 
 struct Library {
     plans: Plans,
+    templates: Result<templates::Templates,String>,
     loading: bool,
     error: Option<String>,
 }
@@ -145,8 +149,9 @@ pub struct Lineups {
     root: PathBuf,
     library: Arc<Mutex<Library>>,
     pending: Option<Capture>,
+    preview: Option<Preview>,
     next_token: u64,
-    writer: Option<thread::JoinHandle<Result<(), String>>>,
+    writer: Option<thread::JoinHandle<Result<String, String>>>,
     message: String,
     failed: bool,
 }
@@ -156,6 +161,7 @@ impl Lineups {
         let root = root.join("lineups");
         let library = Arc::new(Mutex::new(Library {
             plans: Plans::new(),
+            templates: Ok(BTreeMap::new()),
             loading: true,
             error: None,
         }));
@@ -163,11 +169,13 @@ impl Lineups {
         let folder = root.clone();
         thread::spawn(move || {
             let plans = load(&folder);
+            let shared = templates::load(&folder.with_file_name("lineup-templates"));
             let mut lib = target.lock().unwrap();
             match plans {
                 Ok(map) => lib.plans = map,
                 Err(e) => lib.error = Some(e),
             }
+            lib.templates = shared;
             lib.loading = false;
         });
         Self {
@@ -175,6 +183,7 @@ impl Lineups {
             library,
             pending: None,
             next_token: 0,
+            preview: None,
             writer: None,
             message: String::new(),
             failed: false,
@@ -182,6 +191,7 @@ impl Lineups {
     }
     pub fn reset(&mut self) {
         self.pending = None;
+        self.preview = None;
         // A completed capture belongs to its original owner and can finish its atomic write.
         self.writer.take();
         self.message.clear();
@@ -211,12 +221,24 @@ impl Lineups {
             .map(|(_, name)| name)
             .collect();
         game["plans"] = json!(plans);
+        match &lib.templates {
+            Ok(map) => game["templates"] = json!(map.keys().collect::<Vec<_>>()),
+            Err(e) => game["templateError"] = json!(e),
+        }
+        if let Some(p) = &self.preview {
+            if game["captureId"] == p.token && game["current"]["ownerPlayerId"] == p.owner
+                && game["stage"] == "ready" && game["inspectionId"].is_number() {
+                game["preview"] = p.result.clone();
+            }
+        }
         if let Some(e) = &lib.error {
             game["stage"] = json!("failed");
             game["message"] = json!(e);
             game["canSave"] = json!(false);
         } else if lib.loading || self.pending.is_some() || self.writer.is_some() {
-            game["stage"] = json!(if lib.loading { "loading" } else { "saving" });
+            if game["stage"] != "inspecting" {
+                game["stage"] = json!(if lib.loading { "loading" } else { "saving" });
+            }
             game["canSave"] = json!(false);
             if self.writer.is_some() {
                 game["message"] = json!("正在写入本地方案");
@@ -245,7 +267,7 @@ impl Lineups {
     pub fn tick(&mut self, player: &PlayerController, in_battle: fn() -> bool) {
         if self.writer.as_ref().is_some_and(|w| w.is_finished()) {
             match self.writer.take().unwrap().join() {
-                Ok(Ok(())) => self.message = "已保存两次回读一致的背包与配置".into(),
+                Ok(Ok(text)) => self.message = text,
                 Ok(Err(e)) => self.fail(e),
                 Err(_) => self.fail("保存阵容失败"),
             }
@@ -268,7 +290,7 @@ impl Lineups {
             )
         };
         let same = game["captureId"].as_str() == Some(&wait.token);
-        if now < wait.deadline && same && game["stage"] == "saving" {
+        if now < wait.deadline && same && (game["stage"] == "saving" || game["stage"] == "inspecting") {
             return;
         }
         let wait = self.pending.take().unwrap();
@@ -279,6 +301,39 @@ impl Lineups {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("保存期间背包已关闭、回读超时或角色变更"),
             );
+            return;
+        }
+        if wait.token.starts_with("preview-") {
+            let template = self.library.lock().unwrap().templates.as_ref().ok()
+                .and_then(|map| map.get(&wait.name)).cloned();
+            let Some(template) = template else { self.fail("模板不可用"); return; };
+            match Preview::new(wait.token,wait.owner,template,&game["matchData"]) {
+                Ok(preview) => {
+                    self.preview = Some(preview);
+                    self.message = "匹配预览完成，未更改游戏配置".into();
+                }
+                Err(e) => self.fail(e),
+            }
+            return;
+        }
+        if wait.token.starts_with("template-") {
+            let data = &game["matchData"];
+            let template = serde_json::from_value(game["current"]["pets"].clone())
+                .map_err(|e| e.to_string()).and_then(|pets| Template::capture(wait.name,pets,data));
+            let template = match template {
+                Ok(value) => value,
+                Err(e) => { self.fail(e); return; }
+            };
+            let dir = self.root.with_file_name("lineup-templates");
+            let library = self.library.clone();
+            self.writer = Some(thread::spawn(move || {
+                templates::write(&dir,&template)?;
+                let name = template.name.clone();
+                if let Ok(map) = &mut library.lock().unwrap().templates {
+                    map.insert(name.clone(),template);
+                }
+                Ok(format!("已保存通用阵容「{name}」"))
+            }));
             return;
         }
         if game["captured"] != game["current"] {
@@ -305,7 +360,7 @@ impl Lineups {
                 .unwrap()
                 .plans
                 .insert((preset.owner_player_id, preset.name.clone()), preset);
-            Ok(())
+            Ok("已保存两次回读一致的背包与配置".into())
         }));
     }
     fn capture(
@@ -336,7 +391,7 @@ impl Lineups {
     ) -> Option<Result<Value, String>> {
         if !matches!(
             name,
-            "lineups.read" | "lineups.inspect" | "lineups.refresh" | "lineups.save" | "lineups.restore"
+            "lineups.read" | "lineups.template" | "lineups.inspect" | "lineups.refresh" | "lineups.save" | "lineups.restore"
         ) {
             return None;
         }
@@ -359,6 +414,16 @@ impl Lineups {
             }
             self.message.clear();
             self.failed = false;
+            if name == "lineups.template" && payload["action"]=="choose" {
+                let preview = self.preview.as_mut().ok_or("请重新预览")?;
+                if state["preview"]["token"]!=preview.token || payload["token"]!=preview.token {
+                    return Err("预览已过期，请重新检查".into());
+                }
+                let choices:Vec<u32> = serde_json::from_value(payload["choices"].clone()).map_err(|_|"个体选择无效")?;
+                preview.choose(&choices)?;
+                return Ok(self.snapshot(state));
+            }
+            self.preview=None;
             if name == "lineups.inspect" {
                 let mode = match payload["mode"].as_str() {
                     Some("inventory") => "inventory",
@@ -379,6 +444,26 @@ impl Lineups {
                 .and_then(|n| u32::try_from(n).ok())
                 .filter(|id| *id > 0)
                 .ok_or("无法识别背包所属角色")?;
+            if name == "lineups.template" {
+                let (prefix,mode,races) = {
+                    let lib=self.library.lock().unwrap();
+                    let map=lib.templates.as_ref().map_err(Clone::clone)?;
+                    match payload["action"].as_str() {
+                        Some("save") if map.contains_key(label) => return Err("已有同名通用模板，请另起名字".into()),
+                        Some("save") => ("template","inventory",String::new()),
+                        Some("preview") => ("preview","all",map.get(label).ok_or("找不到通用模板")?.races()),
+                        _ => return Err("未知模板操作".into()),
+                    }
+                };
+                self.next_token+=1;
+                let token=format!("{prefix}-{}",self.next_token);
+                let result=Self::call(player,"aolaLineupInspect",vec![
+                    Flash::String(mode.into()),Flash::String(token.clone()),Flash::String(races)]);
+                if result["captureId"]!=token {return Err("请检查背包是否加载了支持通用阵容的补丁".into());}
+                let now=Instant::now();
+                self.pending=Some(Capture{token,owner,name:label.to_owned(),next:now,deadline:now+Duration::from_secs(600)});
+                return Ok(self.snapshot(result));
+            }
             let key = (owner, label.to_owned());
             if name == "lineups.save" {
                 if self.library.lock().unwrap().plans.contains_key(&key) {

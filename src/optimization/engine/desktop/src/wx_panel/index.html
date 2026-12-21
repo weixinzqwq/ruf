@@ -273,6 +273,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
     <button class="btn controls" id="lineup-save" disabled>保存当前阵容</button>
   </article>
   <article class="card">
+    <div class="row between"><h2>通用阵容</h2><button class="btn" id="template-save" disabled>保存通用阵容</button></div>
+    <p class="hint">用上方方案名称另存当前背包。同一运行包内可跨账号使用。预览只读取数据，不换宠、不拆装备。</p>
+    <div class="row"><label class="field">本机模板<select id="templates"></select></label>
+      <button class="btn" id="template-preview" disabled>跨账号匹配预览</button></div>
+    <p class="hint" id="template-summary" role="status"></p>
+    <div id="template-rows" style="overflow-wrap:anywhere"></div>
+  </article>
+  <article class="card">
     <div class="row between"><h2>只读检查</h2><button class="btn" id="scan-stop" hidden>停止</button></div>
     <p class="hint">战外打开自己的背包，检查期间请勿切宠、打开仓库或更换魂器。结果仅保留在本次背包会话中。</p>
     <div class="row"><button class="btn" id="scan-all" disabled>检查仓库和魂器</button><button class="btn" id="scan-items" disabled>只查魂器</button></div>
@@ -602,11 +610,74 @@ $("scan-next").onclick=()=>{scanPage++;scanRows();};
 $("scan-search").oninput=$("scan-kind").onchange=()=>{scanPage=0;scanRows();};
 for(const [key,mode] of [["all","all"],["items","inventory"],["stop","stop"]])
   $("scan-"+key).onclick=operation(()=>changeLineup("inspect",{mode}));
+let renderedPreview="";
+function showTemplate(state) {
+  const list=$("templates"), previous=Array.from(list.options,o=>o.value);
+  const names=state?.templates||[];
+  selectOptions("templates",names.map(n=>[n,n]));
+  const added=names.find(n=>!previous.includes(n));
+  if(added && names.length===previous.length+1) list.value=added;
+  const preview=state?.preview?.name===list.value ? state.preview : null;
+  $("template-summary").textContent=state?.templateError || (preview ?
+    "只读快照 · "+preview.rows.length+" 个位置 · "+preview.blocked+" 个需处理或复核。空魂器槽保留原装备。":
+    names.length?"选择模板后检查当前角色，期间请保持背包打开。":"还没有通用模板。请先在原账号保存。");
+  const key=JSON.stringify(preview);
+  if(key===renderedPreview) return;
+  renderedPreview=key;
+  const root=$("template-rows"); root.replaceChildren();
+  if(!preview) return;
+  const rolls=a=>a.map(v=>v.id+"×"+v.lv).join("/")||"无";
+  const slots=a=>a?a.map(v=>v||"空").join(" / "):"未下发";
+  preview.rows.forEach((r,i)=>{
+    const box=document.createElement("article"); box.className="card";
+    function line(text,tag="p") {
+      const node=document.createElement(tag); node.textContent=text; box.append(node);
+    }
+    line((i+1)+" · 品种 "+r.race+" · "+(!r.options.length?"缺少亚比":!r.selected?"请选择个体":r.issues?"需复核":"已匹配"),"strong");
+    if(r.shortage && r.options.length) line("该品种的个体数不足以覆盖全部位置");
+    if(r.options.length) {
+      const picker=document.createElement("select"); picker.style.width="100%";
+      picker.setAttribute("aria-label","位置 "+(i+1)+" 的亚比");
+      if(r.options.length>1 || r.shortage || preview.rows.filter(v=>v.race===r.race).length>1)
+        picker.add(new Option("请选择个体","0"));
+      for(const o of r.options) {
+        const opt=new Option(o.text,String(o.id));
+        opt.disabled=preview.rows.some((other,j)=>i!==j && other.selected===o.id);
+        picker.add(opt);
+      }
+      picker.value=String(r.selected);
+      picker.onchange=operation(async()=>{
+        const choices=preview.rows.map(row=>row.selected);
+        choices[i]=Number(picker.value);
+        picker.value=String(r.selected);
+        await changeLineup("template",{action:"choose",token:preview.token,choices});
+      });
+      box.append(picker);
+      const selected=r.options.find(o=>o.id===r.selected);
+      if(selected) line("当前 · "+selected.text);
+    }
+    line("目标魂卡 "+slots(r.cards)+" · 晶钥 "+slots(r.keys));
+    if(r.goals) r.goals.forEach((g,j)=>line("目标魂器 "+(j+1)+" · "+(g?
+      g.ti+" ["+rolls(g.rws)+"]"+(g.ss||g.sws.length?" 赛季 "+(g.sid??"?")+" ["+rolls(g.sws)+"]":"")+
+      (g.unresolved?" · 扩展属性待核":""):"保留原位")));
+    else line("魂器未下发，保留原装备");
+    r.notes.forEach(n=>line(n));
+    root.append(box);
+  });
+}
+$("templates").onchange=()=>{showTemplate(lineupState);lineupButtons();};
+$("template-save").onclick=operation(()=>changeLineup("template",{action:"save",name:$("lineup-name").value.trim()}));
+$("template-preview").onclick=operation(()=>changeLineup("template",{action:"preview",name:$("templates").value}));
 function lineupButtons() {
   const scanning=lineupState?.stage==="inspecting";
   const busy=lineupWriting || scanning || ["loading","saving","restoring"].includes(lineupState?.stage);
   for(const key of ["all","items"]) setButton("scan-"+key,!busy && cap("lineups.inspect") && lineupState?.canSave===true);
   $("scan-stop").hidden=!scanning; $("scan-stop").disabled=lineupWriting;
+  const canTemplate=!busy && cap("lineups.template") && lineupState?.canSave===true && !lineupState?.templateError;
+  setButton("template-save",canTemplate && !!$("lineup-name").value.trim());
+  setButton("template-preview",canTemplate && !!$("templates").value);
+  $("templates").disabled=busy;
+  $("template-rows").querySelectorAll("select").forEach(el=>el.disabled=busy);
   setButton("lineup-read",!busy && cap("lineups.refresh") && Boolean(lineupState?.current));
   setButton("lineup-save",!busy && cap("lineups.save") && lineupState?.canSave===true && $("lineup-name").value.trim().length>0);
   setButton("lineup-restore",!busy && cap("lineups.restore") && Boolean($("lineup-plans").value && $("lineup-section").value));
@@ -614,6 +685,7 @@ function lineupButtons() {
 function showLineup(state) {
   lineupState=state;
   showScan(state);
+  showTemplate(state);
   const pets=state?.current?.pets || [];
   $("lineup-pets").replaceChildren(...pets.map(pet=>{
     const row=document.createElement("li"); row.textContent=(pet.name || "亚比 "+pet.raceId)+" · 个体 "+pet.petId;
