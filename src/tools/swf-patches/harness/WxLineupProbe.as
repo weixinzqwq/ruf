@@ -27,7 +27,11 @@ package {
             setTimeout(function():void {
                 trace("duplicate",read().stage,read().inspectionId==null);
                 SocketClient.instance.bad=false;
-                inspect("all","preview-1","1,4");
+                inspect("all","multi","4");
+                trace("multi",read().stage,SocketClient.instance.queries.join(","));
+                SocketClient.instance.queries=[];
+                SocketClient.instance.single=true;
+                inspect("all","preview-1","1,4,5,6,7,8");
                 setTimeout(function():void {
                     var result:Object=JSON.parse(ExternalInterface.callbacks.aolaLineupRead("report"));
                     trace("scan",result.stage,result.targeted,result.inspection==null,SocketClient.instance.queries.join(","));
@@ -37,7 +41,7 @@ package {
                     trace("readonly",pet.writes,HKClient.writes,ToteClient.writes,CrystalKeyClient.writes);
                     pet.reads=0;
                     checkRestore(helper,pet,read,restore);
-                },3400);
+                },3900);
             },1300);
         }
         private function checkRestore(helper:Object,pet:PetClient,read:Function,restore:Function):void {
@@ -108,15 +112,17 @@ package mmo.framework.comm {
     public class SocketClient extends EventDispatcher {
         public static var instance:SocketClient=new SocketClient();
         public var bad:Boolean;
-        public var queries:Array=[];
+        public var queries:Array=[], single:Boolean=false;
         public function sendXtMessage(ext:String,cmd:String,q:Object):void {
             if(ext!="PocketMonsterExtension" || cmd!="1226") throw new Error("unexpected command");
             if(q.kw!=null) {
+                if(q.loc!=10 || q.elitePM!=0 || q.stars[0]!="" || q.page!=1) throw new Error("unexpected search scope");
                 queries.push(q.kw+"-"+q.loc+"-"+q.page);
                 var hit:Boolean=q.kw=="4" && q.loc==10;
                 var found:Array=hit?[{i:q.page,r:4,nm:"test",lv:10}]:[];
+                if(hit && single) found.push({i:2,r:4,nm:"test",lv:10});
                 if(q.kw=="1" && q.loc==10) found.push({i:9,r:14,nm:"other",lv:9});
-                dispatchEvent(new Response(cmd,{loc:q.loc,page:q.page,storageList:found,totalCount:hit?2:found.length,totalPage:hit?2:found.length}));
+                dispatchEvent(new Response(cmd,{loc:q.loc,page:q.page,storageList:found,totalCount:hit?2:found.length,totalPage:hit?(single?1:2):found.length}));
                 return;
             }
             var normal:Boolean=q.loc==10 && !q.elitePM && q.stars[0]=="";

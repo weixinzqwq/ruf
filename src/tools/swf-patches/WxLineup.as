@@ -189,9 +189,9 @@ package aola.tools {
         }
         private static function startStore(retry:Boolean):void {
             var index:int=plan.stores.length;
-            var keyword:String=plan.races ? plan.races[int(index/2)] : null;
-            var loc:int=plan.races ? (index%2==0?10:19) : (index==3?19:10);
-            var label:String=plan.races ? (loc==10?"普通":"展示") : stores[index];
+            var keyword:String=plan.races ? plan.races[index] : null;
+            var loc:int=!plan.races && index==3 ? 19 : 10;
+            var label:String=plan.races ? "普通" : stores[index];
             plan.part={name:label,loc:loc,keyword:keyword,page:1,rows:[],seen:{},retry:retry};
             requestPage();
         }
@@ -217,8 +217,8 @@ package aola.tools {
                 p.seen[uid]=true;
                 p.rows.push({petId:uid,raceId:id(row.r,1),name:String(row.nm || ""),level:row.lv});
             }
-            if(p.keyword && p.page==1 && pages>1 && !p.rows.some(function(r:Object,...rest):Boolean { return String(r.raceId)==p.keyword; }))
-                throw new Error("搜索首屏未命中品种 "+p.keyword+"，请用只读检查核对仓库");
+            if(p.keyword && (pages>1 || bad || p.rows.length!=count))
+                throw new Error("普通仓品种 "+p.keyword+" 返回结果不完整，请用只读检查核对仓库");
             if(p.rows.length>count || (p.page==pages && p.rows.length!=count)) bad=true;
             if(bad && p.retry) throw new Error(message+"，数量变化或重复，检索不完整");
             // Pace requests and keep cancellation effective between replies.
@@ -231,7 +231,7 @@ package aola.tools {
                     if(p.page<p.pages) { ++p.page; requestPage(); return; }
                     delete p.seen;
                     plan.stores.push(p);
-                    if(plan.stores.length<(plan.races?plan.races.length*2:stores.length)) startStore(false);
+                    if(plan.stores.length<(plan.races?plan.races.length:stores.length)) startStore(false);
                     else if(plan.races) collectCandidates();
                     else completeScan();
                 } catch(e:Error) { finish("failed",e.message); }
