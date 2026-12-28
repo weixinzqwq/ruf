@@ -55,6 +55,7 @@ class Effect:
     trigger_energy: int = 0
     charges: int | None = None
     order: int = 0
+    amount: int = 0
 
     def __post_init__(self):
         if not self.id or self.turns <= 0 or not 0 <= self.chance <= 100:
@@ -90,6 +91,7 @@ class Skill:
     no_repeat: bool = False
     extra: bool = False
     combo: int = 0
+    combo_on_hit: bool = False
     recoil: int = 0
     heal: int = 0
     shield: int = 0
@@ -113,6 +115,14 @@ class Skill:
     grade_action: str = ""
     target_attack_grade: int | None = None
     multipliers: dict = field(default_factory=dict)
+    passive: bool = False
+    element: int | None = None
+    universal: bool = False
+    hp_cost_pct: int = 0
+    grade_bonus: int = 0
+    hp_scaling: bool = False
+    extra_if_healthier: bool = False
+    overflow_limit: int = 0
 
     def __post_init__(self):
         if self.max_pp is None:
@@ -132,6 +142,8 @@ class Skill:
             raise ValueError("invalid PP")
         if self.power and self.damage:
             raise ValueError("specify power or fixture damage, not both")
+        if not 0 <= self.hp_cost_pct <= 100 or self.overflow_limit < 0:
+            raise ValueError("invalid HP cost or overflow limit")
         if not 0 <= self.accuracy <= 100 or not 0 <= self.critical <= 100:
             raise ValueError("expected resolved probability in percent")
 
@@ -179,6 +191,14 @@ class Unit:
     on_use_energy: int = 0
     heal_on_hits: dict[int, int] = field(default_factory=dict)
     transformation: Unit | None = None
+    gear_state: dict = field(default_factory=dict)
+    passive_id: int = 0
+    element: int | None = None
+    light: bool = False
+    boss: bool = False
+    ability_pct: dict[str, int] = field(default_factory=dict)
+    ability_flat: dict[str, int] = field(default_factory=dict)
+    cannot_switch: bool = False
 
     def __post_init__(self):
         if not self.uid or self.max_hp <= 0 or not 0 <= self.hp <= self.max_hp:

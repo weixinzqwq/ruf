@@ -75,6 +75,11 @@ class Effects:
         if action == "steal":
             self._grades(u, boosts, action)
 
+    def _fixed_damage(self, u, amount, reason):
+        if "cbf_1176" in u.effects:
+            amount = amount * (100 - u.effects["cbf_1176"].amount) // 100
+        return self._damage(u, amount, reason)
+
     def _damage(self, u, amount, reason):
         trace = apply_damage(amount, u.hp, u.shield, u.prevention)
         u.hp, u.shield, u.prevention = trace.hp_after, trace.shield_after, trace.prevention_after
@@ -101,9 +106,13 @@ class Effects:
     def _effect(self, u, spec, source, *, at_end=False):
         if spec is None:
             return
+        if spec.kind in ("debuff", "control") and "eternal" in u.effects:
+            self._event("immune", uid=u.uid, effect=spec.id, source="eternal")
+            return
         effect = deepcopy(spec)
         effect.first_tick = self.round + int(at_end)
         effect.source = source
+        u.effects.pop(effect.id, None)
         u.effects[effect.id] = effect
         self._book(u, "apply_effect")
 
@@ -160,6 +169,9 @@ class Effects:
                     u.end_effect = None
         for side in self.entry_order:
             u = self.current(side)
+            if u.equipment:
+                from ..content import dragon_gear
+                dragon_gear.tick(self, u)
             for e in tuple(u.effects.values()):
                 if e.first_tick > self.round:
                     continue

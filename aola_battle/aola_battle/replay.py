@@ -74,6 +74,14 @@ def replay(data):
     for step in data["history"]:
         b.step({int(k): Command(**v) for k, v in step["commands"].items()}, step["id"])
     actual = record(b)
+    # v0.1 predates per-skill penetration and the added optional setup fields.
+    if "gear_state" not in data["initial"]["teams"][0][0]:
+        for event in actual["events"]:
+            if event["kind"] == "formula":
+                event["trace"]["inputs"].pop("penetration")
+        expected = dict(data["final"])
+        expected["teams"] = [[asdict(_unit(u)) for u in team] for team in expected["teams"]]
+        data = {**data, "final": json.loads(json.dumps(expected, default=_number))}
     for i, (a, z) in enumerate(zip(actual["events"], data["events"]), 1):
         if a != z:
             field = next(k for k in sorted(a.keys() | z.keys())

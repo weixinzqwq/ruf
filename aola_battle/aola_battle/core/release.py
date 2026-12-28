@@ -1,17 +1,33 @@
 """One release resolves entirely before independent actions can run."""
+from dataclasses import replace
 from fractions import Fraction
 
 from ..domain import Command
+from ..content import dragon_gear
 from ..formula import HitInput, UnresolvedRule, cap_hits, direct_damage, lifesteal
+from ..formula.settlement import exact
 from .effects import adjusted
 
 
 class Releases:
     @staticmethod
     def _payable(u, s):
-        return ((s.pp is None or s.pp > 0) and s.cd == 0 and s.energy <= u.energy
-                and (s.sacrifice or s.hp_cost < u.hp)
+        return (not s.passive and (s.pp is None or s.pp > 0) and s.cd == 0 and s.energy <= u.energy
+                and (s.sacrifice or s.hp_cost + u.hp*s.hp_cost_pct//100 < u.hp)
                 and (s.uses_left is None or s.uses_left > 0))
+
+    def _blocked(self, u, t):
+        if t.equipment and dragon_gear.block_first_attack(self, u, t):
+            return True
+        if t.block:
+            t.block -= 1
+            self._book(t, "block")
+            return True
+        if "spirit_shield" in t.effects:
+            del t.effects["spirit_shield"]
+            self._book(t, "spirit_shield")
+            return dragon_gear.immunity(self, u, t, "spirit_shield", 75)
+        return False
 
     def _outcome(self, u, s, status, automatic):
         if status in s.cd_on and s.cooldown and not automatic:
@@ -38,14 +54,23 @@ class Releases:
             u.last_skill = s.id
             u.energy -= s.energy
             if not s.hp_on_hit:
-                u.hp = max(0, u.hp-s.hp_cost)
+                u.hp = max(0, u.hp-s.hp_cost-u.hp*s.hp_cost_pct//100)
             if s.uses_left is not None:
                 s.uses_left -= 1
         s.uses += 1
+        self.acted.add(u.uid)
         self._release += 1
         self._parent = self._event("use", uid=u.uid, skill=s.id,
                                    release=self._release, source=action.source)
         self._book(u, "use_cost")
+        if "strong_hit" in u.effects:
+            del u.effects["strong_hit"]
+            self._book(u, "strong_hit")
+            mods = dict(s.multipliers)
+            mods["Y"] = exact(mods.get("Y", 0)) + Fraction(1, 2)
+            attack_skill = replace(s, multipliers=mods)
+        else:
+            attack_skill = s
         self._energy(u, u.on_use_energy, "on_use")
         self._emit(u, "use")
         self._drain()
@@ -56,13 +81,11 @@ class Releases:
 
         attacking = bool(s.damage or s.power or s.fixed)
         result = "used"
-        if attacking and t.block:
-            t.block -= 1
-            self._book(t, "block")
+        if attacking and self._blocked(u, t):
             self._event("blocked", uid=t.uid, skill=s.id)
             result = "blocked"
         elif attacking:
-            result = self._attack(action, u, t, s, auto)
+            result = self._attack(action, u, t, attack_skill, auto)
         if result in ("used", "hit"):
             self._heal(u, s.heal, "skill")
             if s.shield:
@@ -76,6 +99,9 @@ class Releases:
                 self._dispel(u if s.dispel == "debuff" else t, s)
             self._effect(u, s.buff, u.uid)
             self._effect(t, s.debuff, u.uid)
+            if u.passive_id:
+                from ..content import dragon
+                dragon.after_use(self, u, t, s)
             self._energy(t, -s.drain_energy, "drain_energy")
             if s.drain_pp:
                 for target_skill in t.skills:
@@ -84,18 +110,18 @@ class Releases:
                 self._book(t, "drain_pp")
             if s.extra and not auto:
                 self._extras.append((side, u.uid, "skill"))
-        if action.source != "combo":
+        if action.source != "combo" and (not s.combo_on_hit or result == "hit"):
             for _ in range(s.combo):
                 self._enqueue(side, action.command, "combo", action.depth+1)
         if s.recoil:
             self._damage(u, s.recoil, "recoil")
         self._outcome(u, s, result, auto)
 
-    def _roll_hits(self, u, t, s):
-        # Calculate grade-dependent raw values once. The preview never changes a unit.
+    def _roll_hits(self, u, t, s, count, schedule):
+        # Live multi-hit effects resume the generator after each settled segment.
         grades = t.grades.copy()
         hits = []
-        for i in range(1, s.hits+1):
+        for i in range(1, count+1):
             landed = self._roll("accuracy", s.accuracy)
             self._event("accuracy", uid=u.uid, target=t.uid, segment=i, landed=landed)
             if not landed:
@@ -106,36 +132,81 @@ class Releases:
                 rolls = self.rules.rolls
                 roll = rolls[self._draw("damage_roll", len(rolls))] if len(rolls) > 1 else rolls[0]
                 modifiers = {"R": 1, "resistance": 0, **s.multipliers}
+                if u.equipment and s.special:
+                    dragon_gear.modify_hit(u, modifiers)
+                if u.cards:
+                    from ..content import dragon_cards
+                    dragon_cards.modify_power(u, modifiers)
+                if "power_up" in u.effects:
+                    modifiers["b"] = exact(modifiers.get("b", 0)) + Fraction(u.effects["power_up"].amount, 100)
+                if u.passive_id or t.passive_id:
+                    from ..content import dragon
+                    dragon.modify_hit(u, t, s, modifiers)
+                if s.hp_scaling:
+                    modifiers["Y"] = exact(modifiers.get("Y", 0)) + Fraction(t.hp, t.max_hp)
+                grade = s.target_attack_grade
+                if s.grade_bonus:
+                    grade = min(6, u.grades[atk] + s.grade_bonus)
+                for key, value in (("attack_factor", dragon_gear.percent(u, atk)),
+                                   ("defense_factor", dragon_gear.percent(t, defense))):
+                    if value:
+                        modifiers[key] = exact(modifiers.get(key, 1)) + Fraction(value, 100)
+                if dragon_gear.flat(u, atk):
+                    modifiers["before_grade"] = exact(modifiers.get("before_grade", 0)) + dragon_gear.flat(u, atk)
                 trace = direct_damage(HitInput(
-                    level=u.level, power=s.power, attack=getattr(u, atk), defense=getattr(t, defense),
+                    level=u.level, power=s.power, attack=getattr(u, atk),
+                    defense=getattr(t, defense),
                     attack_grade=u.grades[atk], defense_grade=grades[defense],
-                    as_attack_grade=s.target_attack_grade, critical=critical, r=roll, **modifiers))
+                    as_attack_grade=grade, critical=critical, r=roll, **modifiers))
                 hits.append(trace.W)
                 self._event("formula", uid=u.uid, target=t.uid, segment=i, trace=trace.as_dict())
             else:
                 hits.append(s.damage)
+            if (u.passive_id or s.hp_scaling) and count > 1:
+                yield schedule[i-1] if schedule else cap_hits(hits, None, t.hit_cap)[0]
+                hits.clear()
+                grades = t.grades.copy()
+                continue
             new = adjusted(grades, s.hit_grade)
             if "lock" not in t.effects:
                 if "protect" in t.effects:
                     new = {k: max(grades[k], v) for k, v in new.items()}
                 grades = new
-        return cap_hits(hits, t.skill_cap, t.hit_cap)
+        yield from cap_hits(hits, t.skill_cap, t.hit_cap)
 
-    def _attack(self, action, u, t, s, auto):
-        hits = self._roll_hits(u, t, s)
-        if not hits:
-            self._emit(u, "miss")
-            self._drain()
-            return "miss"
-        if not auto and s.hp_on_hit:
-            u.hp = max(0, u.hp - s.hp_cost)
-            self._book(u, "on_hit_cost")
-        for segment, hit in enumerate(hits, 1):
+    def _cap_schedule(self, action, t, s, auto):
+        # Proportional caps depend on the whole release, but later raw values can
+        # depend on earlier HP loss. Accept only a self-consistent integer schedule.
+        schedule = ()
+        for _ in range(12):
+            probe = self.clone()
+            actor, target = probe.current(action.side), probe.current(1-action.side)
+            start = len(probe.events)
+            probe._attack(action, actor, target, s, auto, schedule=schedule)
+            raw = [Fraction(e["trace"]["W"]) for e in probe.events[start:] if e["kind"] == "formula"]
+            planned = cap_hits(raw, t.skill_cap, t.hit_cap)
+            if [x.amount for x in planned] == [x.amount for x in schedule]:
+                return planned
+            schedule = planned
+        raise UnresolvedRule("R05", "HP scaling and proportional cap", "segment", "W", t.uid)
+
+    def _attack(self, action, u, t, s, auto, *, schedule=None):
+        count = s.hits + int(s.extra_if_healthier and t.hp*u.max_hp > u.hp*t.max_hp)
+        if (schedule is None and s.power and count > 1 and t.skill_cap is not None
+                and (u.passive_id or s.hp_scaling)):
+            schedule = self._cap_schedule(action, t, s, auto)
+        segment = total = overflow = 0
+        for segment, hit in enumerate(self._roll_hits(u, t, s, count, schedule), 1):
+            if segment == 1 and not auto and s.hp_on_hit:
+                u.hp = max(0, u.hp - s.hp_cost - u.hp*s.hp_cost_pct//100)
+                self._book(u, "on_hit_cost")
             direct = bool(s.damage or s.power)
             if direct:
                 dealt = self._damage(t, hit.amount, "direct")
+                total += hit.amount
+                overflow += dealt.overflow
             if s.fixed:
-                fixed = self._damage(t, s.fixed, "fixed")
+                fixed = self._fixed_damage(t, s.fixed, "fixed")
                 if not direct:
                     dealt = fixed
                 if s.convert_to_shield:
@@ -145,13 +216,17 @@ class Releases:
                     u.shield += min(s.fixed, max(0, s.shield_cap-u.shield))
                     self._book(u, "convert")
             self._event("hit", uid=u.uid, target=t.uid, release=self._release, skill=s.id,
-                        segment=segment, amount=hit.amount+s.fixed, hp=t.hp, cap=hit.as_dict(),
-                        direct=hit.amount if direct else None, fixed=s.fixed)
+                        segment=segment, amount=hit.amount+(fixed.amount if s.fixed else 0),
+                        hp=t.hp, cap=hit.as_dict(), direct=hit.amount if direct else None,
+                        fixed=fixed.amount if s.fixed else 0)
             if segment == 1:
                 self._emit(u, "first_hit")
+                if u.passive_id:
+                    from ..content import dragon
+                    dragon.first_hit(self, u, t, s)
             self._emit(u, "hit")
             self._emit(t, "received")
-            if hit.amount + s.fixed > 0:
+            if hit.amount or (s.fixed and fixed.amount):
                 self._emit(u, "damage")
             if s.lifesteal_pct:
                 heal = lifesteal(dealt.lifesteal_base, Fraction(s.lifesteal_pct, 100), u.hp, u.max_hp)
@@ -160,9 +235,19 @@ class Releases:
             self._energy(u, s.hit_energy, "on_hit")
             self._heal(t, t.heal_on_hits.get(segment, 0), "on_receive")
             self._drain()
-        if len(hits) < s.hits:
+            if u.passive_id and hit.amount and dragon_gear.equipped(u):
+                from ..content import dragon
+                dragon.execute(self, u, t)
+        if segment < count:
             self._emit(u, "miss")
             self._drain()
+        if not segment:
+            return "miss"
+        if total and u.passive_id:
+            from ..content import dragon
+            dragon.after_damage(self, action.side, u, t, total)
+        if overflow and s.overflow_limit and not t.hp:
+            self.pending_overflow[1-action.side] = (u.uid, min(overflow, s.overflow_limit))
         used = self.counters.get(t.uid, 0)
         if t.counter is not None and (t.counter_limit is None or used < t.counter_limit):
             self.counters[t.uid] = used + 1

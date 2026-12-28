@@ -1,0 +1,60 @@
+"""Observed form 5672 and conditional single-type matchups for this loadout."""
+from fractions import Fraction
+
+from ..formula import UnresolvedRule
+
+
+def panel(form: int, *, mortal: dict[str, int] | None = None) -> dict[str, int]:
+    """E at 2401. The 5673 template's HP is overwritten at sacrifice."""
+    if form not in (5672, 5673):
+        raise ValueError("expected 5672 or 5673")
+    stats = dict(mortal) if mortal is not None else dict(
+        hp=73517, max_hp=73517, level=100,
+        attack=1609, defense=7847, sp_attack=15047, sp_defense=6198, speed=5484,
+    )
+    if form == 5673:
+        for key in ("attack", "defense", "sp_attack", "sp_defense", "speed"):
+            stats[key] = stats[key] * 3 // 2
+    return stats
+
+
+# PMAttDef rows are skill elements, columns are defending elements. Form 5673
+# has a distinct row and column. Inverting a numeric multiplier gives wrong ties.
+# Each group lists weak, strong and super opponents. Empty entries are neutral.
+_ATTACK = {
+    25: ((24, 32, 33, 47, 53), (30, 38, 49, 50), (26,)),
+    31: ((30, 49, 51), (23, 27, 41, 46), (29,)),
+    32: ((31, 33, 35, 44, 46, 52), (41, 43), (34,)),
+    50: ((34, 41, 43), (31, 35, 44, 46), (33,)),
+}
+_DEFENSE = {
+    32: ((24, 25, 26, 34, 45, 53), (23, 42, 49), (33, 52)),
+    50: ((23, 33, 42, 49), (24, 25, 26, 45, 53), (34,)),
+}
+_HALF = Fraction(1, 2)
+_STAMPED = {_HALF: Fraction(7, 10), 1: Fraction(1), 2: Fraction(14, 5), 3: Fraction(19, 5)}
+
+
+def base_effectiveness(skill_element: int, target_element: int) -> Fraction:
+    """Single-element static relation, without stamp or added bonuses."""
+    if any(type(v) is not int or not 0 <= v <= 53 for v in (skill_element, target_element)):
+        raise UnresolvedRule("R03", "unknown element", "relation", "R")
+    if skill_element in _ATTACK:
+        if target_element < 23:
+            return Fraction(2)
+        groups, other = _ATTACK[skill_element], target_element
+    elif target_element in _DEFENSE:
+        if skill_element < 23:
+            return _HALF
+        groups, other = _DEFENSE[target_element], skill_element
+    else:
+        raise UnresolvedRule("R03", "unmapped matchup", "relation", "R")
+    for group, ratio in zip(groups, (_HALF, 2, 3)):
+        if other in group:
+            return Fraction(ratio)
+    return Fraction(1)
+
+
+def effectiveness(skill_element: int, target_element: int) -> Fraction:
+    """Conditional R for the observed stamp_0.8 × 8 profile, excluding T."""
+    return _STAMPED[base_effectiveness(skill_element, target_element)]

@@ -30,6 +30,10 @@ def transform(battle, side):
     inherited = {k: deepcopy(e) for unit in (ally, old) for k, e in unit.effects.items()
                  if e.turns <= 10}
     new.effects = {**inherited, **new.effects}
+    if old.equipment:
+        from . import dragon_gear
+        if dragon_gear.equipped(old):
+            dragon_gear.inherit(old, new)
     ally.hp = 0
     battle._event("sacrifice", uid=ally.uid, actor=old.uid, side=side,
                   hp=0, current_sum=current_sum, max_sum=max_sum, kill=False, on_field=False)
@@ -38,5 +42,8 @@ def transform(battle, side):
     team[battle.active[side]] = new
     battle._event("transform", uid=new.uid, form=new.form, hp=new.hp, max_hp=new.max_hp)
     battle._book(new, "transform")
+    if new.passive_id:
+        from . import dragon
+        dragon.on_entry(battle, new)
     battle._extras.append((side, new.uid, "sacrifice"))
     return True

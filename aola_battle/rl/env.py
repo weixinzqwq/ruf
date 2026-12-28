@@ -78,6 +78,9 @@ class BattleEnv:
                     fields[f"pp:{skill}"] = pp
                 for viewer in (0, 1):
                     self._record(viewer, event["uid"], fields, "old")
+            elif kind == "star_echo" and event["bench"]:
+                for viewer in (0, 1):
+                    self._record(viewer, event["target"], {"c0": event["hp"]}, "bench")
             elif kind == "sacrifice":
                 for viewer in (0, 1):
                     self._record(viewer, event["uid"], {"c0": event["hp"]}, "bench")

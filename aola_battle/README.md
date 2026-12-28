@@ -2,7 +2,19 @@
 
 在这个目录运行 Python 3.12 或更高版本。试玩、生成阵容和重放只用标准库，不需要启动游戏。内置的巡风、磐石是合成样例，双方各有一只在场和一只替补。双方可以换宠、用技能、用道具和跳过。
 
-## 先打一局
+## 试玩上古星龙
+
+~~~powershell
+Set-Location D:\game\aola_ruffle\aola_battle
+python -m aola_battle play --dragon --output local/dragon.replay.json
+python -m aola_battle replay --input local/dragon.replay.json
+~~~
+
+默认第 1 回合输入 `4` 发动「宸星圣祭」，再输入 `1` 选择「逆衡星规」。也可以先用 `3` 体验「苍陨衡星」的两段攻击和一次连击。菜单会随光能、PP 和形态改变，后续以屏幕编号为准。
+
+`--dragon` 使用真实技能、1343 套装和样本 E 的面板及魂卡，五只队友和六只对手是演练用亚比。`--attack 410055` 或 `--attack 320094` 可替换默认的 330077。用 `demo --dragon` 自动运行，或用 `setup --dragon --output local/dragon.json` 导出可编辑阵容。自动星龙优先圣祭，随后优先爆发和四段攻击。详见[技能说明、用户确认与验收](reports/P2-star-dragon.md)。
+
+## 基础合成对局
 
 ~~~powershell
 Set-Location D:\game\aola_ruffle\aola_battle

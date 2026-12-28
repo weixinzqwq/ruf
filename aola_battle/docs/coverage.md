@@ -8,7 +8,8 @@
 | 持续效果、控制、等级 | [效果](../tests/core/test_effects.py)、[交互](../tests/core/test_interactions.py) | 不同内容的驱散顺序、异常概率和通用免疫 |
 | 公式、护盾、限伤、无效 | [数值](../tests/formula)、[整招结算](../tests/scenarios/test_protection.py) | 随机分布、缺少的乘区输入、单打实际落血 |
 | 多段、补位、复活和反击 | [反应与补位](../tests/scenarios/test_reactions.py)、[回放](../tests/replay) | M11 全组合、特殊复活时点、通用召唤与退场 |
-| 330080、330082、400019 | [内容片段](../aola_battle/content/catalog.py)、[场景](../tests/scenarios/test_content.py)、[变身](../tests/content/test_form.py) | 仅部分被动、单打献祭和指定头领条件。新形态其他技能、背包伤亡与复活、击杀归属监听未齐 |
+| 5672、5673 上古星龙 | [6v6 技能、被动、形态与装备魂卡](../reports/P2-star-dragon.md)及[内容测试](../tests/content) | 真实配置与演练结合。未验证完整 PVP 落血、复活背包、通用击杀监听或双打 |
+| 400019 | [内容片段](../aola_battle/content/catalog.py)、[场景](../tests/scenarios/test_content.py) | 指定头领条件 |
 | 真实样本 | [P0](../reports/P0.md)、[P3](../reports/P3.md)、[木人桩](../reports/conditional.md) | 三场开发资料无双方完整决策。木人桩 27 段超暂用区间 |
 | RL | [环境与策略](../tests/rl)、[P4.1](../reports/P4.1.md) | 合成结构化观测、合法动作和简单策略可运行。训练与真实评估未执行 |
 
@@ -16,4 +17,4 @@
 
 `example.v1` 的[固定样例](../aola_battle/content/__init__.py)双方均为巡风首发、磐石替补。技能为破阵、疾袭、聚能盾及震荡、反震、恢复。巡风回合末回光，磐石受击后每回合最多反击一次。无后续形态。用 README 的 `setup` 命令可导出完整配置。
 
-P2.2 的 A、C、E 批及 B、D 批剩余内容延期。5672 → 5673 仅有局部实证，不能登记为完整可用队伍。`reports/eligible_rosters.json` 保持空名单。
+P2.2 上古星龙相关进展见专项报告。A、C、E 批及 B、D 批其余内容延期。5672 → 5673 仅有局部实证，不能登记为完整可用队伍。`reports/eligible_rosters.json` 保持空名单。

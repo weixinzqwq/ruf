@@ -5,6 +5,7 @@ from dataclasses import asdict
 
 from ..domain import Action, Command, Decision, Rules, Unit, GRADES
 from ..formula import speed
+from ..content import dragon_gear
 from .audit import Audit, ResolutionError
 from .effects import Effects
 from .release import Releases
@@ -36,6 +37,9 @@ class Battle(Audit, Effects, Releases):
         self.truncated = False
         self.control = {}
         self.counters = {}
+        self.acted = set()
+        self.first_hits = set()
+        self.pending_overflow = {}
         self._actions = []
         self._reactions = deque()
         self._reaction_depth = 0
@@ -76,7 +80,7 @@ class Battle(Audit, Effects, Releases):
         if req.kind == "extra":
             return skills
         choices = skills.copy()
-        if "no_switch" not in u.effects:
+        if not u.cannot_switch and "no_switch" not in u.effects:
             choices += swaps
         if self.items[side] and "no_item" not in u.effects:
             choices.append(Command("item"))
@@ -112,6 +116,14 @@ class Battle(Audit, Effects, Releases):
             for side in self.entry_order:
                 if side in commands:
                     self._enter(side, commands[side].index, "replacement")
+            for side in self.entry_order:
+                if side in commands and side in self.pending_overflow:
+                    source, amount = self.pending_overflow.pop(side)
+                    target = self.current(side)
+                    self._event("overflow", uid=source, target=target.uid, amount=amount)
+                    self._fixed_damage(target, amount, "overflow")
+                    self._drain()
+            self._settle()
         else:
             for side in req.sides:
                 self._enqueue(side, commands[side], req.kind)
@@ -142,7 +154,9 @@ class Battle(Audit, Effects, Releases):
             priority = u.skills[c.index].priority + sum(e.priority for e in u.effects.values())
         else:
             priority = getattr(self.rules, c.kind + "_priority")
-        return priority, speed(max(0, u.speed + sum(e.speed for e in u.effects.values())),
+        base_speed = dragon_gear.stat(u, "speed")
+        base_speed += sum(e.speed for e in u.effects.values())
+        return priority, speed(max(0, base_speed),
                                u.grades["speed"])
 
     def _next_action(self):
@@ -162,9 +176,17 @@ class Battle(Audit, Effects, Releases):
         return chosen
 
     def _entry_passive(self, u):
+        if u.equipment:
+            dragon_gear.on_entry(self, u)
+        if u.cards:
+            from ..content import dragon_cards
+            dragon_cards.on_entry(self, u)
         if u.entry_cd:
             return
         self._event("entry_passive", uid=u.uid)
+        if u.passive_id:
+            from ..content import dragon
+            dragon.on_entry(self, u)
         self._energy(u, u.entry_energy, "entry_energy")
         self._grades(u, u.entry_grades, "entry_grade")
         u.entry_cd = u.entry_cooldown
@@ -181,6 +203,8 @@ class Battle(Audit, Effects, Releases):
         self._event("switch", uid=u.uid, side=side, source=source)
         self._book(u, "enter")
         self._entry_passive(u)
+        if source != "initial" and self.current(1-side) and self.current(1-side).equipment:
+            dragon_gear.on_opponent_entry(self, side)
         if u.extra_entry and source != "initial":
             self._extras.append((side, u.uid, "entry"))
 
@@ -203,6 +227,7 @@ class Battle(Audit, Effects, Releases):
             if u is None or u.hp:
                 continue
             if u.revive:
+                self.pending_overflow.pop(side, None)
                 u.revive -= 1
                 u.hp = u.max_hp
                 self._event("revive", uid=u.uid)
@@ -221,12 +246,13 @@ class Battle(Audit, Effects, Releases):
         self.result = result
         self._actions.clear()
         self._extras.clear()
+        self.pending_overflow.clear()
         self._event("terminal", result=list(result), reason=reason)
 
     def _act(self, a):
         u, cmd = self.current(a.side), a.command
         if cmd.kind == "switch":
-            if "no_switch" not in u.effects and self.teams[a.side][cmd.index].hp:
+            if not u.cannot_switch and "no_switch" not in u.effects and self.teams[a.side][cmd.index].hp:
                 self._leave(a.side, "switch")
                 self._enter(a.side, cmd.index, "switch")
             else:
@@ -276,5 +302,12 @@ class Battle(Audit, Effects, Releases):
                 self._extra_count = 0
                 self.control.clear()
                 self.counters.clear()
+                self.first_hits.clear()
+                for side in self.entry_order:
+                    u = self.current(side)
+                    if u.passive_id and u.uid not in self.acted:
+                        from ..content import dragon
+                        dragon.on_idle(self, u)
+                self.acted.clear()
                 self._ask("normal", (0, 1))
         return self.request

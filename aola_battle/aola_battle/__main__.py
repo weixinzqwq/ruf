@@ -10,7 +10,12 @@ from .replay import from_setup, record, replay, save
 def describe(b, side, command):
     if command.kind == "skill":
         s = b.current(side).skills[command.index]
-        stats = [f"先发 {s.priority}", f"PP {s.pp if s.pp is not None else '∞'}"]
+        priority = 250 if b.request.kind == "extra" else s.priority
+        stats = [f"先发 {priority}", f"PP {s.pp if s.pp is not None else '∞'}"]
+        if s.hp_cost_pct:
+            stats.append(f"耗当前 HP {s.hp_cost_pct}%")
+        if s.transform:
+            stats.append("献祭首个存活替补 · 限一次")
         for label, value in (("威力", s.power), ("光能消耗", s.energy), ("耗血", s.hp_cost),
                              ("回复", s.heal), ("护盾", s.shield), ("冷却", s.cooldown)):
             if value:
@@ -29,6 +34,12 @@ def describe(b, side, command):
 def choose(b, side, interactive):
     legal = b.legal(side)
     if not interactive:
+        if b.rules.content == "star-dragon.singles.v1" and side == 0 and b.request.kind != "replace":
+            choices = [c for c in legal if c.kind == "skill"]
+            for skill_id in (330082, 330084, 330083, 330077, 410055, 320094):
+                for c in choices:
+                    if b.current(side).skills[c.index].id == skill_id:
+                        return c
         return legal[0]
     print("\n".join(f"{i+1}. {describe(b,side,c)}" for i,c in enumerate(legal)))
     while True:
@@ -48,6 +59,13 @@ def show_events(events, names, skills):
             print(f"  {who} 护盾吸收 {e['absorbed']}，损失 {e['lost']} HP，剩余 {e['hp_after']} HP")
         elif kind == "heal":
             print(f"  {who} 回复 {e['actual']} HP")
+        elif kind == "star_domain":
+            print(f"  {who} 的星神之域挡下了本次攻击")
+        elif kind in ("star_echo", "overflow"):
+            label = "寂照恒宙" if kind == "star_echo" else "溢伤传导"
+            print(f"  {label} → {names[e['target']]}  {e['amount']}")
+        elif kind == "sacrifice":
+            print(f"  献祭 {who}")
         elif kind == "accuracy" and not e["landed"]:
             print(f"  第 {e['segment']} 段未命中")
         elif kind == "outcome":
@@ -85,13 +103,20 @@ def run(b, play=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="奥拉单打离线演练，内置阵容为合成样例")
+    parser = argparse.ArgumentParser(description="奥拉单打离线演练，--dragon 可试玩上古星龙")
     parser.add_argument("mode", choices=["demo", "play", "replay", "setup"], nargs="?", default="demo")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--input", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--dragon", action="store_true", help="使用上古星龙 6v6 单打演练阵容")
+    parser.add_argument("--attack", type=int, choices=(330077, 410055, 320094),
+                        help="指定星龙的可替换攻击技能")
     args = parser.parse_args()
+    if args.dragon and args.input:
+        parser.error("--dragon and --input are alternative setups")
+    if args.attack and not args.dragon:
+        parser.error("--attack requires --dragon")
     if args.mode == "replay" and not args.input:
         parser.error("replay needs --input")
     if args.mode == "setup" and not args.output:
@@ -102,14 +127,18 @@ def main():
     if args.mode == "replay":
         b = replay(data)
     else:
-        b = from_setup(data) if data is not None else demo(args.seed, args.rounds)
+        if args.dragon:
+            from .content.dragon import practice
+            b = practice(args.seed, args.rounds, args.attack or 330077)
+        else:
+            b = from_setup(data) if data is not None else demo(args.seed, args.rounds)
         if args.mode == "setup":
             save(args.output, b.initial)
             return
         run(b, args.mode == "play")
     if args.output:
         save(args.output, record(b))
-    print(json.dumps(dict(mode=args.mode, version=b.rules.version, seed=b.seed,
+    print(json.dumps(dict(mode=args.mode, version=b.rules.version, content=b.rules.content, seed=b.seed,
                           round=b.round, completed=b.completed, result=b.result,
                           truncated=b.truncated, decisions=len(b.history),
                           events=len(b.events), draws=b.draws, net_loss=b.audit()),

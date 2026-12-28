@@ -50,6 +50,7 @@ class HitInput:
     before_grade: Number = 0
     after_grade: Number = 0
     heaven_sword: bool = False
+    penetration: int = 0
     p0: Number = 0
     a: Number = 1
     b: Number = 0
@@ -111,7 +112,10 @@ def direct_damage(hit: HitInput) -> HitTrace:
     D = ((exact(hit.attack) * exact(hit.attack_factor) + exact(hit.before_grade))
          * attack_multiplier + exact(hit.after_grade))
     original = exact(hit.defense) * exact(hit.defense_factor) * defense_multiplier
-    S = max(original * Fraction(55, 100), Fraction(2000)) if hit.heaven_sword else original
+    if type(hit.penetration) is not int or not 0 <= hit.penetration <= 100:
+        raise ValueError("invalid penetration percentage")
+    penetration = hit.penetration or (45 if hit.heaven_sword else 0)
+    S = max(original * Fraction(100-penetration, 100), Fraction(2000)) if penetration else original
     if original <= 0 or D < 0:
         raise ValueError("invalid attack or defense")
     k = Fraction(8 * hit.level + 40, 1000)
