@@ -49,3 +49,20 @@ class LiveDuel(TestCase):
         self.data["casts"][0]["target"][5] -= 1
         with self.assertRaisesRegex(ValueError, "target balance"):
             compare(self.data)
+
+    def test_hp_bonus_bounds_separate_the_burst_control(self):
+        rows = compare(self.data)
+        scaled = [r for r in rows if r["hp_bonus"] is not None]
+        self.assertEqual([r["skill"] for r in scaled], [330077]*4 + [330083]*4)
+        self.assertEqual(sum(r["inside"] for r in scaled), 5)
+        self.assertTrue(all(r["inside"] and r["hp_bonus"] is None for r in rows[-8:]))
+        self.assertTrue(all(r["trace"]["inputs"]["Y"] == "19/25" for r in rows[-8:]))
+        self.assertEqual(scaled[4]["hp_bonus"]["hp_pct"], 87.535)
+        self.assertEqual(scaled[4]["hp_bonus"]["upper_pct"], 76.526)
+        self.assertEqual(scaled[1]["hp_bonus"]["upper_pct"], 100)
+        self.assertGreater(scaled[1]["hp_bonus"]["lower_pct"] / scaled[1]["hp_bonus"]["hp_pct"],
+                           scaled[4]["hp_bonus"]["upper_pct"] / scaled[4]["hp_bonus"]["hp_pct"])
+        for r in scaled:
+            bonus = r["hp_bonus"]
+            self.assertEqual(bonus["lower_pct"] <= bonus["hp_pct"] < bonus["upper_pct"],
+                             r["inside"])

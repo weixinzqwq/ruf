@@ -10,7 +10,7 @@
 | 持续效果、控制、等级 | [效果](../tests/core/test_effects.py)、[交互](../tests/core/test_interactions.py) | 不同内容的驱散顺序、异常概率和通用免疫 |
 | 公式、护盾、限伤、无效 | [数值](../tests/formula)、[整招结算](../tests/scenarios/test_protection.py) | 随机分布、缺少的乘区输入、单打实际落血 |
 | 多段、补位、复活和反击 | [反应与补位](../tests/scenarios/test_reactions.py)、[回放](../tests/replay) | M11 全组合、特殊复活时点、通用召唤与退场 |
-| 5672、5673 上古星龙 | [6v6 技能、被动、形态与装备魂卡](../reports/P2-star-dragon.md)及[内容测试](../tests/content) | 真实配置与演练结合。未验证完整 PVP 落血、复活背包、通用击杀监听或双打 |
+| 5672、5673 上古星龙 | [6v6 技能、被动、形态与装备魂卡](../reports/P2-star-dragon.md)及[内容测试](../tests/content) | [按体力增伤](../reports/duel_211548.md)暂用线性近似，330084 不含此项。未验证完整 PVP 落血、复活背包、通用击杀监听或双打 |
 | 400019 | [内容片段](../aola_battle/content/catalog.py)、[场景](../tests/scenarios/test_content.py) | 指定头领条件 |
 | 真实样本 | [P0](../reports/P0.md)、[P3](../reports/P3.md)、[木人桩](../reports/conditional.md) | 三场开发资料无双方完整决策。木人桩 27 段超暂用区间 |
 | RL | [环境与策略](../tests/rl)、[P4.1](../reports/P4.1.md) | 合成结构化观测、合法动作和简单策略可运行。训练与真实评估未执行 |

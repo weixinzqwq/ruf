@@ -155,6 +155,7 @@ class Releases:
                     from ..content import dragon
                     dragon.modify_hit(u, t, s, modifiers)
                 if s.hp_scaling:
+                    # Provisional simulation only. The skill text gives a cap, not a linear curve.
                     modifiers["Y"] = exact(modifiers.get("Y", 0)) + Fraction(t.hp, t.max_hp)
                 grade = s.target_attack_grade
                 if s.grade_bonus:

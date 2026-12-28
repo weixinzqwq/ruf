@@ -125,6 +125,21 @@ def unit(data, state):
     return u
 
 
+def hp_bonus_bounds(inputs, hp, maximum, damage):
+    """Envelope for a hypothetical additive Y bonus, not a fitted skill formula."""
+    share = Fraction(hp, maximum)
+    # Remove only the provisional HP term. At r=255, W is affine in added Y here.
+    y = Fraction(inputs["Y"]) - share
+    base = _independent_w(dict(inputs, Y=y))
+    slope = _independent_w(dict(inputs, Y=y+1)) - base
+    check(inputs["r"] == 255 and slope > 0, "cannot invert HP term")
+    # damage <= (base + slope * bonus) * r/255 < damage+1
+    lower = max(0, (damage-base)/slope)
+    upper = min(1, (Fraction((damage+1)*255, 217)-base)/slope)
+    return dict(hp_pct=round(float(share)*100, 3), lower_pct=round(float(lower)*100, 3),
+                upper_pct=round(float(upper)*100, 3))
+
+
 def compare(data, *, freeze=False):
     """Condition on observed previous HP changes, not a fitted server roll."""
     rows = []
@@ -150,11 +165,12 @@ def compare(data, *, freeze=False):
                 check(high == Fraction(trace["W"]) and int(high) == hit.amount, "arithmetic divergence")
                 grid = [int(high * r / 255) for r in range(217, 256)]
                 delta = min(grid, key=lambda value: abs(value + amount)) + amount
+                bounds = hp_bonus_bounds(trace["inputs"], hp, t[3], -amount) if s.hp_scaling else None
                 count += 1
                 rows.append(dict(line=cast["line"], segment=count, skill=s.id, hp=hp,
                                  critical=bool(typ), observed=-amount, low=grid[0], mid=grid[19],
                                  high=grid[-1], nearest_delta=delta, inside=grid[0] <= -amount <= grid[-1],
-                                 trace=trace))
+                                 hp_bonus=bounds, trace=trace))
             hp = min(t[3], max(0, hp + amount))
         check(count == s.hits and hp == t[5], "target balance or hit count")
         check(min(a[3], a[2] + sum(cast["self_changes"])) == a[5], "actor balance")
@@ -198,7 +214,8 @@ def diagnostics(data):
 def export_csv(path, rows):
     with path.open("w", encoding="utf-8-sig", newline="") as stream:
         out = csv.writer(stream, lineterminator="\n")
-        out.writerow("回包行 技能 段 暴击 段前HP 实测 低217 中236 高255 最近档减实测 区间内 攻级 防级 P C D S N X Y Z u V Qeff".split())
+        out.writerow("回包行 技能 段 暴击 段前HP 实测 低217 中236 高255 最近档减实测 区间内 攻级 防级 P C D S N X Y Z u V Qeff".split()
+                     + ["暂用线性血量项(%)", "推算血量增伤下界(%)", "推算血量增伤上界(%)"])
         for row in rows:
             trace = row["trace"]
             x = trace["inputs"]
@@ -206,7 +223,8 @@ def export_csv(path, rows):
                                            "observed", "low", "mid", "high", "nearest_delta", "inside")]
                          + [trace["used_attack_grade"], x["defense_grade"]]
                          + [round(float(Fraction((x if k in ("X", "Y", "Z", "V") else trace)[k])), 8)
-                            for k in "P C D S N X Y Z u V Qeff".split()])
+                            for k in "P C D S N X Y Z u V Qeff".split()]
+                         + [(row["hp_bonus"] or {}).get(k) for k in ("hp_pct", "lower_pct", "upper_pct")])
 
 
 def main():
