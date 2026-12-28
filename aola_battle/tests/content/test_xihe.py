@@ -51,11 +51,14 @@ class XiheTests(TestCase):
         step(b, HIT)
         self.assertEqual(len(events(b, "star_echo")), 1)
         self.assertEqual(len(events(b, "immunity")), 1)
+        self.assertEqual((b.request.kind, b.current(0).hp), ("normal", 17908))
+        self.assertEqual(b.current(1).effects[TRACK].amount, 8)
+        step(b, Command("skill", 3), HIT)
         self.assertEqual(b.request.kind, "replace")
         self.assertEqual(events(b, "faint")[-1]["uid"], "xihe")
-        self.assertEqual(b.current(1).effects[TRACK].amount, 10)
+        self.assertEqual(b.current(1).effects[TRACK].amount, 7)
         step(b, SWAP)
-        self.assertEqual(b.current(1).effects[TRACK].amount, 9)
+        self.assertEqual(b.current(1).effects[TRACK].amount, 6)
         replay(record(b))
 
     def test_ignore_only_positive_defense_and_account_flat(self):

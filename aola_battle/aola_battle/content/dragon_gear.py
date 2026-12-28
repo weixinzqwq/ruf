@@ -61,7 +61,9 @@ def offensive_suit(unit):
 
 
 def flat(unit, key):
-    return unit.ability_flat.get(key, 0) + (1500 if key == "sp_attack" and offensive_suit(unit) else 0)
+    # The suit remains equipped after sacrifice, but its flat attack no longer applies.
+    suit = key == "sp_attack" and unit.form != 5673 and offensive_suit(unit)
+    return unit.ability_flat.get(key, 0) + (1500 if suit else 0)
 
 
 def stat(unit, key):

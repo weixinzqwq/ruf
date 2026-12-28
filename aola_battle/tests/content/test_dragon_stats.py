@@ -16,7 +16,7 @@ class DragonStatsTests(TestCase):
     def test_transformed_non_hp_stats_only(self):
         stats = panel(5673)
         self.assertEqual([stats[k] for k in ("attack", "defense", "sp_attack", "sp_defense", "speed")],
-                         [2413, 11770, 22570, 9297, 8226])
+                         [2413, 11770, 22567, 9297, 8226])
         custom = dict(panel(5672), hp=1000, max_hp=1500, speed=901)
         template = panel(5673, mortal=custom)
         self.assertEqual((template["hp"], template["max_hp"], template["speed"]), (1000, 1500, 1351))

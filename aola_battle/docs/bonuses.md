@@ -24,7 +24,7 @@ star = bonuses.equip(dragon.star_dragon(), "E")
 control = bonuses.equip(dragon.star_dragon("control"), "E", account={})
 ```
 
-命名配置与手动晶钥互斥。手动实例可传 `equip(unit, keys=(16, 1), summoner=(1, 11), book=(9, 9))`，百分比用 9 表示 9%。同队账号、图鉴和召唤师冲突会拒绝初始化。固定攻击加在临时百分比之后、等级之前，军团和训练师分别用 `guild_attack`、`trainer_attack`。天工树暴伤 `tree_crit_pct` 进入 `cd`，天工树增伤 `tree_damage_pct` 进入 `Y`，训练师最终增伤 `trainer_final_pct` 进入 `Z`。仅光启亚比受益于图鉴。
+命名配置与手动晶钥互斥。手动实例可传 `equip(unit, keys=(16, 1), summoner=(1, 11), book=(9, 9))`，百分比用 9 表示 9%。同队账号、图鉴和召唤师冲突会拒绝初始化。固定攻击加在临时百分比之后、等级之前，军团和训练师分别用 `guild_attack`、`trainer_attack`。星神之躯 5673 不再获得这两项固定攻击及装备的进战固定特攻，晶钥、星梦、穿透和伤害乘区仍按原规则。天工树暴伤 `tree_crit_pct` 进入 `cd`，天工树增伤 `tree_damage_pct` 进入 `Y`，训练师最终增伤 `trainer_final_pct` 进入 `Z`。仅光启亚比受益于图鉴。
 
 ## 体力拆分
 

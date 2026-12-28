@@ -4,14 +4,22 @@ from fractions import Fraction
 from ..formula import UnresolvedRule
 
 
-def panel(form: int, *, mortal: dict[str, int] | None = None) -> dict[str, int]:
-    """E at 2401. The 5673 template's HP is overwritten at sacrifice."""
+def base_panel(form: int, *, mortal: dict[str, int] | None = None) -> dict[str, int]:
+    """Before percentage effects. Only E's observed loadout has a confirmed star base."""
     if form not in (5672, 5673):
         raise ValueError("expected 5672 or 5673")
-    stats = dict(mortal) if mortal is not None else dict(
+    if mortal is not None:
+        return dict(mortal)
+    return dict(
         hp=73517, max_hp=73517, level=100,
-        attack=1609, defense=7847, sp_attack=15047, sp_defense=6198, speed=5484,
+        attack=1609, defense=7847, sp_attack=15040 + 5 if form == 5673 else 15047,
+        sp_defense=6198, speed=5484,
     )
+
+
+def panel(form: int, *, mortal: dict[str, int] | None = None) -> dict[str, int]:
+    """Preview with transformation alone. HP is overwritten at sacrifice."""
+    stats = base_panel(form, mortal=mortal)
     if form == 5673:
         for key in ("attack", "defense", "sp_attack", "sp_defense", "speed"):
             stats[key] = stats[key] * 3 // 2

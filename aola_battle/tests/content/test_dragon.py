@@ -2,7 +2,7 @@ from fractions import Fraction
 from unittest import TestCase
 
 from aola_battle import Battle, Command, Effect, Rules, Skill, Unit
-from aola_battle.content import dragon, dragon_gear, dragon_stats
+from aola_battle.content import bonuses, dragon, dragon_gear, dragon_stats
 from aola_battle.replay import record, replay
 from rl.env import BattleEnv, Action
 
@@ -166,20 +166,34 @@ class DragonTests(TestCase):
                 replay(record(b))
         self.assertEqual(outcomes, {50: {True, False}, 25: {True, False}})
 
-    def test_percent_and_flat_share_formula_inputs(self):
-        a = dragon.star_dragon()
-        for form in [a, a.transformation]:
-            form.ability_pct["sp_attack"] = 6
-            form.ability_flat["sp_attack"] = 317
+    def test_star_loses_flat_attack_but_keeps_key_dream_and_final_damage(self):
+        a = bonuses.equip(dragon.star_dragon(), keys=(13,), account=bonuses.EXAMPLE_ACCOUNT)
         b = scene(hero=a)
+        self.assertEqual(dragon_gear.flat(b.current(0), "sp_attack"), 3817)
         v = use(b, 330082)
-        self.assertEqual(dragon_gear.stat(v, "sp_attack"), 15047*206//100 + 1817)
+        self.assertEqual(dragon_gear.flat(v, "attack"), 0)
+        self.assertEqual(dragon_gear.stat(v, "sp_attack"), 15045*206//100)
         use(b, 330083)
         trace = events(b, "formula")[0]["trace"]
         self.assertEqual(Fraction(trace["inputs"]["attack_factor"]), Fraction(206, 100))
-        self.assertEqual(Fraction(trace["inputs"]["before_grade"]), 1817)
-        self.assertEqual(Fraction(trace["D"]), (15047*Fraction(206, 100)+1817)*Fraction(5, 4))
+        self.assertEqual(Fraction(trace["inputs"]["before_grade"]), 0)
+        self.assertEqual(Fraction(trace["inputs"]["Z"]), Fraction(106, 100))
+        self.assertEqual(Fraction(trace["D"]), 15045*Fraction(206, 100)*Fraction(5, 4))
         replay(record(b))
+
+    def test_duel_transformation_and_custom_panel(self):
+        for stats, base in ((None, 15045), (dict(dragon_stats.panel(5672), sp_attack=12000), 12000)):
+            a = bonuses.equip(dragon.star_dragon(stats=stats), "E")
+            b = scene(hero=a)
+            self.assertEqual(dragon_gear.stat(b.current(0), "sp_attack"), a.sp_attack*150//100 + 3817)
+            v = use(b, 330082)
+            self.assertEqual(dragon_gear.stat(v, "sp_attack"), base*2)
+            self.assertEqual(dragon_gear.flat(b.teams[0][2], "sp_attack"), 2317)
+            self.assertIn(dragon_gear.SWORD, v.effects)
+            use(b, 330083)
+            trace = events(b, "formula")[0]["trace"]
+            self.assertEqual(Fraction(trace["D"]), base*2*Fraction(5, 4))
+            replay(record(b))
 
     def test_dynamic_cap_does_not_duplicate_effects_or_rng(self):
         b = scene(targets=[enemy(skill_cap=1000)])
@@ -214,7 +228,7 @@ class DragonTests(TestCase):
         self.assertEqual([s.id for s in v.skills], [330083, 330084, 330085, 330076, 330077])
         self.assertEqual((b.request.kind, b.request.sides), ("extra", (0,)))
         self.assertNotIn(Command("skill", 2), b.legal(0))
-        self.assertEqual(dragon_gear.stat(v, "sp_attack"), 15047*2 + 1500)
+        self.assertEqual(dragon_gear.stat(v, "sp_attack"), 30090)
         use(b, 330083)
         self.assertFalse(any(c.kind == "switch" for c in b.legal(0)))
         self.assertEqual(v.skills[0].pp, 5)

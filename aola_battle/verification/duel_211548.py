@@ -6,7 +6,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from aola_battle import Battle, Rules
-from aola_battle.content import bonuses, dragon, xihe
+from aola_battle.content import bonuses, dragon, dragon_gear, xihe
 from .records import before_actions, load
 from .xihe_compare import _independent_w
 
@@ -114,12 +114,18 @@ def unit(data, state):
         u = bonuses.equip(dragon.star_dragon(), "E")
         if form == 5673:
             u = u.transformation
-    u.sp_attack, u.sp_defense = (sum(map(int, v.split("#"))) for v in data["panels"][str(form)])
+    ea3, ea4 = data["panels"][str(form)]
+    if form == 5673:
+        # The unchanged packet panel is not the attack base used after sacrifice.
+        check(ea3 == "6350#5420#2635#1#1#635#1#1#1#1#1", "unknown star base")
+    else:
+        u.sp_attack = sum(map(int, ea3.split("#")))
+    u.sp_defense = sum(map(int, ea4.split("#")))
     u.hp, u.max_hp = hp, maximum
     return u
 
 
-def compare(data, *, freeze=False, star_stat=None):
+def compare(data, *, freeze=False):
     """Condition on observed previous HP changes, not a fitted server roll."""
     rows = []
     for cast in data["casts"]:
@@ -128,10 +134,6 @@ def compare(data, *, freeze=False, star_stat=None):
         u, v = b.current(0), b.current(1)
         if not cast["first"]:
             b.acted.add(v.uid)
-        if star_stat is not None and a[0] == 5673:
-            # Diagnostic replacement of D before grades, never the main prediction.
-            from aola_battle.content.dragon_gear import stat
-            u.ability_flat["sp_attack"] += star_stat - stat(u, "sp_attack")
         s = next(s for s in u.skills if s.id == cast["skill"])
         hp, count = t[2], 0
         for typ, amount in zip(cast["types"], cast["amounts"], strict=True):
@@ -169,6 +171,8 @@ def diagnostics(data):
     # floor(stat * pct / 100) == observed
     low = max((value*100+pct-1)//pct for pct, value in evidence)
     high = min(((value+1)*100-1)//pct for pct, value in evidence)
+    b = Battle([[unit(data, four["actor"])], [unit(data, four["target"])]], Rules())
+    stat = dragon_gear.stat(b.current(0), "sp_attack")
     reserve = data["reserve"]
     hp = eight["target"][2]
     for i, amount in enumerate(eight["amounts"]):
@@ -187,8 +191,8 @@ def diagnostics(data):
     return dict(entry_attack=[low, high], echo=echo,
                 first_if_full=reserve[0][2]-reserve[0][1], second=reserve[0][1]-reserve[1][1],
                 lethal_overflow=-amount-hp, replacement_loss=reserve[1][1]-reserve[2][1],
-                inside_by_stat={k: sum(r["inside"] for r in compare(data, star_stat=k)
-                                       if r["line"] in (46, 52)) for k in range(low, high+1)})
+                star_attack=stat, observed=[value for _, value in evidence],
+                predicted=[stat*pct//100 for pct, _ in evidence])
 
 
 def export_csv(path, rows):

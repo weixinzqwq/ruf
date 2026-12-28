@@ -57,7 +57,7 @@ def star_dragon(uid="dragon", *, optional=330077, critical=0, anti_crit=0,
 
     def make(star):
         form = 5673 if star else 5672
-        spec = dragon_stats.panel(5672, mortal=stats)
+        spec = dragon_stats.base_panel(form, mortal=stats)
         table = skills(star, optional, critical=critical, anti_crit=anti_crit)
         unit = Unit(uid, "上古星龙·星神之躯" if star else "上古星龙·凡世之躯",
                     skills=table, form=form, element=50 if star else 32, light=True,

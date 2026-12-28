@@ -110,7 +110,8 @@ def apply_team(team):
                     unit.ability_pct[stat] = unit.ability_pct.get(stat, 0) + value
             account = spec.get("account", {})
             flat = account.get("guild_attack", 0) + account.get("trainer_attack", 0)
-            if flat:
+            # Star form loses guild and trainer attack, but retains damage modifiers.
+            if flat and unit.form != 5673:
                 for stat in ("attack", "sp_attack"):
                     unit.ability_flat[stat] = unit.ability_flat.get(stat, 0) + flat
             if not spec.get("hp_included", True):

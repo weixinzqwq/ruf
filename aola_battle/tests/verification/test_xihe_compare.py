@@ -121,9 +121,11 @@ class XiheComparisonTests(TestCase):
             path = Path(folder) / "pair.json"
             save(path, data)
             hits = compare_replay(path)
-            self.assertEqual([s["skill"] for s in hits], [390111] + [330077] * 4 + [330083] * 4)
+            self.assertEqual([s["skill"] for s in hits], [390111] + [330077] * 4 + [330083] * 4
+                             + [390111, 390113] + [330083] * 4)
             self.assertEqual([s["direct"] for s in hits],
-                             [12616, 7307, 9650, 7871, 8595, 13575, 17529, 18136, 16178])
+                             [12616, 7307, 9650, 7871, 8595, 12046, 15723, 16452, 14869,
+                              4890, 6167, 6990, 7054, 7673, 7298])
             x = next(e["trace"]["inputs"] for e in data["events"]
                      if e["kind"] == "formula" and e["uid"] == "xihe")
             self.assertEqual((x["b"], x["c"], x["Z"]), (0, "23/20", "59/50"))
