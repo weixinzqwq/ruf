@@ -1,0 +1,19 @@
+# 机制与内容覆盖
+
+这里的“已测”表示自动化断言通过。实战证据单列。测试名称中的编号表示相关分支，完整验收仍以[执行方案](../../aola_battle_engine_execution_plan.md)为准。
+
+| 模块 | 已测入口 | 尚未覆盖或需核实 |
+|---|---|---|
+| 先发、速度、资源、技能失败 | [轮次](../tests/core/test_turns.py)、[交互](../tests/core/test_interactions.py) | 真实先发度表、全部 O03 和 M05 多行动组合 |
+| 持续效果、控制、等级 | [效果](../tests/core/test_effects.py)、[交互](../tests/core/test_interactions.py) | 不同内容的驱散顺序、异常概率和通用免疫 |
+| 公式、护盾、限伤、无效 | [数值](../tests/formula)、[整招结算](../tests/scenarios/test_protection.py) | 随机分布、缺少的乘区输入、单打实际落血 |
+| 多段、补位、复活和反击 | [反应与补位](../tests/scenarios/test_reactions.py)、[回放](../tests/replay) | M11 全组合、特殊复活时点、通用召唤与退场 |
+| 330080、330082、400019 | [内容片段](../aola_battle/content/catalog.py)、[场景](../tests/scenarios/test_content.py)、[变身](../tests/content/test_form.py) | 仅部分被动、单打献祭和指定头领条件。新形态其他技能、背包伤亡与复活、击杀归属监听未齐 |
+| 真实样本 | [P0](../reports/P0.md)、[P3](../reports/P3.md)、[木人桩](../reports/conditional.md) | 三场开发资料无双方完整决策。木人桩 27 段超暂用区间 |
+| RL | [环境与策略](../tests/rl)、[P4.1](../reports/P4.1.md) | 合成结构化观测、合法动作和简单策略可运行。训练与真实评估未执行 |
+
+## 阵容边界
+
+`example.v1` 的[固定样例](../aola_battle/content/__init__.py)双方均为巡风首发、磐石替补。技能为破阵、疾袭、聚能盾及震荡、反震、恢复。巡风回合末回光，磐石受击后每回合最多反击一次。无后续形态。用 README 的 `setup` 命令可导出完整配置。
+
+P2.2 的 A、C、E 批及 B、D 批剩余内容延期。5672 → 5673 仅有局部实证，不能登记为完整可用队伍。`reports/eligible_rosters.json` 保持空名单。

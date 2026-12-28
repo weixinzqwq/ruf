@@ -1,0 +1,722 @@
+[
+  {
+    "battle_id": "R11-1",
+    "seq": 21,
+    "source_line": 26,
+    "cmd": "2411",
+    "kind": "release",
+    "actor": "X",
+    "skill_id": 390115,
+    "segments": [
+      {
+        "entity": "X",
+        "hpType": [],
+        "hpIncList": [],
+        "hpInc": 0
+      }
+    ],
+    "targets": [
+      {
+        "entity": "X",
+        "slot": 11
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "X",
+        "role": "active",
+        "fields": {
+          "c0": 0,
+          "s0": 80776,
+          "r": 5939,
+          "bal": "1#2#2#2#2#2#0#1",
+          "st": "stamp_0.8_0.8_0.8_0.8_0.8_0.8_0.8_0.8,-1,122,307,ctkbuff_16,ctkbuff_1,gqzs_9.0_11.5,skfzcs_1,gqboss1305,suit_1599_2_1,suit_1599_3_1,suit_1599_4_1,cbf_1270_2,cbf_1232_999,cbf_1005_999,cbf_1176_999,cbf_1514_999,cbf_1200_1,cbf_1287_2,cbf_1339_999,cbf_1161_999,cbf_1515_999,skfzzt,xdwct_31",
+          "st2": "",
+          "pp:390111": "5/6"
+        }
+      },
+      {
+        "entity": "X",
+        "role": "active",
+        "fields": {
+          "c0": 0,
+          "s0": 80776,
+          "r": 5939,
+          "bal": "1#2#2#2#2#2#0#1",
+          "st": "stamp_0.8_0.8_0.8_0.8_0.8_0.8_0.8_0.8,-1,122,307,ctkbuff_16,ctkbuff_1,gqzs_9.0_11.5,skfzcs_1,gqboss1305,suit_1599_2_1,suit_1599_3_1,suit_1599_4_1,cbf_1270_2,cbf_1232_999,cbf_1005_999,cbf_1176_999,cbf_1514_999,cbf_1200_1,cbf_1287_2,cbf_1339_999,cbf_1161_999,cbf_1515_999,skfzzt,xdwct_31",
+          "st2": "",
+          "pp:390111": "5/6"
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 24,
+    "source_line": 29,
+    "cmd": "2413",
+    "kind": "switch",
+    "actor": "W",
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "W",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -3292
+        ],
+        "hpInc": -3292
+      },
+      {
+        "entity": "p1",
+        "hpType": [],
+        "hpIncList": [],
+        "hpInc": 0
+      }
+    ],
+    "targets": [
+      {
+        "entity": "W",
+        "slot": 11
+      },
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "X",
+        "role": "old",
+        "fields": {
+          "c0": 0,
+          "s0": 80776,
+          "r": 5939,
+          "bal": "1#2#2#2#2#2#0#1",
+          "st": "stamp_0.8_0.8_0.8_0.8_0.8_0.8_0.8_0.8,-1,122,307,ctkbuff_16,ctkbuff_1,gqzs_9.0_11.5,skfzcs_1,gqboss1305,suit_1599_2_1,suit_1599_3_1,suit_1599_4_1,cbf_1270_2,cbf_1232_999,cbf_1005_999,cbf_1176_999,cbf_1514_999,cbf_1200_1,cbf_1287_2,cbf_1339_999,cbf_1161_999,cbf_1515_999,skfzzt,xdwct_31",
+          "st2": "",
+          "pp:390111": "5/6"
+        }
+      },
+      {
+        "entity": "W",
+        "role": "active",
+        "fields": {
+          "c0": 62565,
+          "s0": 65857,
+          "r": 6012
+        }
+      },
+      {
+        "entity": "W",
+        "role": "active",
+        "fields": {
+          "c0": 62565,
+          "s0": 65857,
+          "r": 6012
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 26,
+    "source_line": 31,
+    "cmd": "2423",
+    "kind": "refresh",
+    "actor": null,
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "W",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -6584
+        ],
+        "hpInc": -6584
+      },
+      {
+        "entity": "p1",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -4600
+        ],
+        "hpInc": -4600
+      }
+    ],
+    "targets": [
+      {
+        "entity": "W",
+        "slot": 11
+      },
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "W",
+        "role": "active",
+        "fields": {
+          "c0": 55981,
+          "s0": 65857,
+          "r": 6012
+        }
+      },
+      {
+        "entity": "L",
+        "role": "bench",
+        "fields": {
+          "c0": 72910,
+          "s0": 81010,
+          "r": 6006
+        }
+      },
+      {
+        "entity": "Y",
+        "role": "bench",
+        "fields": {
+          "c0": 61629,
+          "s0": 68475,
+          "r": 5044
+        }
+      }
+    ],
+    "bench_count": 8,
+    "bench_sizes": [
+      4,
+      4
+    ]
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 33,
+    "source_line": 38,
+    "cmd": "2423",
+    "kind": "refresh",
+    "actor": null,
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "W",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -6584
+        ],
+        "hpInc": -6584
+      },
+      {
+        "entity": "p1",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -4600
+        ],
+        "hpInc": -4600
+      }
+    ],
+    "targets": [
+      {
+        "entity": "W",
+        "slot": 11
+      },
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "W",
+        "role": "active",
+        "fields": {
+          "c0": 52689,
+          "s0": 65857,
+          "r": 6012
+        }
+      },
+      {
+        "entity": "L",
+        "role": "bench",
+        "fields": {
+          "c0": 64810,
+          "s0": 81010,
+          "r": 6006
+        }
+      },
+      {
+        "entity": "Y",
+        "role": "bench",
+        "fields": {
+          "c0": 54783,
+          "s0": 68475,
+          "r": 5044
+        }
+      }
+    ],
+    "bench_count": 8,
+    "bench_sizes": [
+      4,
+      4
+    ]
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 41,
+    "source_line": 46,
+    "cmd": "2423",
+    "kind": "refresh",
+    "actor": null,
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "W",
+        "hpType": [],
+        "hpIncList": [],
+        "hpInc": 0
+      },
+      {
+        "entity": "p1",
+        "hpType": [],
+        "hpIncList": [],
+        "hpInc": 0
+      }
+    ],
+    "targets": [
+      {
+        "entity": "W",
+        "slot": 11
+      },
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "W",
+        "role": "active",
+        "fields": {
+          "c0": 55983,
+          "s0": 65857,
+          "r": 6012
+        }
+      },
+      {
+        "entity": "X",
+        "role": "bench",
+        "fields": {
+          "c0": 80776,
+          "s0": 80776,
+          "r": 5939,
+          "st": "stamp_0.8_0.8_0.8_0.8_0.8_0.8_0.8_0.8,-1,122,307,ctkbuff_16,ctkbuff_1,gqzs_9.0_11.5,skfzcs_1,gqboss1305,suit_1599_2_1,suit_1599_3_1,suit_1599_4_1,cbf_1270_2,cbf_1232_999,cbf_1005_999,cbf_1176_999,cbf_1514_999,cbf_1200_1,cbf_1287_2,cbf_1339_999,cbf_1161_999,cbf_1515_999,xdwct_31",
+          "st2": ""
+        }
+      },
+      {
+        "entity": "L",
+        "role": "bench",
+        "fields": {
+          "c0": 56710,
+          "s0": 81010,
+          "r": 6006
+        }
+      },
+      {
+        "entity": "Y",
+        "role": "bench",
+        "fields": {
+          "c0": 47937,
+          "s0": 68475,
+          "r": 5044
+        }
+      }
+    ],
+    "bench_count": 10,
+    "bench_sizes": [
+      5,
+      5
+    ]
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 42,
+    "source_line": 47,
+    "cmd": "2423",
+    "kind": "refresh",
+    "actor": null,
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "W",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -6584
+        ],
+        "hpInc": -6584
+      },
+      {
+        "entity": "p1",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -4600
+        ],
+        "hpInc": -4600
+      }
+    ],
+    "targets": [
+      {
+        "entity": "W",
+        "slot": 11
+      },
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "W",
+        "role": "active",
+        "fields": {
+          "c0": 55983,
+          "s0": 65857,
+          "r": 6012
+        }
+      }
+    ],
+    "bench_count": 0,
+    "bench_sizes": [
+      0,
+      0
+    ]
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 43,
+    "source_line": 48,
+    "cmd": "2402",
+    "kind": "decision",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 49,
+    "source_line": 54,
+    "cmd": "2423",
+    "kind": "refresh",
+    "actor": null,
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "W",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -6584
+        ],
+        "hpInc": -6584
+      },
+      {
+        "entity": "p1",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -4600
+        ],
+        "hpInc": -4600
+      }
+    ],
+    "targets": [
+      {
+        "entity": "W",
+        "slot": 11
+      },
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "W",
+        "role": "active",
+        "fields": {
+          "c0": 59273,
+          "s0": 65857,
+          "r": 6012
+        }
+      },
+      {
+        "entity": "X",
+        "role": "bench",
+        "fields": {
+          "c0": 72700,
+          "s0": 80776,
+          "r": 5939,
+          "st": "stamp_0.8_0.8_0.8_0.8_0.8_0.8_0.8_0.8,-1,122,307,ctkbuff_16,ctkbuff_1,gqzs_9.0_11.5,skfzcs_1,gqboss1305,suit_1599_2_1,suit_1599_3_1,suit_1599_4_1,cbf_1270_2,cbf_1232_999,cbf_1005_999,cbf_1176_999,cbf_1514_999,cbf_1200_1,cbf_1287_2,cbf_1339_999,cbf_1161_999,cbf_1515_999,xdwct_31",
+          "st2": ""
+        }
+      },
+      {
+        "entity": "L",
+        "role": "bench",
+        "fields": {
+          "c0": 48610,
+          "s0": 81010,
+          "r": 6006
+        }
+      },
+      {
+        "entity": "Y",
+        "role": "bench",
+        "fields": {
+          "c0": 41091,
+          "s0": 68475,
+          "r": 5044
+        }
+      }
+    ],
+    "bench_count": 10,
+    "bench_sizes": [
+      5,
+      5
+    ]
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 50,
+    "source_line": 55,
+    "cmd": "2402",
+    "kind": "decision",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 52,
+    "source_line": 57,
+    "cmd": "2405",
+    "kind": "ack",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 53,
+    "source_line": 58,
+    "cmd": "1402",
+    "kind": "sent",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 55,
+    "source_line": 60,
+    "cmd": "2413",
+    "kind": "switch",
+    "actor": "X",
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "X",
+        "hpType": [
+          2,
+          2
+        ],
+        "hpIncList": [
+          -1454,
+          -1496
+        ],
+        "hpInc": -2950
+      }
+    ],
+    "targets": [
+      {
+        "entity": "X",
+        "slot": 11
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "W",
+        "role": "old",
+        "fields": {
+          "c0": 59273,
+          "s0": 65857,
+          "r": 6012
+        }
+      },
+      {
+        "entity": "X",
+        "role": "active",
+        "fields": {
+          "c0": 69750,
+          "s0": 80776,
+          "r": 5939,
+          "bal": "2#2#2#2#1#2#0#1",
+          "st": "stamp_0.8_0.8_0.8_0.8_0.8_0.8_0.8_0.8,-1,122,307,ctkbuff_16,ctkbuff_1,gqzs_9.0_11.5,skfzcs_1,gqboss1305,suit_1599_2_1,suit_1599_3_1,suit_1599_4_1,cbf_1514_999,cbf_1515_999,cbf_1270_2,cbf_1232_999,cbf_1005_999,cbf_1176_999,cbf_1339_999,cbf_1161_999,xdwct_31",
+          "st2": "",
+          "pp:390111": "5/6"
+        }
+      },
+      {
+        "entity": "X",
+        "role": "active",
+        "fields": {
+          "c0": 69750,
+          "s0": 80776,
+          "r": 5939,
+          "bal": "2#2#2#2#1#2#0#1",
+          "st": "stamp_0.8_0.8_0.8_0.8_0.8_0.8_0.8_0.8,-1,122,307,ctkbuff_16,ctkbuff_1,gqzs_9.0_11.5,skfzcs_1,gqboss1305,suit_1599_2_1,suit_1599_3_1,suit_1599_4_1,cbf_1514_999,cbf_1515_999,cbf_1270_2,cbf_1232_999,cbf_1005_999,cbf_1176_999,cbf_1339_999,cbf_1161_999,xdwct_31",
+          "st2": "",
+          "pp:390111": "5/6"
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 64,
+    "source_line": 69,
+    "cmd": "2423",
+    "kind": "refresh",
+    "actor": null,
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "X",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -5654
+        ],
+        "hpInc": -5654
+      },
+      {
+        "entity": "p1",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -4600
+        ],
+        "hpInc": -4600
+      }
+    ],
+    "targets": [
+      {
+        "entity": "X",
+        "slot": 11
+      },
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "X",
+        "role": "active",
+        "fields": {
+          "c0": 75122,
+          "s0": 80776,
+          "r": 5939,
+          "bal": "3#3#5#-1#0#3#-1#1",
+          "st": "stamp_0.8_0.8_0.8_0.8_0.8_0.8_0.8_0.8,-1,122,307,ctkbuff_16,ctkbuff_1,gqzs_9.0_11.5,skfzcs_1,gqboss1305,suit_1599_2_1,suit_1599_3_1,suit_1599_4_1,cbf_1514_998,cbf_1515_998,cbf_1270_1,cbf_1232_998,cbf_1005_998,cbf_1176_998,cbf_1339_998,cbf_1161_998,xdwct_31",
+          "st2": "",
+          "pp:390111": "4/6"
+        }
+      },
+      {
+        "entity": "L",
+        "role": "bench",
+        "fields": {
+          "c0": 40510,
+          "s0": 81010,
+          "r": 6006
+        }
+      },
+      {
+        "entity": "W",
+        "role": "bench",
+        "fields": {
+          "c0": 52689,
+          "s0": 65857,
+          "r": 6012
+        }
+      },
+      {
+        "entity": "Y",
+        "role": "bench",
+        "fields": {
+          "c0": 34245,
+          "s0": 68475,
+          "r": 5044
+        }
+      }
+    ],
+    "bench_count": 10,
+    "bench_sizes": [
+      5,
+      5
+    ]
+  },
+  {
+    "battle_id": "R11-1",
+    "seq": 65,
+    "source_line": 70,
+    "cmd": "2402",
+    "kind": "decision",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  }
+]

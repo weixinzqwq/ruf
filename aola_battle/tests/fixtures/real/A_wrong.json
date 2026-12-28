@@ -1,0 +1,47 @@
+[
+  {
+    "battle_id": "A-1",
+    "source_line": 26,
+    "cmd": "2411",
+    "skill_id": 410021,
+    "actor": "p1",
+    "targets": [
+      {
+        "entity": "p7",
+        "slot": 11
+      },
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "segments": [
+      {
+        "entity": "p7",
+        "hpType": [
+          0,
+          2,
+          1,
+          0
+        ],
+        "hpIncList": [
+          -16910,
+          -7165,
+          -38032,
+          -26176
+        ],
+        "hpInc": -88284
+      },
+      {
+        "entity": "p1",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          14621
+        ],
+        "hpInc": 14621
+      }
+    ]
+  }
+]

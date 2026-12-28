@@ -1,0 +1,580 @@
+[
+  {
+    "battle_id": "BC-1",
+    "seq": 36,
+    "source_line": 38,
+    "cmd": "2413",
+    "kind": "switch",
+    "actor": "B",
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "B",
+        "hpType": null,
+        "hpIncList": null,
+        "hpInc": null
+      }
+    ],
+    "targets": [
+      {
+        "entity": "B",
+        "slot": null
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 79719,
+          "s0": 79719,
+          "r": 5672,
+          "skills": [
+            330078,
+            330080,
+            330076,
+            330079,
+            410055,
+            330082
+          ],
+          "pp:330078": "4/4",
+          "pp:330076": "2/2"
+        }
+      },
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 79719,
+          "s0": 79719,
+          "r": 5672,
+          "skills": [
+            330078,
+            330080,
+            330076,
+            330079,
+            410055,
+            330082
+          ],
+          "pp:330078": "4/4",
+          "pp:330076": "2/2"
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 37,
+    "source_line": 39,
+    "cmd": "2411",
+    "kind": "release",
+    "actor": "p8",
+    "skill_id": 26904,
+    "segments": [
+      {
+        "entity": "p8",
+        "hpType": null,
+        "hpIncList": null,
+        "hpInc": null
+      }
+    ],
+    "targets": [
+      {
+        "entity": "p8",
+        "slot": 11
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 38,
+    "source_line": 40,
+    "cmd": "2423",
+    "kind": "refresh",
+    "actor": null,
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "B",
+        "hpType": null,
+        "hpIncList": null,
+        "hpInc": null
+      },
+      {
+        "entity": "p8",
+        "hpType": null,
+        "hpIncList": null,
+        "hpInc": null
+      }
+    ],
+    "targets": [
+      {
+        "entity": "B",
+        "slot": null
+      },
+      {
+        "entity": "p8",
+        "slot": 11
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 79719,
+          "s0": 79719,
+          "r": 5672,
+          "skills": [
+            330078,
+            330080,
+            330076,
+            330079,
+            410055,
+            330082
+          ],
+          "pp:330078": "4/4",
+          "pp:330076": "2/2"
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 39,
+    "source_line": 41,
+    "cmd": "2423",
+    "kind": "refresh",
+    "actor": null,
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "p8",
+        "hpType": null,
+        "hpIncList": null,
+        "hpInc": null
+      }
+    ],
+    "targets": [
+      {
+        "entity": "p8",
+        "slot": 11
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 40,
+    "source_line": 42,
+    "cmd": "2402",
+    "kind": "decision",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 41,
+    "source_line": 43,
+    "cmd": "2411",
+    "kind": "release",
+    "actor": "B",
+    "skill_id": 330082,
+    "segments": [
+      {
+        "entity": "B",
+        "hpType": null,
+        "hpIncList": null,
+        "hpInc": null
+      }
+    ],
+    "targets": [
+      {
+        "entity": "B",
+        "slot": null
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 156402,
+          "s0": 163238,
+          "r": 5673,
+          "skills": [
+            330083,
+            330084,
+            330085,
+            330076,
+            410055
+          ],
+          "pp:330083": "6/6",
+          "pp:330076": "2/2"
+        }
+      },
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 156402,
+          "s0": 163238,
+          "r": 5673,
+          "skills": [
+            330083,
+            330084,
+            330085,
+            330076,
+            410055
+          ],
+          "pp:330083": "6/6",
+          "pp:330076": "2/2"
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 42,
+    "source_line": 44,
+    "cmd": "2417",
+    "kind": "snapshot",
+    "actor": "B",
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "B",
+        "hpType": null,
+        "hpIncList": null,
+        "hpInc": null
+      }
+    ],
+    "targets": [
+      {
+        "entity": "B",
+        "slot": null
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 156402,
+          "s0": 163238,
+          "r": 5673,
+          "skills": [
+            330083,
+            330084,
+            330085,
+            330076,
+            410055
+          ],
+          "pp:330083": "6/6",
+          "pp:330076": "2/2"
+        }
+      },
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 156402,
+          "s0": 163238,
+          "r": 5673,
+          "skills": [
+            330083,
+            330084,
+            330085,
+            330076,
+            410055
+          ],
+          "pp:330083": "6/6",
+          "pp:330076": "2/2"
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 43,
+    "source_line": 45,
+    "cmd": "2411",
+    "kind": "release",
+    "actor": "B",
+    "skill_id": 330083,
+    "segments": [
+      {
+        "entity": "p8",
+        "hpType": [
+          1,
+          2,
+          1,
+          1,
+          1
+        ],
+        "hpIncList": [
+          -999999,
+          -6634,
+          -999999,
+          -999999,
+          -999999
+        ],
+        "hpInc": -4006630
+      },
+      {
+        "entity": "B",
+        "hpType": [
+          2,
+          2
+        ],
+        "hpIncList": [
+          10283,
+          6634
+        ],
+        "hpInc": 16917
+      }
+    ],
+    "targets": [
+      {
+        "entity": "p8",
+        "slot": 11
+      },
+      {
+        "entity": "B",
+        "slot": null
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 163238,
+          "s0": 163238,
+          "r": 5673,
+          "skills": [
+            330083,
+            330084,
+            330085,
+            330076,
+            410055
+          ],
+          "pp:330083": "5/6",
+          "pp:330076": "2/2"
+        }
+      },
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 163238,
+          "s0": 163238,
+          "r": 5673,
+          "skills": [
+            330083,
+            330084,
+            330085,
+            330076,
+            410055
+          ],
+          "pp:330083": "5/6",
+          "pp:330076": "2/2"
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 44,
+    "source_line": 46,
+    "cmd": "2422",
+    "kind": "refresh",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 45,
+    "source_line": 47,
+    "cmd": "2413",
+    "kind": "switch",
+    "actor": "C",
+    "skill_id": null,
+    "segments": [
+      {
+        "entity": "C",
+        "hpType": null,
+        "hpIncList": null,
+        "hpInc": null
+      },
+      {
+        "entity": "B",
+        "hpType": null,
+        "hpIncList": null,
+        "hpInc": null
+      }
+    ],
+    "targets": [
+      {
+        "entity": "C",
+        "slot": 11
+      },
+      {
+        "entity": "B",
+        "slot": null
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "C",
+        "role": "active",
+        "fields": {
+          "c0": 72303,
+          "s0": 72303,
+          "r": 5512
+        }
+      },
+      {
+        "entity": "C",
+        "role": "active",
+        "fields": {
+          "c0": 72303,
+          "s0": 72303,
+          "r": 5512
+        }
+      },
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 163238,
+          "s0": 163238,
+          "r": 5673,
+          "skills": [
+            330083,
+            330084,
+            330085,
+            330076,
+            410055
+          ],
+          "pp:330083": "5/6",
+          "pp:330076": "2/2"
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "BC-1",
+    "seq": 46,
+    "source_line": 48,
+    "cmd": "2411",
+    "kind": "release",
+    "actor": "B",
+    "skill_id": 330083,
+    "segments": [
+      {
+        "entity": "C",
+        "hpType": [
+          1,
+          2,
+          1,
+          1,
+          1
+        ],
+        "hpIncList": [
+          -202,
+          -3981,
+          -206,
+          -214,
+          -190
+        ],
+        "hpInc": -4793
+      },
+      {
+        "entity": "B",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          6634
+        ],
+        "hpInc": 6634
+      }
+    ],
+    "targets": [
+      {
+        "entity": "C",
+        "slot": 11
+      },
+      {
+        "entity": "B",
+        "slot": null
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 163238,
+          "s0": 163238,
+          "r": 5673,
+          "skills": [
+            330083,
+            330084,
+            330085,
+            330076,
+            410055
+          ],
+          "pp:330083": "4/6",
+          "pp:330076": "2/2"
+        }
+      },
+      {
+        "entity": "C",
+        "role": "active",
+        "fields": {
+          "c0": 72303,
+          "s0": 72303,
+          "r": 5512
+        }
+      },
+      {
+        "entity": "B",
+        "role": "active",
+        "fields": {
+          "c0": 163238,
+          "s0": 163238,
+          "r": 5673,
+          "skills": [
+            330083,
+            330084,
+            330085,
+            330076,
+            410055
+          ],
+          "pp:330083": "4/6",
+          "pp:330076": "2/2"
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aola-battle"
+version = "0.1.0"
+description = "Offline, traceable Aola singles simulator"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+aola-battle = "aola_battle.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["aola_battle*", "extractors*", "verification*", "rl*", "data.normalized"]
+
+[tool.setuptools.package-data]
+"data.normalized" = ["columns.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"

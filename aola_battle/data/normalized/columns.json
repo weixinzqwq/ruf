@@ -1,0 +1,17 @@
+{
+  "table_snapshot": "20261210",
+  "reader_snapshot": "20261217",
+  "index_base": 0,
+  "skill": {
+    "id": 0, "name": 3, "effect": 4, "description": 6,
+    "power": 7, "hitRate": 8, "allPP": 9, "PRI": 10, "attributeType": 11,
+    "attackType": 12, "hitTaget": 13, "critRate": 14, "damageType": 15,
+    "singlePower": 27, "doublePower": 28, "skillType": 29, "costSoulNum": 30,
+    "newSkillType": 41, "cd": 42
+  },
+  "pet": {
+    "id": 0, "name": 1, "hp": 4, "attack": 5, "defence": 6, "sAttack": 7,
+    "sDefence": 8, "speed": 9, "type": 16, "type2": 17, "skills": 29,
+    "recommended": 34, "form": 38, "formLinkRaw": 70, "skills87": 87, "skills88": 88
+  }
+}

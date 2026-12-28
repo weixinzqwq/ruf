@@ -1,0 +1,144 @@
+[
+  {
+    "battle_id": "A-1",
+    "seq": 20,
+    "source_line": 26,
+    "cmd": "2411",
+    "kind": "release",
+    "actor": "p1",
+    "skill_id": 410021,
+    "segments": [
+      {
+        "entity": "p7",
+        "hpType": [
+          0,
+          2,
+          1,
+          0
+        ],
+        "hpIncList": [
+          -16910,
+          -7165,
+          -38033,
+          -26176
+        ],
+        "hpInc": -88284
+      },
+      {
+        "entity": "p1",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          14621
+        ],
+        "hpInc": 14621
+      }
+    ],
+    "targets": [
+      {
+        "entity": "p7",
+        "slot": 11
+      },
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": [
+      {
+        "entity": "p1",
+        "role": "active",
+        "fields": {
+          "c0": 75435,
+          "s0": 75435
+        }
+      },
+      {
+        "entity": "p7",
+        "role": "active",
+        "fields": {
+          "c0": 27970,
+          "s0": 69925
+        }
+      },
+      {
+        "entity": "p1",
+        "role": "active",
+        "fields": {
+          "c0": 75435,
+          "s0": 75435
+        }
+      }
+    ]
+  },
+  {
+    "battle_id": "A-1",
+    "seq": 28,
+    "source_line": 34,
+    "cmd": "2405",
+    "kind": "ack",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "A-1",
+    "seq": 29,
+    "source_line": 35,
+    "cmd": "55_2",
+    "kind": "sent",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "A-1",
+    "seq": 30,
+    "source_line": 36,
+    "cmd": "1401",
+    "kind": "sent",
+    "actor": null,
+    "skill_id": null,
+    "segments": [],
+    "targets": [],
+    "missing_fields": [],
+    "observed_fields": []
+  },
+  {
+    "battle_id": "A-1",
+    "seq": 34,
+    "source_line": 40,
+    "cmd": "2411",
+    "kind": "release",
+    "actor": "p7",
+    "skill_id": 370141,
+    "segments": [
+      {
+        "entity": "p1",
+        "hpType": [
+          2
+        ],
+        "hpIncList": [
+          -70000
+        ],
+        "hpInc": -70000
+      }
+    ],
+    "targets": [
+      {
+        "entity": "p1",
+        "slot": 0
+      }
+    ],
+    "missing_fields": [],
+    "observed_fields": []
+  }
+]

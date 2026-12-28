@@ -1,0 +1,280 @@
+"""Decision-boundary singles simulator. No online input, timers or global RNG."""
+from copy import deepcopy
+from collections import deque
+from dataclasses import asdict
+
+from ..domain import Action, Command, Decision, Rules, Unit, GRADES
+from ..formula import speed
+from .audit import Audit, ResolutionError
+from .effects import Effects
+from .release import Releases
+
+
+class Battle(Audit, Effects, Releases):
+    def __init__(self, teams: list[list[Unit]], rules: Rules, seed: int = 0):
+        if len(teams) != 2 or not all(t and t[0].hp > 0 for t in teams):
+            raise ValueError("two teams, each with a living lead, are required")
+        ids = [u.uid for team in teams for u in team]
+        if len(set(ids)) != len(ids):
+            raise ValueError("unit identities must be unique across teams")
+        if rules.version != Rules().version:
+            raise ValueError("unsupported singles rules version")
+        if rules.max_rounds < 1 or not rules.rolls or rules.item_count < 0:
+            raise ValueError("invalid rules")
+        self.seed = seed
+        self.rules = deepcopy(rules)
+        # A caller may use the same skill/effect template on both sides.
+        self.teams = [[deepcopy(u) for u in team] for team in teams]
+        self.initial = dict(teams=[[asdict(u) for u in t] for t in teams],
+                            rules=asdict(rules), seed=seed)
+        self.history = []
+        self.active = [-1, -1]
+        self.items = [rules.item_count] * 2
+        self.round = 1
+        self.completed = 0
+        self.result = self.request = None
+        self.truncated = False
+        self.control = {}
+        self.counters = {}
+        self._actions = []
+        self._reactions = deque()
+        self._reaction_depth = 0
+        self._extras = []
+        self._ending = False
+        self._extra_count = 0
+        self.failure = None
+        self._decision = self._order = self._release = 0
+        self._begin_audit()
+        self.entry_order = (1, 0) if self._draw("entry", 2) else (0, 1)
+        for side in self.entry_order:
+            self._enter(side, 0, "initial")
+        self._ask("normal", (0, 1))
+        self.audit(False)
+
+    def clone(self):
+        return deepcopy(self)
+
+    def current(self, side):
+        return self.teams[side][self.active[side]] if self.active[side] >= 0 else None
+
+    def _ask(self, kind, sides, source=""):
+        self._decision += 1
+        self.request = Decision(self._decision, kind, tuple(sides), source)
+        self._event("decision", decision=self._decision, phase=kind,
+                    sides=list(sides), source=source)
+
+    def legal(self, side):
+        req = self.request
+        if not req or side not in req.sides:
+            return []
+        swaps = [Command("switch", i) for i, u in enumerate(self.teams[side])
+                 if i != self.active[side] and u.hp > 0]
+        if req.kind == "replace":
+            return swaps
+        u = self.current(side)
+        skills = [Command("skill", i) for i, s in enumerate(u.skills) if self._payable(u, s)]
+        if req.kind == "extra":
+            return skills
+        choices = skills.copy()
+        if "no_switch" not in u.effects:
+            choices += swaps
+        if self.items[side] and "no_item" not in u.effects:
+            choices.append(Command("item"))
+        if self.rules.allow_skip or not skills:
+            choices.append(Command("skip"))
+        return choices
+
+    def step(self, commands: dict[int, Command], decision_id: int):
+        req = self.request
+        if (not req or type(decision_id) is not int or req.id != decision_id
+                or any(type(s) is not int for s in commands) or set(commands) != set(req.sides)):
+            raise ValueError("stale, incomplete or unexpected decision")
+        if any(type(c) is not Command or type(c.index) is not int or c not in self.legal(side)
+               for side, c in commands.items()):
+            raise ValueError("illegal command")
+        self.audit(False)
+        self.history.append(dict(id=req.id, commands={str(k): asdict(commands[k]) for k in req.sides}))
+        self.request = None
+        self._frame_start = len(self.events)
+        self._compact_writes = 0
+        try:
+            self._submit(req, commands)
+            self.audit(False)
+        except Exception as exc:
+            # A resolution fault is a diagnostic state, not an outcome or retry point.
+            self.failure = str(exc)
+            self.request = None
+            raise
+        return self.request
+
+    def _submit(self, req, commands):
+        if req.kind == "replace":
+            for side in self.entry_order:
+                if side in commands:
+                    self._enter(side, commands[side].index, "replacement")
+        else:
+            for side in req.sides:
+                self._enqueue(side, commands[side], req.kind)
+        self.run_until_pause()
+
+    def _enqueue(self, side, command, source, depth=0):
+        if depth > self.rules.chain_limit:
+            raise ResolutionError("reaction chain budget exhausted", self.events)
+        self._order += 1
+        u = self.current(side)
+        self._actions.append(Action(side, u.uid, command, source, self._parent, depth, self._order))
+        self._event("enqueue", uid=u.uid, order=self._order, source=source, depth=depth,
+                    target_side=1-side, source_release=self._release if source in ("counter","combo") else None)
+
+    def _discard(self, uid):
+        for a in self._actions:
+            if a.uid == uid:
+                self._event("cancel", uid=uid, order=a.order, source=a.source)
+        self._actions = [a for a in self._actions if a.uid != uid]
+        self._extras = [e for e in self._extras if e[1] != uid]
+
+    def _key(self, a):
+        u = self.current(a.side)
+        c = a.command
+        if a.source != "normal":
+            priority = 250
+        elif c.kind == "skill":
+            priority = u.skills[c.index].priority + sum(e.priority for e in u.effects.values())
+        else:
+            priority = getattr(self.rules, c.kind + "_priority")
+        return priority, speed(max(0, u.speed + sum(e.speed for e in u.effects.values())),
+                               u.grades["speed"])
+
+    def _next_action(self):
+        # One candidate per actor. Simultaneous counters by one unit keep hit order.
+        best = {}
+        for a in self._actions:
+            key = self._key(a)
+            if a.uid not in best or key > best[a.uid][0]:
+                best[a.uid] = (key, a)
+        top = max(key for key, _ in best.values())
+        tied = [action for key, action in best.values() if key == top]
+        chosen = tied[0] if len(tied) == 1 else tied[self._draw("tie", len(tied))]
+        self._actions.remove(chosen)
+        self._parent = chosen.parent
+        self._parent = self._event("action", uid=chosen.uid, order=chosen.order,
+                                   source=chosen.source, priority=top[0], speed=top[1])
+        return chosen
+
+    def _entry_passive(self, u):
+        if u.entry_cd:
+            return
+        self._event("entry_passive", uid=u.uid)
+        self._energy(u, u.entry_energy, "entry_energy")
+        self._grades(u, u.entry_grades, "entry_grade")
+        u.entry_cd = u.entry_cooldown
+        self._book(u, "entry")
+        self._emit(u, "entry")
+        self._drain()
+
+    def _enter(self, side, index, source):
+        u = self.teams[side][index]
+        self.active[side] = index
+        if u.entries:
+            u.grades = dict.fromkeys(GRADES, 0)
+        u.entries += 1
+        self._event("switch", uid=u.uid, side=side, source=source)
+        self._book(u, "enter")
+        self._entry_passive(u)
+        if u.extra_entry and source != "initial":
+            self._extras.append((side, u.uid, "entry"))
+
+    def _leave(self, side, reason):
+        u = self.current(side)
+        self._discard(u.uid)
+        u.effects = {k: v for k, v in u.effects.items() if v.retain}
+        u.shield = u.shield_max = 0
+        self._book(u, reason)
+        self._event("leave", uid=u.uid, side=side, reason=reason, snapshot={
+            "hp": u.hp, "max_hp": u.max_hp, "shield": u.shield, "shield_max": u.shield_max,
+            "grades": u.grades.copy(), "energy": u.energy,
+            "effects": {k: e.turns for k, e in u.effects.items()},
+            "skill_ids": [s.id for s in u.skills], "pp": [s.pp for s in u.skills]})
+        self.active[side] = -1
+
+    def _settle(self):
+        for side in self.entry_order:
+            u = self.current(side)
+            if u is None or u.hp:
+                continue
+            if u.revive:
+                u.revive -= 1
+                u.hp = u.max_hp
+                self._event("revive", uid=u.uid)
+                self._book(u, "revive")
+                self._entry_passive(u)
+            else:
+                self._event("faint", uid=u.uid)
+                self._leave(side, "faint")
+        alive = [any(u.hp > 0 for u in t) for t in self.teams]
+        if not all(alive):
+            self._finish(tuple(1 if x else -1 for x in alive), "elimination")
+        elif -1 in self.active:
+            self._ask("replace", tuple(i for i in (0, 1) if self.active[i] < 0), "faint")
+
+    def _finish(self, result, reason):
+        self.result = result
+        self._actions.clear()
+        self._extras.clear()
+        self._event("terminal", result=list(result), reason=reason)
+
+    def _act(self, a):
+        u, cmd = self.current(a.side), a.command
+        if cmd.kind == "switch":
+            if "no_switch" not in u.effects and self.teams[a.side][cmd.index].hp:
+                self._leave(a.side, "switch")
+                self._enter(a.side, cmd.index, "switch")
+            else:
+                self._event("failed", uid=u.uid, reason="switch")
+        elif cmd.kind == "item":
+            if self.items[a.side] and "no_item" not in u.effects:
+                self.items[a.side] -= 1
+                u.last_skill = None
+                self._event("item", uid=u.uid, left=self.items[a.side])
+                self._heal(u, self.rules.item_heal, "item")
+        elif cmd.kind == "skip":
+            self._event("skip", uid=u.uid)
+        else:
+            self._use(a)
+
+    def run_until_pause(self):
+        if self.failure is not None:
+            raise ResolutionError(self.failure, self.events)
+        while self.request is None and self.result is None:
+            if self._extras:
+                side, uid, source = self._extras.pop(0)
+                if any(self._payable(self.current(side), s) for s in self.current(side).skills):
+                    self._extra_count += 1
+                    if self._extra_count > self.rules.chain_limit:
+                        raise ResolutionError("extra decisions exceeded per-round budget", self.events)
+                    self._ask("extra", (side,), source)
+                else:
+                    self._event("extra_unavailable", uid=uid)
+            elif self._actions:
+                self._act(self._next_action())
+                self._drain()
+                self._settle()
+                self._parent = None
+            elif not self._ending:
+                self._ending = True
+                self._tick()
+                self.completed += 1
+                self._event("round_end", completed=self.completed)
+                self.audit(False)
+                self._settle()
+            elif self.completed >= self.rules.max_rounds:
+                self.truncated = True
+                self._finish((0, 0), "round_budget")
+            else:
+                self.round += 1
+                self._ending = False
+                self._extra_count = 0
+                self.control.clear()
+                self.counters.clear()
+                self._ask("normal", (0, 1))
+        return self.request
