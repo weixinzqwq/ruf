@@ -239,7 +239,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
         <button id="packet-clear" class="btn" disabled>清空列表</button>
         <button id="packet-insert" class="btn" disabled>插入到发包文本</button>
         <button id="packet-clear-text" class="btn" disabled>清空发包文本</button>
-        <button id="packet-retain" class="btn" aria-pressed="false" disabled>保留日志</button></div>
+        <button id="packet-retain" class="btn" title="同时保存未脱敏的 TCP 原始收包，请勿分享原文件" aria-pressed="false" disabled>保留日志</button></div>
       <div class="table-scroll"><table class="data-table" aria-label="发送消息">
         <thead><tr><th scope="col" class="compact"><input id="packet-select-all" type="checkbox" aria-label="全选本页消息" disabled></th><th scope="col" class="compact">类型</th><th scope="col">数据内容</th></tr></thead>
         <tbody id="packet-rows"></tbody>
@@ -1408,7 +1408,7 @@ function renderPackets(data) {
   }
   $("packet-empty").hidden=rows.length>0;
   const status=[pendingRetention!==null || data.logPending ? "正在更新日志状态…" :
-    data.retaining ? "正在保存发送和接收日志" : "日志保留已关闭"];
+    data.retaining ? "正在保存收发日志和未脱敏的 TCP 原始收包" : "日志保留已关闭"];
   if(data.logFile) status.push(data.logFile);
   if(data.droppedRows) status.push("已移出 "+data.droppedRows+" 条旧记录");
   if(data.droppedChunks) status.push("观察队列丢弃 "+data.droppedChunks+" 段");

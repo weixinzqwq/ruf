@@ -1,4 +1,5 @@
 use super::protocol::{Direction, Packet};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Local, Utc};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -17,12 +18,13 @@ pub(super) fn is_ignored_command(command: &str) -> bool {
     IGNORED_LOG_CMDS.contains(&command)
 }
 
-pub fn record(now: DateTime<Utc>, packet: &Packet) -> Option<Value> {
+pub fn record(now: DateTime<Utc>, elapsed_us: u64, packet: &Packet) -> Option<Value> {
     if is_ignored_command(&packet.command) {
         return None;
     }
     let mut row = json!({
-        "timeLocal": now.with_timezone(&Local).format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "timeLocal": now.with_timezone(&Local).format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
+        "elapsedUs": elapsed_us,
         "direction": if packet.direction == Direction::Send { "send" } else { "recv" },
     });
     if !packet.command.is_empty() {
@@ -88,12 +90,29 @@ pub struct LogStatus {
     pub pending: bool,
 }
 
+enum Entry {
+    Packet(String, Option<String>),
+    TcpRecv(String, usize),
+}
+
+impl Entry {
+    fn size(&self) -> usize {
+        match self {
+            Self::Packet(line, checkpoint) => {
+                line.len() + 1 + checkpoint.as_ref().map_or(0, String::len)
+            }
+            Self::TcpRecv(line, _) => line.len() + 1,
+        }
+    }
+}
+
 pub struct Logger {
-    sender: mpsc::SyncSender<(String, Option<String>)>,
+    sender: mpsc::SyncSender<Entry>,
     finish: mpsc::Sender<Value>,
     job: JoinHandle<()>,
     queued_bytes: Arc<AtomicUsize>,
     pub dropped: Arc<AtomicU64>,
+    dropped_tcp: u64,
 }
 
 impl Logger {
@@ -107,7 +126,7 @@ impl Logger {
         dropped: Arc<AtomicU64>,
         mut start: Value,
     ) -> io::Result<Self> {
-        let (sender, rx) = mpsc::sync_channel::<(String, Option<String>)>(256);
+        let (sender, rx) = mpsc::sync_channel::<Entry>(512);
         let (finish, finished) = mpsc::channel::<Value>();
         let queued_bytes = Arc::new(AtomicUsize::new(0));
         let pending = queued_bytes.clone();
@@ -118,7 +137,9 @@ impl Logger {
             std::process::id()
         );
         let file = format!("aola-recv-{suffix}");
+        let tcp_file = format!("aola-tcp-recv-{suffix}");
         start["packetFile"] = json!(file);
+        start["tcpRecvFile"] = json!(tcp_file);
         *status.lock().unwrap() = LogStatus {
             pending: true,
             ..Default::default()
@@ -134,6 +155,8 @@ impl Logger {
                 };
                 let mut audit = None;
                 let mut written = 0u64;
+                let mut tcp_chunks = 0u64;
+                let mut tcp_bytes = 0u64;
                 let write = || -> io::Result<()> {
                     fs::create_dir_all(&dir)?;
                     let mut evidence = BufWriter::new(open(&format!("aola-audit-{suffix}"))?);
@@ -143,6 +166,7 @@ impl Logger {
                     let evidence = audit.as_mut().unwrap();
                     let dest = open(&file)?;
                     let mut writer = BufWriter::with_capacity(64 * 1024, dest);
+                    let mut tcp = BufWriter::with_capacity(64 * 1024, open(&tcp_file)?);
                     *status.lock().unwrap() = LogStatus {
                         file: Some(dir.join(file).to_string_lossy().into_owned()),
                         enabled: true,
@@ -152,23 +176,34 @@ impl Logger {
                     let mut dirty = false;
                     loop {
                         match rx.recv_timeout(FLUSH_INTERVAL) {
-                            Ok((line, checkpoint)) => {
-                                writeln!(writer, "{line}")?;
-                                written += 1;
-                                if let Some(state) = &checkpoint {
-                                    writeln!(evidence, "{state}")?;
+                            Ok(entry) => {
+                                let size = entry.size();
+                                match entry {
+                                    Entry::Packet(line, checkpoint) => {
+                                        writeln!(writer, "{line}")?;
+                                        written += 1;
+                                        if let Some(state) = checkpoint {
+                                            writeln!(evidence, "{state}")?;
+                                        }
+                                    }
+                                    Entry::TcpRecv(line, len) => {
+                                        writeln!(tcp, "{line}")?;
+                                        tcp_chunks += 1;
+                                        tcp_bytes += len as u64;
+                                    }
                                 }
-                                pending.fetch_sub(
-                                    line.len() + 1 + checkpoint.as_ref().map_or(0, String::len),
-                                    Ordering::Relaxed,
-                                );
+                                pending.fetch_sub(size, Ordering::Relaxed);
                                 dirty = true;
                             }
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
-                            Err(mpsc::RecvTimeoutError::Disconnected) => return writer.flush(),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                writer.flush()?;
+                                return tcp.flush();
+                            }
                         }
                         if dirty && last.elapsed() >= FLUSH_INTERVAL {
                             writer.flush()?;
+                            tcp.flush()?;
                             evidence.flush()?;
                             last = Instant::now();
                             dirty = false;
@@ -186,6 +221,8 @@ impl Logger {
                 if let (Some(mut audit), Ok(mut end)) = (audit, finished.recv()) {
                     // The buffered packet count is durable through flush only when writeError is null.
                     end["writtenRows"] = json!(written);
+                    end["writtenTcpChunks"] = json!(tcp_chunks);
+                    end["writtenTcpBytes"] = json!(tcp_bytes);
                     end["writeError"] = json!(error);
                     if let Err(e) = writeln!(audit, "{end}").and_then(|_| audit.flush()) {
                         status.lock().unwrap().error = Some(e.to_string());
@@ -198,13 +235,38 @@ impl Logger {
             job,
             queued_bytes,
             dropped,
+            dropped_tcp: 0,
         })
     }
 
     pub fn push(&self, row: &Value, checkpoint: Option<Value>) {
         let line = row.to_string();
         let checkpoint = checkpoint.map(|value| value.to_string());
-        let size = line.len() + 1 + checkpoint.as_ref().map_or(0, String::len);
+        if !self.enqueue(Entry::Packet(line, checkpoint)) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn tcp_recv(
+        &mut self,
+        now: DateTime<Utc>,
+        elapsed_us: u64,
+        socket: u64,
+        offset: u64,
+        bytes: &[u8],
+    ) {
+        let row = json!({
+            "timeLocal": now.with_timezone(&Local).format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
+            "elapsedUs": elapsed_us, "socket": socket, "offset": offset,
+            "length": bytes.len(), "base64": STANDARD.encode(bytes),
+        });
+        if !self.enqueue(Entry::TcpRecv(row.to_string(), bytes.len())) {
+            self.dropped_tcp += 1;
+        }
+    }
+
+    fn enqueue(&self, entry: Entry) -> bool {
+        let size = entry.size();
         if self
             .queued_bytes
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
@@ -212,16 +274,17 @@ impl Logger {
             })
             .is_err()
         {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
+            return false;
         }
-        if self.sender.try_send((line, checkpoint)).is_err() {
+        if self.sender.try_send(entry).is_err() {
             self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return false;
         }
+        true
     }
 
-    pub fn close(self, end: Value) -> JoinHandle<()> {
+    pub fn close(self, mut end: Value) -> JoinHandle<()> {
+        end["droppedTcpChunks"] = json!(self.dropped_tcp);
         let _ = self.finish.send(end);
         drop(self.sender);
         self.job
@@ -249,16 +312,17 @@ mod tests {
     }
 
     #[test]
-    fn record_writes_only_the_requested_fields_at_second_precision() {
+    fn record_writes_local_and_monotonic_microseconds() {
         let now = DateTime::parse_from_rfc3339("2026-12-05T12:34:56.123456Z")
             .unwrap()
             .with_timezone(&Utc);
         let local = now.with_timezone(&Local).naive_local();
-        let expected = local.format("%Y-%m-%dT%H:%M:%S").to_string();
+        let expected = local.format("%Y-%m-%dT%H:%M:%S.123456").to_string();
         assert_eq!(
-            record(now, &packet("test")),
+            record(now, 987654, &packet("test")),
             Some(json!({
                 "timeLocal": expected,
+                "elapsedUs": 987654,
                 "direction": "recv",
                 "cmd": "test",
                 "extensionId": 13,
@@ -272,12 +336,12 @@ mod tests {
     fn record_ignores_noisy_commands_and_redacts_login_params() {
         let now = Utc::now();
         for command in ["honorMsgDispatch", "MA240628_talk"] {
-            assert_eq!(record(now, &packet(command)), None);
+            assert_eq!(record(now, 987654, &packet(command)), None);
         }
         for (command, action) in [("other", 10016), ("logIn", 9), ("logOK", 9), ("logKO", 9)] {
             let mut packet = packet(command);
             packet.action = Some(action);
-            let row = record(now, &packet).unwrap();
+            let row = record(now, 987654, &packet).unwrap();
             assert_eq!(row["param"], "<登录帧已脱敏>");
             assert!(row.get("rawHex").is_none());
         }

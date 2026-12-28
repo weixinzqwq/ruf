@@ -1,5 +1,17 @@
 # WX 原生面板与亚比形态
 
+## 保留日志与 TCP 原始收包
+
+进入游戏后、开战前点「保留日志」，战斗结束后点「停止保留日志」。同一轮记录在 `aola-data/logs/` 下共用时间和 PID 后缀。
+
+- `aola-recv-*.jsonl` 仍保存解析后的收发消息，沿用原有命令过滤和字段脱敏。
+- `aola-tcp-recv-*.jsonl` 只保存游戏 Socket 的接收字节。每行是一个采集块，最大 4096 字节，保留应用层长度头，不含 IP/TCP 首部。Base64 可以还原全部内容，**原始文件未脱敏，可能包含登录信息或聊天内容，请勿上传或分享**。
+- `aola-audit-*.jsonl` 首行的 `tcpRecvFile` 指向原始文件。正常停止后核对末行 `writtenTcpChunks`、`writtenTcpBytes` 与原始行数、解码字节总数，检查 `droppedTcpChunks` 为 0、`writeError` 为空，另查首尾 `droppedChunks`、`gaps`、`droppedLogRows` 增量和 `disabledDirections`。
+
+`desktop/src/wx_features/network.rs` 在当前会话的接收事件进入连接查找和分帧前交给 `packet_log.rs` 异步写入。按 `socket` 分组，按文件顺序解码 `base64`，检查长度与 `length` 相同，下一块的 `offset` 应等于上一块的 `offset + length`。中途开启时首块偏移可非零，首尾可能只有半帧。按字节流重组消息，同一块可能含多帧。用最后一块的 `elapsedUs` 和 `timeLocal` 对照解析日志，保留同一时间内的原顺序。采集队列在原始记录之前，若队列发生丢弃，不可断言收包完整。
+
+离线测试覆盖拆帧、合帧、系统包、忽略的命令、解码停用后的字节、开关和会话重置。真实对局的逐帧对照待新日志采集。
+
 ## 通用阵容保存和预览
 
 新包见[按品种搜索与推荐](跨账号阵容实施方案.md#按品种搜索与推荐)。预览合并当前背包，只查普通仓，不查询展示区。每个不同品种只取首页，若有多页则停止并提示。普通装备类型一致优先，同组看战力。旧模板可继续按战力比较。全仓检查仍可手动运行。

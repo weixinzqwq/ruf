@@ -20,8 +20,22 @@ const MAX_CONNECTIONS: usize = 32;
 const INTERCEPT_ENABLED: u64 = 1;
 static HUB: OnceLock<Result<Arc<Hub>, String>> = OnceLock::new();
 
+#[derive(Clone, Copy)]
+struct ObservedAt {
+    utc: chrono::DateTime<Utc>,
+    elapsed_us: u64,
+}
+
+impl ObservedAt {
+    fn now() -> Self {
+        static ORIGIN: OnceLock<Instant> = OnceLock::new();
+        let elapsed_us = ORIGIN.get_or_init(Instant::now).elapsed().as_micros() as u64;
+        Self { utc: Utc::now(), elapsed_us }
+    }
+}
+
 enum Message {
-    Event(SocketTapEvent, usize, u64),
+    Event(SocketTapEvent, usize, u64, ObservedAt),
     Reset(u64),
     Retain(u64, bool),
     #[cfg(test)]
@@ -41,6 +55,8 @@ impl Ingress {
         if self.stopped.load(Ordering::Relaxed) {
             return;
         }
+        // Timestamp before queueing. Frames completed by one chunk share its timestamp.
+        let at = ObservedAt::now();
         let intercept = self.intercept.load(Ordering::Relaxed);
         let size = match &event.kind {
             SocketTapKind::Data { bytes, .. } => bytes.len(),
@@ -58,7 +74,7 @@ impl Ingress {
         }
         if self
             .tx
-            .try_send(Message::Event(event, size, intercept))
+            .try_send(Message::Event(event, size, intercept, at))
             .is_err()
         {
             self.bytes.fetch_sub(size, Ordering::Relaxed);
@@ -354,10 +370,10 @@ impl Worker {
     #[cfg(test)]
     fn event(&mut self, event: SocketTapEvent) {
         let intercept = self.intercept.load(Ordering::Relaxed);
-        self.handle_event(event, intercept);
+        self.handle_event(event, intercept, ObservedAt::now());
     }
 
-    fn handle_event(&mut self, event: SocketTapEvent, intercepted_at: u64) {
+    fn handle_event(&mut self, event: SocketTapEvent, intercepted_at: u64, at: ObservedAt) {
         self.reset(event.session);
         if event.session != self.epoch {
             return;
@@ -393,6 +409,12 @@ impl Worker {
                 offset,
                 bytes,
             } => {
+                // Keep the receive stream even if framing has stopped or a command is ignored.
+                if direction == SocketDirection::Recv
+                    && let Some(logger) = &mut self.logger
+                {
+                    logger.tcp_recv(at.utc, at.elapsed_us, event.handle, offset, &bytes);
+                }
                 let Some(conn) = self.connections.get_mut(&event.handle) else {
                     return;
                 };
@@ -406,7 +428,7 @@ impl Worker {
                 let generation = conn.generation;
                 let gap = conn.feed(direction, offset, &bytes, |packet| {
                     let applied = self.battle.observe(event.handle, generation, &packet, view);
-                    Self::record(view, logger, event.handle, &packet, applied, observed);
+                    Self::record(view, logger, event.handle, &packet, applied, observed, at);
                     if intercepted_at & INTERCEPT_ENABLED != 0
                         && packet.direction == Direction::Send
                     {
@@ -427,10 +449,11 @@ impl Worker {
         packet: &Packet,
         applied: bool,
         observed: &mut u64,
+        at: ObservedAt,
     ) {
         if let Some(logger) = logger {
-            let now = Utc::now();
-            let Some(row) = packet_log::record(now, packet) else {
+            let now = at.utc;
+            let Some(row) = packet_log::record(now, at.elapsed_us, packet) else {
                 return;
             };
             *observed += 1;
@@ -481,9 +504,9 @@ impl Worker {
                 next_sweep = now + interval;
             }
             match rx.recv_timeout(next_sweep - now) {
-                Ok(Message::Event(e, size, intercept)) => {
+                Ok(Message::Event(e, size, intercept, at)) => {
                     bytes.fetch_sub(size, Ordering::Relaxed);
-                    self.handle_event(e, intercept);
+                    self.handle_event(e, intercept, at);
                 }
                 Ok(Message::Reset(epoch)) => self.reset(epoch),
                 Ok(Message::Retain(epoch, enabled)) => {
@@ -700,7 +723,18 @@ pub fn finish() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use std::fs;
+
+    fn tcp_bytes(chunks: &[Value]) -> Vec<u8> {
+        let mut stream = Vec::new();
+        for chunk in chunks {
+            let bytes = STANDARD.decode(chunk["base64"].as_str().unwrap()).unwrap();
+            assert_eq!(chunk["length"], bytes.len());
+            stream.extend(bytes);
+        }
+        stream
+    }
 
     // Minimal AMF3 fields used by the offline battle fixtures.
     fn encode_amf(out: &mut Vec<u8>, v: &Value) {
@@ -980,7 +1014,7 @@ pub(crate) mod tests {
             .unwrap()
             .map(|p| p.unwrap().path())
             .collect();
-        assert_eq!(paths.len(), 2);
+        assert_eq!(paths.len(), 3);
         let packet_file = paths
             .iter()
             .find(|p| {
@@ -1001,15 +1035,19 @@ pub(crate) mod tests {
         assert_eq!(rows[0]["cmd"], "joinOK");
         assert_eq!(rows[0]["param"]["headerRoomId"], -1);
         assert_eq!(rows[1]["direction"], "send");
+        assert!(rows[0]["elapsedUs"].as_u64().unwrap() <= rows[1]["elapsedUs"].as_u64().unwrap());
         for row in &rows {
             let time = row["timeLocal"].as_str().unwrap();
-            assert_eq!(time.len(), 19);
-            assert!(chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H:%M:%S").is_ok());
+            assert_eq!(time.len(), 26);
+            assert!(row["elapsedUs"].is_u64());
+            assert!(chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H:%M:%S%.6f").is_ok());
             assert!(row.as_object().unwrap().keys().all(|key| matches!(
-                key.as_str(), "timeLocal" | "direction" | "cmd" | "extensionId" | "type" | "param"
+                key.as_str(), "timeLocal" | "elapsedUs" | "direction" | "cmd" | "extensionId" | "type" | "param"
             )));
         }
-        let audit_file = paths.iter().find(|p| *p != packet_file).unwrap();
+        let audit_file = paths.iter().find(|p| {
+            p.file_name().unwrap().to_str().unwrap().starts_with("aola-audit-")
+        }).unwrap();
         let audit = fs::read_to_string(audit_file).unwrap();
         let boundaries: Vec<Value> = audit
             .lines()
@@ -1025,6 +1063,19 @@ pub(crate) mod tests {
         assert_eq!(boundaries[1]["observedRows"], 3);
         assert_eq!(boundaries[1]["reason"], "sessionReset");
         assert_eq!(boundaries[1]["writtenRows"], 2);
+        let tcp_file = dir.join(boundaries[0]["tcpRecvFile"].as_str().unwrap());
+        let chunks: Vec<Value> = fs::read_to_string(tcp_file).unwrap().lines()
+            .map(|s| serde_json::from_str(s).unwrap()).collect();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0]["offset"], 0);
+        assert_eq!(chunks[1]["offset"], 2);
+        assert_eq!(chunks[1]["timeLocal"], rows[0]["timeLocal"]);
+        assert_eq!(chunks[1]["elapsedUs"], rows[0]["elapsedUs"]);
+        assert_eq!(chunks[1]["socket"], u64::MAX - 2);
+        assert_eq!(tcp_bytes(&chunks), frame);
+        assert_eq!(boundaries[1]["writtenTcpChunks"], 2);
+        assert_eq!(boundaries[1]["writtenTcpBytes"], frame.len());
+        assert_eq!(boundaries[1]["droppedTcpChunks"], 0);
         assert!(boundaries[1]["writeError"].is_null());
         service.epoch += 1;
         let first = service
@@ -1049,6 +1100,41 @@ pub(crate) mod tests {
             fs::remove_file(path).unwrap();
         }
         fs::remove_dir(dir).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn tcp_retains_coalesced_frames_and_bytes_after_decoder_stops() {
+        let root = unique_dir();
+        let mut worker = Worker::new(&root, Default::default(), Default::default());
+        let lifetime = Arc::new(());
+        worker.event(tcp(1, &lifetime, open()));
+        worker.retain(true);
+        let ready = battle_frame(&json!({"_cmd":2405}));
+        let mut first = ready.clone();
+        first.extend([0, 0, 0, 1, 255]); // Unknown message type.
+        first.extend([0, 0, 0, 0]); // Invalid length disables framing.
+        worker.event(tcp(1, &lifetime, chunk(SocketDirection::Recv, 0, &first)));
+        let next = chunk(SocketDirection::Recv, first.len() as u64, &ready);
+        worker.event(tcp(1, &lifetime, next));
+        worker.retain(false);
+        worker.event(tcp(1, &lifetime, chunk(SocketDirection::Recv, 1000, b"off")));
+        worker.closing.take().unwrap().join().unwrap();
+
+        let logs = root.join("logs");
+        let path = worker.view.lock().unwrap().log.lock().unwrap().file.clone().unwrap();
+        let decoded = fs::read_to_string(&path).unwrap();
+        assert_eq!(decoded.matches("decode-error").count(), 2);
+        assert_eq!(decoded.lines().count(), 3);
+        let raw = fs::read_to_string(path.replacen("aola-recv-", "aola-tcp-recv-", 1)).unwrap();
+        let chunks: Vec<Value> = raw.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[1]["offset"], first.len());
+        assert_eq!(tcp_bytes(&chunks), [first, ready].concat());
+        for item in fs::read_dir(&logs).unwrap() {
+            fs::remove_file(item.unwrap().path()).unwrap();
+        }
+        fs::remove_dir(logs).unwrap();
         fs::remove_dir(root).unwrap();
     }
 
@@ -1106,7 +1192,7 @@ pub(crate) mod tests {
         let stale = hub.input.intercept.load(Ordering::Relaxed);
         assert_eq!(service.command("packets.clear", &json!({})).unwrap()["cleared"], true);
         hub.input.tx.send(Message::Event(
-            tcp(epoch, &lifetime, outgoing(b"<cleared/>\0")), 0, stale
+            tcp(epoch, &lifetime, outgoing(b"<cleared/>\0")), 0, stale, ObservedAt::now()
         )).unwrap();
         deliver(outgoing(b"<fresh/>\0"));
         wait_for_worker(&hub);
@@ -1156,7 +1242,10 @@ pub(crate) mod tests {
             .unwrap()
             .map(|r| r.unwrap().path())
             .collect();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().any(|p| {
+            p.file_name().unwrap().to_str().unwrap().starts_with("aola-tcp-recv-")
+        }));
         for file in files {
             fs::remove_file(file).unwrap();
         }
@@ -1236,6 +1325,8 @@ pub(crate) mod tests {
         assert_eq!(audit[2]["writtenRows"], 1);
         assert_eq!(audit[2]["droppedChunks"], 2);
         assert_eq!(audit[2]["gaps"], 1);
+        assert_eq!(audit[2]["writtenTcpChunks"], 2);
+        assert_eq!(audit[2]["writtenTcpBytes"], end.len() + 1);
         assert_eq!(audit[2]["disabledDirections"], 1);
         assert_eq!(audit[2]["droppedLogRows"], 0);
         assert!(audit[2]["writeError"].is_null());
@@ -1323,6 +1414,10 @@ pub(crate) mod tests {
             rows
         };
         let audit = read_rows(raw_name.replacen("aola-recv-", "aola-audit-", 1));
+        let tcp = read_rows(raw_name.replacen("aola-recv-", "aola-tcp-recv-", 1));
+        assert_eq!(tcp.len(), events.len() + ignored.len());
+        assert_eq!(tcp[0]["offset"], before_retention.len());
+        assert_eq!(tcp_bytes(&tcp[1..3]), ignored.iter().flat_map(battle_frame).collect::<Vec<_>>());
         let raw = read_rows(raw_name);
         fs::remove_dir(logs).unwrap();
         fs::remove_dir(root).unwrap();
@@ -1413,11 +1508,11 @@ pub(crate) mod tests {
             worker.reap_closed();
             assert!(worker.connections.contains_key(&victim));
             assert!(worker.view.lock().unwrap().battle.is_some());
-            let Message::Event(event, size, intercept) = rx.try_recv().unwrap() else {
+            let Message::Event(event, size, intercept, at) = rx.try_recv().unwrap() else {
                 panic!()
             };
             input.bytes.fetch_sub(size, Ordering::Relaxed);
-            worker.handle_event(event, intercept);
+            worker.handle_event(event, intercept, at);
             assert_eq!(
                 worker.view.lock().unwrap().rows.back().unwrap().data["cmd"],
                 "policy"

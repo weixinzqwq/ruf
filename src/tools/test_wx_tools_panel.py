@@ -312,6 +312,7 @@ def packets(page, fixture):
     page.locator("#messages-tab-capture").click()
     page.locator("#packet-retain").click()
     expect(page.locator("#packet-status")).to_contain_text("fixture.jsonl")
+    expect(page.locator("#packet-status")).to_contain_text("未脱敏的 TCP 原始收包")
     assert fixture.retaining
     toggle.click()
     expect(toggle).to_have_text("开始拦截")
