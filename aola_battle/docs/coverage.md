@@ -4,6 +4,8 @@
 
 | 模块 | 已测入口 | 尚未覆盖或需核实 |
 |---|---|---|
+| 晶钥、召唤师、账号、魂器 | [加成与校验](bonuses.md)、[用例](../tests/content/test_bonuses.py) | 同 ID 团队晶钥叠加、部分召唤师交互和巨化作用基数仍需更多样本 |
+| 5939 羲和 | [技能与状态](../reports/P2-xihe.md)、[套装及魂卡](xihe_loadout.md)、[双向差分](../reports/xihe_compare.md) | 实战仅羲和攻击渡有双方完整攻防输入，暴击概率与逐段数值仍未对齐 |
 | 先发、速度、资源、技能失败 | [轮次](../tests/core/test_turns.py)、[交互](../tests/core/test_interactions.py) | 真实先发度表、全部 O03 和 M05 多行动组合 |
 | 持续效果、控制、等级 | [效果](../tests/core/test_effects.py)、[交互](../tests/core/test_interactions.py) | 不同内容的驱散顺序、异常概率和通用免疫 |
 | 公式、护盾、限伤、无效 | [数值](../tests/formula)、[整招结算](../tests/scenarios/test_protection.py) | 随机分布、缺少的乘区输入、单打实际落血 |

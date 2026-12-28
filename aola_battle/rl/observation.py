@@ -31,6 +31,8 @@ class UnitView:
     st: str | None
     bal: str | None
     sources: tuple[tuple[str, int], ...]
+    track: int | None = None
+    exile: int | None = None
 
 
 class PublicEvent(NamedTuple):
@@ -58,7 +60,10 @@ class Observation:
 
 
 def public_fields(unit):
+    from aola_battle.content.xihe import TRACK
     fields = {
+        "track": unit.effects[TRACK].amount if TRACK in unit.effects else 0,
+        "exile": unit.exile_turns,
         "name": unit.name, "form": unit.form, "c0": unit.hp, "s0": unit.max_hp,
         "shield": unit.shield, "shield_max": unit.shield_max, "energy": unit.energy,
         "grades": tuple(sorted(unit.grades.items())),
@@ -81,7 +86,7 @@ def read_unit(history: History, entity: str, width: int, own_cd=()) -> UnitView:
     skills = []
     keys = ["name", "form", "c0", "s0", "shield", "shield_max", "energy",
             "grades", "effects", "equipment", "cards"]
-    visible = set(keys + ["st", "bal", "skills"])
+    visible = set(keys + ["st", "bal", "skills", "track", "exile"])
     for i, skill in enumerate(slots):
         name, limit = fields["details"][i] if "details" in fields else (None, None)
         key = f"pp:{skill}"
@@ -99,7 +104,7 @@ def read_unit(history: History, entity: str, width: int, own_cd=()) -> UnitView:
             visible.add(key)
     sources = tuple(sorted((k, line) for k, (_, line) in record.items() if k in visible))
     return UnitView(*(fields.get(k) for k in keys), tuple(skills), tuple(sorted(extra)),
-                    fields.get("st"), fields.get("bal"), sources)
+                    fields.get("st"), fields.get("bal"), sources, fields.get("track"), fields.get("exile"))
 
 
 def infer_cd(start: int | None, active_at_ends: tuple[bool, ...] | None, *, bench_cd: bool):

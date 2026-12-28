@@ -79,6 +79,7 @@ def replay(data):
         for event in actual["events"]:
             if event["kind"] == "formula":
                 event["trace"]["inputs"].pop("penetration")
+    if "bonuses" not in data["initial"]["teams"][0][0]:
         expected = dict(data["final"])
         expected["teams"] = [[asdict(_unit(u)) for u in team] for team in expected["teams"]]
         data = {**data, "final": json.loads(json.dumps(expected, default=_number))}

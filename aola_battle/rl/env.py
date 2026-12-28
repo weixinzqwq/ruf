@@ -73,7 +73,7 @@ class BattleEnv:
                           "grades": tuple(sorted(snap["grades"].items())),
                           "effects": tuple(sorted(snap["effects"].items())),
                           "shield": snap["shield"], "shield_max": snap["shield_max"],
-                          "energy": snap["energy"]}
+                          "energy": snap["energy"], "track": 0}
                 for skill, pp in zip(snap["skill_ids"], snap["pp"], strict=True):
                     fields[f"pp:{skill}"] = pp
                 for viewer in (0, 1):
@@ -81,9 +81,10 @@ class BattleEnv:
             elif kind == "star_echo" and event["bench"]:
                 for viewer in (0, 1):
                     self._record(viewer, event["target"], {"c0": event["hp"]}, "bench")
-            elif kind == "sacrifice":
+            elif kind in ("sacrifice", "exile", "return", "exile_tick", "recall"):
+                fields = {"c0": event["hp"], "exile": event.get("turns", 0)}
                 for viewer in (0, 1):
-                    self._record(viewer, event["uid"], {"c0": event["hp"]}, "bench")
+                    self._record(viewer, event["uid"], fields, "bench")
             elif kind in ("use", "switch", "item", "skip", "hit", "faint", "revive", "transform"):
                 if kind == "switch" and event["source"] == "initial":
                     kind = "opening"

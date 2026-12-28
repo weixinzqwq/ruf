@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from ..domain import GRADES
+from ..content import bonuses, xihe
 from ..formula import apply_damage, change_grade
 from .audit import ResolutionError
 
@@ -80,13 +81,15 @@ class Effects:
             amount = amount * (100 - u.effects["cbf_1176"].amount) // 100
         return self._damage(u, amount, reason)
 
-    def _damage(self, u, amount, reason):
-        trace = apply_damage(amount, u.hp, u.shield, u.prevention)
+    def _damage(self, u, amount, reason, *, bypass_shield=False):
+        trace = apply_damage(amount, u.hp, u.shield, u.prevention, bypass_shield=bypass_shield)
         u.hp, u.shield, u.prevention = trace.hp_after, trace.shield_after, trace.prevention_after
         self._event("damage", uid=u.uid, source=reason, **trace.as_dict())
         self._book(u, reason)
         if trace.absorbed and not trace.shield_after:
             self._emit(u, "break")
+        if trace.lost and u.bonuses:
+            bonuses.after_damage(self, u)
         return trace
 
     def _heal(self, u, amount, reason):
@@ -153,6 +156,9 @@ class Effects:
             self._event("end_passive", uid=u.uid)
             self._energy(u, u.end_energy, "end_energy")
             self._grades(u, u.end_grades, "end_grade")
+            if xihe.TRACK in u.effects:
+                xihe.reduce_track(self, side, "end")
+            bonuses.on_end(self, u)
             self._emit(u, "end")
             self._drain()
             for e in sorted(u.effects.values(), key=lambda effect: effect.order):
@@ -180,6 +186,9 @@ class Effects:
                     del u.effects[e.id]
                 self._book(u, "duration")
             for member in self.teams[side]:
+                if member.exile_turns:
+                    xihe.tick_exile(self, member)
+                    continue
                 changed = False
                 if member.entry_cd and member is u:
                     member.entry_cd -= 1

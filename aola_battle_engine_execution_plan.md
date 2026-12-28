@@ -1,6 +1,6 @@
 # 奥拉星离线对战引擎与强化学习环境｜Agent 分阶段执行方案
 
-> 已交付[可运行的离线单打子项目](aola_battle/README.md)。[P0](aola_battle/reports/P0.md)、[P1](aola_battle/reports/P1.md)、[P2](aola_battle/reports/P2.md)、[P3](aola_battle/reports/P3.md) 和 [P4.1](aola_battle/reports/P4.1.md) 分别登记实测与缺口。[上古星龙专项](aola_battle/reports/P2-star-dragon.md)已接入 6v6 单打两形态、专属与可替换技能、1343 套装和两套魂卡。当前 161 项测试通过，真实 PVP 阵容准入为 0，未启动正式训练。下文保留完整验收目标，已完成范围以阶段报告为准。用户已确认 [后端伤害计算](doc/后端伤害计算.md) 是经过验证的伤害公式，只有原文未覆盖的机制或缺失输入才需另外确认。
+> 已交付[可运行的离线单打子项目](aola_battle/README.md)。[P0](aola_battle/reports/P0.md)、[P1](aola_battle/reports/P1.md)、[P2](aola_battle/reports/P2.md)、[P3](aola_battle/reports/P3.md) 和 [P4.1](aola_battle/reports/P4.1.md) 分别登记实测与缺口。[上古星龙专项](aola_battle/reports/P2-star-dragon.md)已接入 6v6 单打两形态、专属与可替换技能、1343 套装和两套魂卡。[羲和专项](aola_battle/reports/P2-xihe.md)加入 5939、[晶钥、召唤师和账号](aola_battle/docs/bonuses.md)及[双方伤害差分](aola_battle/reports/xihe_compare.md)。模拟双向 32 段复算一致，实战羲和对渡 3 段尚未精确匹配，缺羲和对星龙互攻日志。当前 217 项测试通过，真实 PVP 阵容准入为 0，未启动正式训练。下文保留完整验收目标，已完成范围以阶段报告为准。用户已确认 [后端伤害计算](doc/后端伤害计算.md) 是经过验证的伤害公式，只有原文未覆盖的机制或缺失输入才需另外确认。
 
 ## 1. 交接与执行顺序
 

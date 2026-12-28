@@ -51,12 +51,17 @@ def percent(unit, key):
     if DREAM in unit.effects:
         bonus += 50
     if key == "speed" and "speed_up" in unit.effects:
-        bonus += 50
+        bonus += unit.effects["speed_up"].amount or 50
     return bonus
 
 
+def offensive_suit(unit):
+    from . import xihe_loadout
+    return equipped(unit) or xihe_loadout.equipped(unit)
+
+
 def flat(unit, key):
-    return unit.ability_flat.get(key, 0) + (1500 if equipped(unit) and key == "sp_attack" else 0)
+    return unit.ability_flat.get(key, 0) + (1500 if key == "sp_attack" and offensive_suit(unit) else 0)
 
 
 def stat(unit, key):
@@ -74,7 +79,7 @@ def immunity(battle, attacker, target, source, base):
 
 
 def modify_hit(unit, modifiers):
-    if equipped(unit) and SWORD in unit.effects:
+    if offensive_suit(unit) and SWORD in unit.effects:
         modifiers["penetration"] = 50
 
 

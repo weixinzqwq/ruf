@@ -120,10 +120,11 @@ class DamageTrace(Trace):
     lifesteal_base: int
 
 
-def apply_damage(amount: int, hp: int, shield: int, prevention: int = 0) -> DamageTrace:
+def apply_damage(amount: int, hp: int, shield: int, prevention: int = 0, *,
+                 bypass_shield: bool = False) -> DamageTrace:
     """prevention counts eligible one-use effects preserving 1 HP on lethal damage."""
     _counts(amount, hp, shield, prevention)
-    absorbed = min(shield, amount)
+    absorbed = 0 if bypass_shield else min(shield, amount)
     proposed = amount - absorbed
     prevented = int(prevention > 0 and 0 < hp <= proposed)
     lost = min(hp, proposed) - prevented

@@ -20,7 +20,7 @@ def balances(u: Unit) -> dict:
         "shield_max": u.shield_max, "form": u.form, "block": u.block,
         "revive": u.revive, "prevention": u.prevention, "entry_cd": u.entry_cd,
         "grades": u.grades.copy(), "effects": {k: asdict(v) for k, v in u.effects.items()},
-        "gear_state": deepcopy(u.gear_state),
+        "gear_state": deepcopy(u.gear_state), "exile_turns": u.exile_turns,
         "skills": [[s.id, s.pp, s.cd, s.uses, s.uses_left] for s in u.skills],
     }
 

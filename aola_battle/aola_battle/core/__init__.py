@@ -5,7 +5,7 @@ from dataclasses import asdict
 
 from ..domain import Action, Command, Decision, Rules, Unit, GRADES
 from ..formula import speed
-from ..content import dragon_gear
+from ..content import bonuses, dragon_gear, xihe
 from .audit import Audit, ResolutionError
 from .effects import Effects
 from .release import Releases
@@ -26,6 +26,8 @@ class Battle(Audit, Effects, Releases):
         self.rules = deepcopy(rules)
         # A caller may use the same skill/effect template on both sides.
         self.teams = [[deepcopy(u) for u in team] for team in teams]
+        for team in self.teams:
+            bonuses.apply_team(team)
         self.initial = dict(teams=[[asdict(u) for u in t] for t in teams],
                             rules=asdict(rules), seed=seed)
         self.history = []
@@ -40,6 +42,8 @@ class Battle(Audit, Effects, Releases):
         self.acted = set()
         self.first_hits = set()
         self.pending_overflow = {}
+        self.pending_tracks = {}
+        self.fallen = [[], []]
         self._actions = []
         self._reactions = deque()
         self._reaction_depth = 0
@@ -50,6 +54,7 @@ class Battle(Audit, Effects, Releases):
         self._decision = self._order = self._release = 0
         self._begin_audit()
         self.entry_order = (1, 0) if self._draw("entry", 2) else (0, 1)
+        bonuses.start(self)
         for side in self.entry_order:
             self._enter(side, 0, "initial")
         self._ask("normal", (0, 1))
@@ -76,7 +81,13 @@ class Battle(Audit, Effects, Releases):
         if req.kind == "replace":
             return swaps
         u = self.current(side)
-        skills = [Command("skill", i) for i, s in enumerate(u.skills) if self._payable(u, s)]
+        skills = []
+        for i, s in enumerate(u.skills):
+            if s.id == xihe.EXILE and (not xihe.can_exile(self) or any(
+                    a.uid == u.uid and a.source == "exile" for a in self._actions)):
+                continue
+            if self._payable(u, s):
+                skills.append(Command("skill", i))
         if req.kind == "extra":
             return skills
         choices = skills.copy()
@@ -125,8 +136,17 @@ class Battle(Audit, Effects, Releases):
                     self._drain()
             self._settle()
         else:
+            remaining = []
             for side in req.sides:
-                self._enqueue(side, commands[side], req.kind)
+                c = commands[side]
+                if c.kind == "skill" and self.current(side).skills[c.index].id == xihe.EXILE:
+                    self._enqueue(side, c, "exile")
+                    remaining.append(side)
+                else:
+                    self._enqueue(side, c, req.kind)
+            if remaining:
+                self._ask(req.kind, remaining, "after_exile_choice")
+                return
         self.run_until_pause()
 
     def _enqueue(self, side, command, source, depth=0):
@@ -148,7 +168,9 @@ class Battle(Audit, Effects, Releases):
     def _key(self, a):
         u = self.current(a.side)
         c = a.command
-        if a.source != "normal":
+        if a.source == "exile":
+            priority = u.skills[c.index].priority
+        elif a.source != "normal":
             priority = 250
         elif c.kind == "skill":
             priority = u.skills[c.index].priority + sum(e.priority for e in u.effects.values())
@@ -175,7 +197,8 @@ class Battle(Audit, Effects, Releases):
                                    source=chosen.source, priority=top[0], speed=top[1])
         return chosen
 
-    def _entry_passive(self, u):
+    def _entry_passive(self, u, side, source):
+        bonuses.on_entry(self, u)
         if u.equipment:
             dragon_gear.on_entry(self, u)
         if u.cards:
@@ -184,7 +207,9 @@ class Battle(Audit, Effects, Releases):
         if u.entry_cd:
             return
         self._event("entry_passive", uid=u.uid)
-        if u.passive_id:
+        if u.passive_id == xihe.PASSIVE:
+            xihe.on_entry(self, u, side, source)
+        elif u.passive_id:
             from ..content import dragon
             dragon.on_entry(self, u)
         self._energy(u, u.entry_energy, "entry_energy")
@@ -202,7 +227,8 @@ class Battle(Audit, Effects, Releases):
         u.entries += 1
         self._event("switch", uid=u.uid, side=side, source=source)
         self._book(u, "enter")
-        self._entry_passive(u)
+        self._entry_passive(u, side, source)
+        xihe.transfer_track(self, side, u)
         if source != "initial" and self.current(1-side) and self.current(1-side).equipment:
             dragon_gear.on_opponent_entry(self, side)
         if u.extra_entry and source != "initial":
@@ -211,6 +237,10 @@ class Battle(Audit, Effects, Releases):
     def _leave(self, side, reason):
         u = self.current(side)
         self._discard(u.uid)
+        u.gear_state.pop("summoner_resist", None)
+        u.gear_state.pop("counter_stacks", None)
+        if xihe.TRACK in u.effects:
+            self.pending_tracks[side] = u.effects.pop(xihe.TRACK)
         u.effects = {k: v for k, v in u.effects.items() if v.retain}
         u.shield = u.shield_max = 0
         self._book(u, reason)
@@ -232,10 +262,12 @@ class Battle(Audit, Effects, Releases):
                 u.hp = u.max_hp
                 self._event("revive", uid=u.uid)
                 self._book(u, "revive")
-                self._entry_passive(u)
+                self._entry_passive(u, side, "revive")
             else:
                 self._event("faint", uid=u.uid)
+                self.fallen[side].append(u.uid)
                 self._leave(side, "faint")
+        bonuses.settle(self)
         alive = [any(u.hp > 0 for u in t) for t in self.teams]
         if not all(alive):
             self._finish(tuple(1 if x else -1 for x in alive), "elimination")
@@ -261,12 +293,17 @@ class Battle(Audit, Effects, Releases):
             if self.items[a.side] and "no_item" not in u.effects:
                 self.items[a.side] -= 1
                 u.last_skill = None
+                self.acted.add(u.uid)
                 self._event("item", uid=u.uid, left=self.items[a.side])
                 self._heal(u, self.rules.item_heal, "item")
         elif cmd.kind == "skip":
             self._event("skip", uid=u.uid)
         else:
             self._use(a)
+        if a.source != "exile" and self.current(a.side) is u and "fate" in u.effects and u.hp:
+            del u.effects["fate"]
+            self._book(u, "fate")
+            self._extras.append((a.side, u.uid, "fate"))
 
     def run_until_pause(self):
         if self.failure is not None:
@@ -274,7 +311,8 @@ class Battle(Audit, Effects, Releases):
         while self.request is None and self.result is None:
             if self._extras:
                 side, uid, source = self._extras.pop(0)
-                if any(self._payable(self.current(side), s) for s in self.current(side).skills):
+                if any(s.id != xihe.EXILE and self._payable(self.current(side), s)
+                       for s in self.current(side).skills):
                     self._extra_count += 1
                     if self._extra_count > self.rules.chain_limit:
                         raise ResolutionError("extra decisions exceeded per-round budget", self.events)

@@ -199,6 +199,8 @@ class Unit:
     ability_pct: dict[str, int] = field(default_factory=dict)
     ability_flat: dict[str, int] = field(default_factory=dict)
     cannot_switch: bool = False
+    bonuses: dict = field(default_factory=dict)
+    exile_turns: int = 0
 
     def __post_init__(self):
         if not self.uid or self.max_hp <= 0 or not 0 <= self.hp <= self.max_hp:

@@ -181,21 +181,27 @@ def after_damage(battle, side, u, t, total):
             amount = battle._fixed_damage(target, amount, "star_echo").amount
         else:
             target.hp = max(0, target.hp - amount)
+            if not target.hp:
+                battle.fallen[enemy].append(target.uid)
             battle._book(target, "star_echo_bench")
         battle._event("star_echo", uid=u.uid, target=target.uid, total=total,
                       amount=amount, bench=target is not t, hp=target.hp)
         battle._drain()
 
 
+def partner(uid, number):
+    return Unit(uid, f"演练亚比{number}", 62000, 62000, 4200,
+                [Skill(10, "演练攻击", 16, None, special=True, power=960)],
+                attack=8000, defense=8000, sp_attack=12000, sp_defense=9500,
+                light=True, element=39)
+
+
 def practice(seed=7, rounds=50, optional=330077):
     """One real build and explicitly artificial allies/opponents for manual exercises."""
     from ..core import Battle
-    def partner(uid, number):
-        return Unit(uid, f"演练亚比{number}", 62000, 62000, 4200,
-                    [Skill(10, "演练攻击", 16, None, special=True, power=960)],
-                    attack=8000, defense=8000, sp_attack=12000, sp_defense=9500,
-                    light=True, element=39)
-    teams = [[star_dragon(optional=optional)] + [partner(f"a{i}", i) for i in range(1, 6)],
+    from . import bonuses
+    lead = bonuses.equip(star_dragon(optional=optional), "E")
+    teams = [[lead] + [partner(f"a{i}", i) for i in range(1, 6)],
              [partner(f"b{i}", i) for i in range(1, 7)]]
     return Battle(teams, Rules(max_rounds=rounds, rolls=tuple(range(217, 256)),
                                content="star-dragon.singles.v1"), seed)

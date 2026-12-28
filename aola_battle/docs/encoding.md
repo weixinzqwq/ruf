@@ -33,7 +33,8 @@ print(rewards, terminated, truncated)
 | Observation | version、decision（局内从 1 开始的决策序号）、kind（normal、replace、extra、end）、trigger（额外选择来源）、round、required、active、teams、history、mask |
 | required、active | 0 是己方，1 是对方。required 只列需提交的相对方号。active 长 2，每项为当前背包下标，空位 −1 |
 | teams | 己方、对方各 6 个位置，保留背包顺序，空位 None。公开坐标用（相对方号，背包下标），不交付局内实体 ID |
-| UnitView | name、form、hp、max_hp、shield、shield_max、energy、grades、effects、equipment、cards、skills、unplaced_pp、st、bal、sources |
+| UnitView | name、form、hp、max_hp、shield、shield_max、energy、grades、effects、equipment、cards、skills、unplaced_pp、st、bal、sources、track、exile |
+| track、exile | 星轨层数与时隙剩余回合，缺测为 None。换下后星轨由槽位继承，放逐期间 HP 投影为 0，返回时只刷新状态与 HP |
 | grades、effects | 八项能力等级按键排序，Buff 按可见 ID 排序并保留剩余回合。装备与魂卡保留标识。列表按实长编码，空列表与未知 None 分开 |
 | skills | 长 K，空槽 None。每槽为 id、name、pp、max_pp、cd。合成样本中 PP 无上限时 pp 和 max_pp 均为 None，0 表示用尽。只有己方在场技能提供真实 CD。对手和背包 CD 为 None |
 | unplaced_pp | 脱敏片段只提供部分 PP 时，按技能 ID 保留原串，绝不猜槽位。st、bal 保留已下发的串 |
@@ -44,6 +45,8 @@ print(rewards, terminated, truncated)
 `env.encode(Command(...))` 与 `env.decode(index)` 双向转换。`Action(view.decision, index)` 表示本次提交。两个烟测策略按掩码选取首个合法项或等概率合法项，后者接收独立的 `random.Random`。
 
 ## R11 的时点
+
+选择晷界逐离时沿用技能下标，不扩大掩码。系统暂停等待同一方提交原本的普通或额外选择，尚未出手的对手动作不进入公开历史。已入队的逐离不能再次选择，任一队仅一名可出战成员时也不可选。额外选择完成后，逐离保持 109 先发度，其余额外技能使用 250。
 
 开局按两队全表初始化。每次公开决策同步在场快照，离场时读取离场快照，替补只接受明确下发的字段。合成圣祭事件明确记录被献祭者 HP 归零，仅更新该字段。协调器可用 `receive_bench(viewer, owner, slot, fields)` 输入某视角的背包增量。两侧各用独立的 `verification.records.History`，缺字段和未列出的实例沿用原值，0 与明确清空的字符串会覆盖旧值。传入 grades、effects 时用完整字典。
 

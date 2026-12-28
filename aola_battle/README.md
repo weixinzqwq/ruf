@@ -2,6 +2,20 @@
 
 在这个目录运行 Python 3.12 或更高版本。试玩、生成阵容和重放只用标准库，不需要启动游戏。内置的巡风、磐石是合成样例，双方各有一只在场和一只替补。双方可以换宠、用技能、用道具和跳过。
 
+## 试玩羲和对上古星龙
+
+~~~powershell
+Set-Location D:\game\aola_ruffle\aola_battle
+python -m aola_battle play --xihe
+python -m aola_battle demo --xihe --seed 7 --output local/pair.json
+python -m aola_battle replay --input local/pair.json
+python -m verification.xihe_compare --replay local/pair.json
+~~~
+
+你操作羲和。首发可选参商错刃、流云叠影、曦光逆刻或独立指令晷界逐离。星龙先尝试苍陨衡星，第二回合尝试圣祭。种子 7 展示首击被挡后命运回合再次出手，种子 2 还能看到羲和使用爆发。两边各有五只演练替补。导出阵容用 `setup --xihe --output local/pair-setup.json`。
+
+默认接入[晶钥、召唤师与账号](docs/bonuses.md)。见[羲和技能和状态](reports/P2-xihe.md)及[伤害差分](reports/xihe_compare.md)。不传 `--replay` 也可直接复算三次羲和攻击渡的脱敏样本。尚无两只首发在实战互攻的日志。
+
 ## 试玩上古星龙
 
 ~~~powershell

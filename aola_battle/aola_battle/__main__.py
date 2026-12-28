@@ -4,18 +4,21 @@ import json
 from pathlib import Path
 
 from .content import demo
+from .content.xihe import EXILE
 from .replay import from_setup, record, replay, save
 
 
 def describe(b, side, command):
     if command.kind == "skill":
         s = b.current(side).skills[command.index]
-        priority = 250 if b.request.kind == "extra" else s.priority
+        priority = 250 if b.request.kind == "extra" and s.id != EXILE else s.priority
         stats = [f"先发 {priority}", f"PP {s.pp if s.pp is not None else '∞'}"]
         if s.hp_cost_pct:
             stats.append(f"耗当前 HP {s.hp_cost_pct}%")
         if s.transform:
             stats.append("献祭首个存活替补 · 限一次")
+        if s.id == EXILE:
+            stats.append("独立指令 · 仍需选本次行动")
         for label, value in (("威力", s.power), ("光能消耗", s.energy), ("耗血", s.hp_cost),
                              ("回复", s.heal), ("护盾", s.shield), ("冷却", s.cooldown)):
             if value:
@@ -34,9 +37,15 @@ def describe(b, side, command):
 def choose(b, side, interactive):
     legal = b.legal(side)
     if not interactive:
-        if b.rules.content == "star-dragon.singles.v1" and side == 0 and b.request.kind != "replace":
+        pair = b.rules.content == "xihe-dragon.singles.v1"
+        if (pair or (b.rules.content == "star-dragon.singles.v1" and side == 0)) and b.request.kind != "replace":
             choices = [c for c in legal if c.kind == "skill"]
-            for skill_id in (330082, 330084, 330083, 330077, 410055, 320094):
+            order = (330082, 330084, 330083, 330077, 410055, 320094)
+            if pair and side == 0:
+                order = (390113, 390111, 320142, 440133)
+            elif pair and b.round == 1:
+                order = (330077, 410055, 320094) + order
+            for skill_id in order:
                 for c in choices:
                     if b.current(side).skills[c.index].id == skill_id:
                         return c
@@ -61,6 +70,11 @@ def show_events(events, names, skills):
             print(f"  {who} 回复 {e['actual']} HP")
         elif kind == "star_domain":
             print(f"  {who} 的星神之域挡下了本次攻击")
+        elif kind == "track":
+            print(f"  {who} 星轨剩余 {e['layers']} 层")
+        elif kind in ("exile", "return", "recall"):
+            label = {"exile": "被放逐", "return": "从时隙返回", "recall": "由星轨复活"}[kind]
+            print(f"  {who} {label}")
         elif kind in ("star_echo", "overflow"):
             label = "寂照恒宙" if kind == "star_echo" else "溢伤传导"
             print(f"  {label} → {names[e['target']]}  {e['amount']}")
@@ -87,6 +101,8 @@ def run(b, play=False):
             skills = {(u.uid, s.id): s.name for team in b.teams for u in team for s in u.skills}
             phase = {"normal": "选择行动", "replace": "选择替补", "extra": "额外选招"}[b.request.kind]
             print(f"\n第 {b.round} 回合  {phase}")
+            if b.request.source == "after_exile_choice":
+                print("已选择晷界逐离，请继续选择行动。")
             for side in range(2):
                 u = b.current(side)
                 if u:
@@ -109,14 +125,16 @@ def main():
     parser.add_argument("--rounds", type=int, default=50)
     parser.add_argument("--input", type=Path)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--dragon", action="store_true", help="使用上古星龙 6v6 单打演练阵容")
+    presets = parser.add_mutually_exclusive_group()
+    presets.add_argument("--dragon", action="store_true", help="使用上古星龙 6v6 单打演练阵容")
+    presets.add_argument("--xihe", action="store_true", help="我方羲和对上古星龙，6v6 单打")
     parser.add_argument("--attack", type=int, choices=(330077, 410055, 320094),
                         help="指定星龙的可替换攻击技能")
     args = parser.parse_args()
-    if args.dragon and args.input:
-        parser.error("--dragon and --input are alternative setups")
-    if args.attack and not args.dragon:
-        parser.error("--attack requires --dragon")
+    if (args.dragon or args.xihe) and args.input:
+        parser.error("presets and --input are alternative setups")
+    if args.attack and not (args.dragon or args.xihe):
+        parser.error("--attack requires --dragon or --xihe")
     if args.mode == "replay" and not args.input:
         parser.error("replay needs --input")
     if args.mode == "setup" and not args.output:
@@ -127,7 +145,10 @@ def main():
     if args.mode == "replay":
         b = replay(data)
     else:
-        if args.dragon:
+        if args.xihe:
+            from .content.xihe import practice
+            b = practice(args.seed, args.rounds, args.attack or 330077)
+        elif args.dragon:
             from .content.dragon import practice
             b = practice(args.seed, args.rounds, args.attack or 330077)
         else:

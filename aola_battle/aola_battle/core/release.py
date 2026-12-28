@@ -3,7 +3,7 @@ from dataclasses import replace
 from fractions import Fraction
 
 from ..domain import Command
-from ..content import dragon_gear
+from ..content import bonuses, dragon_gear, xihe
 from ..formula import HitInput, UnresolvedRule, cap_hits, direct_damage, lifesteal
 from ..formula.settlement import exact
 from .effects import adjusted
@@ -17,6 +17,8 @@ class Releases:
                 and (s.uses_left is None or s.uses_left > 0))
 
     def _blocked(self, u, t):
+        if bonuses.block(self, u, t):
+            return True
         if t.equipment and dragon_gear.block_first_attack(self, u, t):
             return True
         if t.block:
@@ -74,6 +76,9 @@ class Releases:
         self._energy(u, u.on_use_energy, "on_use")
         self._emit(u, "use")
         self._drain()
+        if action.source == "exile":
+            success = xihe.exile(self)
+            return self._outcome(u, s, "used" if success else "no_target", auto)
         if s.transform:
             from ..content.sacrifice import transform
             success = transform(self, side)
@@ -99,7 +104,9 @@ class Releases:
                 self._dispel(u if s.dispel == "debuff" else t, s)
             self._effect(u, s.buff, u.uid)
             self._effect(t, s.debuff, u.uid)
-            if u.passive_id:
+            if u.passive_id == xihe.PASSIVE:
+                xihe.after_use(self, u, t, s)
+            elif u.passive_id:
                 from ..content import dragon
                 dragon.after_use(self, u, t, s)
             self._energy(t, -s.drain_energy, "drain_energy")
@@ -126,12 +133,17 @@ class Releases:
             self._event("accuracy", uid=u.uid, target=t.uid, segment=i, landed=landed)
             if not landed:
                 break
+            bonuses.attack(self, u, t, s, i)
             if s.power:
                 atk, defense = ("sp_attack", "sp_defense") if s.special else ("attack", "defense")
-                critical = self._roll("critical", s.critical)
+                critical = self._roll("critical", bonuses.critical_rate(self, u, t, s.critical))
                 rolls = self.rules.rolls
                 roll = rolls[self._draw("damage_roll", len(rolls))] if len(rolls) > 1 else rolls[0]
                 modifiers = {"R": 1, "resistance": 0, **s.multipliers}
+                bonuses.modify_hit(self, u, t, s, modifiers)
+                defense_grade = grades[defense]
+                if u.passive_id == xihe.PASSIVE:
+                    defense_grade = xihe.modify_hit(u, t, s, modifiers, defense_grade)
                 if u.equipment and s.special:
                     dragon_gear.modify_hit(u, modifiers)
                 if u.cards:
@@ -156,7 +168,7 @@ class Releases:
                 trace = direct_damage(HitInput(
                     level=u.level, power=s.power, attack=getattr(u, atk),
                     defense=getattr(t, defense),
-                    attack_grade=u.grades[atk], defense_grade=grades[defense],
+                    attack_grade=u.grades[atk], defense_grade=defense_grade,
                     as_attack_grade=grade, critical=critical, r=roll, **modifiers))
                 hits.append(trace.W)
                 self._event("formula", uid=u.uid, target=t.uid, segment=i, trace=trace.as_dict())
@@ -202,6 +214,8 @@ class Releases:
                 self._book(u, "on_hit_cost")
             direct = bool(s.damage or s.power)
             if direct:
+                if u.passive_id == xihe.PASSIVE:
+                    xihe.before_direct(self, u, t, s)
                 dealt = self._damage(t, hit.amount, "direct")
                 total += hit.amount
                 overflow += dealt.overflow
@@ -221,9 +235,13 @@ class Releases:
                         fixed=fixed.amount if s.fixed else 0)
             if segment == 1:
                 self._emit(u, "first_hit")
-                if u.passive_id:
+                if u.passive_id == xihe.PASSIVE:
+                    xihe.first_hit(self, u, t, s)
+                elif u.passive_id:
                     from ..content import dragon
                     dragon.first_hit(self, u, t, s)
+                if xihe.TRACK in t.effects:
+                    xihe.reduce_track(self, 1-action.side, "attack")
             self._emit(u, "hit")
             self._emit(t, "received")
             if hit.amount or (s.fixed and fixed.amount):
@@ -235,7 +253,7 @@ class Releases:
             self._energy(u, s.hit_energy, "on_hit")
             self._heal(t, t.heal_on_hits.get(segment, 0), "on_receive")
             self._drain()
-            if u.passive_id and hit.amount and dragon_gear.equipped(u):
+            if u.passive_id and hit.amount and dragon_gear.offensive_suit(u):
                 from ..content import dragon
                 dragon.execute(self, u, t)
         if segment < count:

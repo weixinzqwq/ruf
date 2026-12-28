@@ -30,11 +30,20 @@ def transform(battle, side):
     inherited = {k: deepcopy(e) for unit in (ally, old) for k, e in unit.effects.items()
                  if e.turns <= 10}
     new.effects = {**inherited, **new.effects}
+    from .xihe import TRACK
+    if TRACK in old.effects:
+        new.effects[TRACK] = deepcopy(old.effects[TRACK])
+    for key in ("summoner_resist", "counter_stacks", "ctkbuff_17", "xdwct_31"):
+        if key in old.gear_state:
+            new.gear_state[key] = old.gear_state[key]
+    if "no_switch" in old.effects and old.effects["no_switch"].source == "summoner_7":
+        new.effects["no_switch"] = deepcopy(old.effects["no_switch"])
     if old.equipment:
         from . import dragon_gear
         if dragon_gear.equipped(old):
             dragon_gear.inherit(old, new)
     ally.hp = 0
+    battle.fallen[side].append(ally.uid)
     battle._event("sacrifice", uid=ally.uid, actor=old.uid, side=side,
                   hp=0, current_sum=current_sum, max_sum=max_sum, kill=False, on_field=False)
     battle._book(ally, "sacrifice")
