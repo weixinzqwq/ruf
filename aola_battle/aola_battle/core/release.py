@@ -3,7 +3,7 @@ from dataclasses import replace
 from fractions import Fraction
 
 from ..domain import Command
-from ..content import bonuses, dragon_gear, xihe
+from ..content import bonuses, dragon_gear, du, du_loadout, du_moves, xihe
 from ..formula import HitInput, UnresolvedRule, cap_hits, direct_damage, lifesteal
 from ..formula.settlement import exact
 from .effects import adjusted
@@ -41,7 +41,7 @@ class Releases:
         side = action.side
         u, t = self.current(side), self.current(1-side)
         s = u.skills[action.command.index]
-        auto = action.source in ("counter", "combo")
+        auto = action.source in ("counter", "combo", "shadow")
         if self._controlled(u):
             if not auto:
                 u.last_skill = None
@@ -49,7 +49,9 @@ class Releases:
         if not auto and not self._payable(u, s):
             return self._outcome(u, s, "resource", auto)
         if not auto:
-            if s.pp is not None:
+            # L3b 13266: temporary 5226 pays its own HP and still shows 6/6.
+            if s.pp is not None and not (s.id in du_moves.IMMORTAL_COSTS and u.transformation
+                                         and not u.gear_state.get("body_lost")):
                 s.pp -= 1
             if s.no_repeat and u.last_skill == s.id:
                 return self._outcome(u, s, "repeat", auto)
@@ -59,6 +61,8 @@ class Releases:
                 u.hp = max(0, u.hp-s.hp_cost-u.hp*s.hp_cost_pct//100)
             if s.uses_left is not None:
                 s.uses_left -= 1
+            if s.id in du_moves.IMMORTAL_COSTS and "mtsk" in u.gear_state:
+                du.pay(self, u, s)
         s.uses += 1
         self.acted.add(u.uid)
         self._release += 1
@@ -85,6 +89,14 @@ class Releases:
             return self._outcome(self.current(side), s, "used" if success else "no_ally", auto)
 
         attacking = bool(s.damage or s.power or s.fixed)
+        if attacking and "cbf_1394" in u.effects:
+            del u.effects["cbf_1394"]
+            self._book(u, "shadow")
+            self._enqueue(side, action.command, "shadow", action.depth+1)
+        if action.source == "shadow" and any(move.id == 460077 for move in u.skills):
+            mods = dict(attack_skill.multipliers)
+            mods["Y"] = exact(mods.get("Y", 0)) + Fraction(1, 10)
+            attack_skill = replace(attack_skill, multipliers=mods)
         result = "used"
         if attacking and self._blocked(u, t):
             self._event("blocked", uid=t.uid, skill=s.id)
@@ -106,7 +118,9 @@ class Releases:
             self._effect(t, s.debuff, u.uid)
             if u.passive_id == xihe.PASSIVE:
                 xihe.after_use(self, u, t, s)
-            elif u.passive_id:
+            elif u.passive_id in (490004, 500005):
+                du_moves.after_use(self, u, s)
+            elif u.passive_id in (330080, 330085):
                 from ..content import dragon
                 dragon.after_use(self, u, t, s)
             self._energy(t, -s.drain_energy, "drain_energy")
@@ -136,17 +150,27 @@ class Releases:
             bonuses.attack(self, u, t, s, i)
             if s.power:
                 atk, defense = ("sp_attack", "sp_defense") if s.special else ("attack", "defense")
-                critical = self._roll("critical", bonuses.critical_rate(self, u, t, s.critical))
+                modifiers = {"R": 1, "resistance": 0, **s.multipliers}
+                if "du_reduce" in t.effects:
+                    modifiers["V"] = exact(modifiers.get("V", 1)) * (1 - exact(t.effects["du_reduce"].amount)/100)
+                if u.passive_id in (490004, 500005):
+                    du_moves.before_roll(self, u, t, s, i, modifiers)
+                rate = bonuses.critical_rate(self, u, t, s.critical)
+                if "cbf_1322" in t.effects:
+                    rate = max(0, rate - t.effects["cbf_1322"].amount)
+                critical = self._roll("critical", rate)
                 rolls = self.rules.rolls
                 roll = rolls[self._draw("damage_roll", len(rolls))] if len(rolls) > 1 else rolls[0]
-                modifiers = {"R": 1, "resistance": 0, **s.multipliers}
                 bonuses.modify_hit(self, u, t, s, modifiers)
                 defense_grade = grades[defense]
                 if u.passive_id == xihe.PASSIVE:
                     defense_grade = xihe.modify_hit(u, t, s, modifiers, defense_grade)
+                elif u.passive_id in (490004, 500005):
+                    defense_grade = du_moves.modify_hit(u, t, s, modifiers, defense_grade)
+                    du_loadout.modify_power(u, modifiers)
                 if u.equipment and s.special:
                     dragon_gear.modify_hit(u, modifiers)
-                if u.cards:
+                if u.cards and u.passive_id not in (490004, 500005):
                     from ..content import dragon_cards
                     dragon_cards.modify_power(u, modifiers)
                 if "power_up" in u.effects:
@@ -217,6 +241,8 @@ class Releases:
             if direct:
                 if u.passive_id == xihe.PASSIVE:
                     xihe.before_direct(self, u, t, s)
+                elif u.passive_id in (490004, 500005):
+                    du_moves.before_direct(self, u, t, s, segment)
                 dealt = self._damage(t, hit.amount, "direct")
                 total += hit.amount
                 overflow += dealt.overflow
@@ -238,11 +264,15 @@ class Releases:
                 self._emit(u, "first_hit")
                 if u.passive_id == xihe.PASSIVE:
                     xihe.first_hit(self, u, t, s)
-                elif u.passive_id:
+                elif u.passive_id in (330080, 330085):
                     from ..content import dragon
                     dragon.first_hit(self, u, t, s)
+                elif u.passive_id in (490004, 500005):
+                    du_loadout.on_attack_hit(self, u, t)
                 if xihe.TRACK in t.effects:
                     xihe.reduce_track(self, 1-action.side, "attack")
+            if u.passive_id in (490004, 500005):
+                du_moves.after_hit(self, u, t, s, segment)
             self._emit(u, "hit")
             self._emit(t, "received")
             if hit.amount or (s.fixed and fixed.amount):
@@ -254,7 +284,7 @@ class Releases:
             self._energy(u, s.hit_energy, "on_hit")
             self._heal(t, t.heal_on_hits.get(segment, 0), "on_receive")
             self._drain()
-            if u.passive_id and hit.amount and dragon_gear.offensive_suit(u):
+            if u.passive_id in (330080, 330085, xihe.PASSIVE) and hit.amount and dragon_gear.offensive_suit(u):
                 from ..content import dragon
                 dragon.execute(self, u, t)
         if segment < count:
@@ -262,7 +292,12 @@ class Releases:
             self._drain()
         if not segment:
             return "miss"
-        if total and u.passive_id:
+        if t.bonuses.get("tote") == 60:
+            self._heal(t, min(7500, (t.max_hp - t.hp)*15//100), "xdwct_60")
+            self._drain()
+        if u.passive_id in (490004, 500005):
+            du_moves.after_attack(self, action, u, t, s, total, overflow)
+        if total and u.passive_id == 330085:
             from ..content import dragon
             dragon.after_damage(self, action.side, u, t, total)
         if overflow and s.overflow_limit and not t.hp:

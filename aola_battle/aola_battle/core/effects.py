@@ -84,6 +84,9 @@ class Effects:
     def _fixed_damage(self, u, amount, reason):
         if "cbf_1176" in u.effects:
             amount = amount * (100 - u.effects["cbf_1176"].amount) // 100
+        if u.gear_state.get("fixed_shield"):
+            from ..content import du_loadout
+            amount = du_loadout.absorb_fixed_shield(self, u, amount)
         return self._damage(u, amount, reason)
 
     def _damage(self, u, amount, reason, *, bypass_shield=False):

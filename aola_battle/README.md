@@ -2,6 +2,18 @@
 
 在这个目录运行 Python 3.12 或更高版本。试玩、生成阵容和重放只用标准库，不需要启动游戏。内置的巡风、磐石是合成样例，双方各有一只在场和一只替补。双方可以换宠、用技能、用道具和跳过。
 
+## 试玩渡对羲和
+
+~~~powershell
+Set-Location D:\game\aola_ruffle\aola_battle
+python -B -m aola_battle play --du
+python -B -m aola_battle demo --du --seed 7 --output local/du.json
+python -B -m aola_battle replay --input local/du.json
+python -B -m verification.du_compare
+~~~
+
+不朽者体力足够时，可先选生命之核，再选择本体技能或道具，行动后进入变身选招。见[两条体力与调度规则](reports/P2-du.md)、[全部技能](docs/du_moves.md)、[装备和魂卡](docs/du_loadout.md)、[实战逐笔复算](reports/du_compare.md)。当前直伤仍有差异。
+
 ## 核对实战回合末
 
 运行 `python -B -m verification.end_compare --csv local/end_2423.csv` 复算五场脱敏单打数据。当前有一处烬耀守命 CD 差异，命令会返回 1。见[逐轮报告和原日志复查方法](reports/end_2423.md)。

@@ -48,6 +48,8 @@ def percent(unit, key):
     bonus = unit.ability_pct.get(key, 0)
     if unit.passive_id == 330085:
         bonus += 50
+    if key == "sp_attack" and "sp_attack_up" in unit.effects:
+        bonus += unit.effects["sp_attack_up"].amount
     if DREAM in unit.effects:
         bonus += 50
     if key == "speed" and "speed_up" in unit.effects:
@@ -56,6 +58,9 @@ def percent(unit, key):
 
 
 def offensive_suit(unit):
+    if unit.form in (5225, 5226):
+        from . import du_loadout
+        return du_loadout.equipped(unit)
     from . import xihe_loadout
     return equipped(unit) or xihe_loadout.equipped(unit)
 

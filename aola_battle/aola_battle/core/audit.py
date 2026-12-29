@@ -55,6 +55,9 @@ class Audit:
         return percent == 100 or (percent > 0 and self._draw(purpose, 100) < percent)
 
     def _book(self, u, reason):
+        if u.gear_state.get("body_lost"):
+            # After the body falls, the exposed HP and the core refer to one pool.
+            u.gear_state["mtsk"][1] = u.hp
         before = self._account[u.uid]
         after = balances(u)
         if self.rules.compact:

@@ -43,6 +43,7 @@ class DragonStatsTests(TestCase):
     def test_conditionally_stamped_profile(self):
         self.assertEqual([effectiveness(50, e) for e in (34, 32, 31, 33)],
                          [Fraction(7, 10), 1, Fraction(14, 5), Fraction(19, 5)])
-        for pair in ((-1, 32), (50, None), (99, 50), (39, 42), (False, 32)):
+        self.assertEqual(effectiveness(39, 42), Fraction(14, 5))
+        for pair in ((-1, 32), (50, None), (99, 50), (40, 42), (False, 32)):
             with self.assertRaises(UnresolvedRule):
                 effectiveness(*pair)

@@ -67,7 +67,7 @@ def equip(unit: Unit, profile=None, *, keys=(), summoner=None, book=None, accoun
         if (type(code) is not int or type(level) is not int
                 or code not in range(10) or level not in range(12)):
             raise ValueError("unsupported summoner or level")
-    if spec.get("tote") not in (None, 31, 37, 41):
+    if spec.get("tote") not in (None, 31, 37, 41, 51, 60):
         raise ValueError("unsupported tote")
     if hp_flat is not None:
         spec["hp_flat"] = list(hp_flat)
@@ -227,8 +227,13 @@ def attack(battle, u, t, s, i):
             battle.negated_summoner = t.uid
 
 
-def on_entry(battle, unit):
+def on_entry(battle, unit, source="initial"):
     spec = unit.bonuses
+    if (spec.get("tote") == 51 and source in ("switch", "replacement")
+            and not unit.gear_state.get("xdwct_51")):
+        unit.gear_state["xdwct_51"] = True
+        battle._energy(unit, 1, "xdwct_51")
+        battle._book(unit, "xdwct_51")
     if spec.get("tote") == 37 and battle.round >= unit.gear_state.get("orb_ready_round", 0):
         unit.gear_state["orb_ready_round"] = battle.round + 4
         battle._effect(unit, Effect("cbf_1429", 4, amount=16), "xdwct_37")
@@ -289,7 +294,7 @@ def critical_rate(battle, u, t, rate):
 
 def modify_hit(battle, u, t, s, modifiers):
     """Combine per-segment multipliers with the skill's own inputs exactly once."""
-    if not u.bonuses and not t.bonuses:
+    if not u.bonuses and not t.bonuses and u.passive_id != 500005:
         return
     spec = u.bonuses
     keys = spec.get("keys", ())
@@ -312,6 +317,8 @@ def modify_hit(battle, u, t, s, modifiers):
     if 2 in keys and before_target:
         add("b", 20)
     final_pct = account.get("trainer_final_pct", 0)
+    if u.passive_id == 500005:
+        final_pct += 15
     if 1 in keys and s.element is not None and s.element == u.element:
         final_pct += 12
     if code == 1:
@@ -335,6 +342,8 @@ def modify_hit(battle, u, t, s, modifiers):
         add("Y", spec["book"][1])
     if spec.get("tote") == 41:
         add("Y", 60)  # opposite slot in singles
+    if spec.get("tote") == 51:
+        add("Y", 45)
     add("Y", account.get("tree_damage_pct", 0))
     add("cd", account.get("tree_crit_pct", 0))
     multiply("Z", final_pct)

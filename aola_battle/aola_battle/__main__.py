@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from .content import demo
+from .content.du_moves import IMMORTAL_COSTS
 from .content.xihe import EXILE
 from .replay import from_setup, record, replay, save
 
@@ -12,6 +13,8 @@ def describe(b, side, command):
     if command.kind == "skill":
         s = b.current(side).skills[command.index]
         priority = 250 if b.request.kind == "extra" and s.id != EXILE else s.priority
+        if b.request.source == "du_suit":
+            priority = 300
         stats = [f"先发 {priority}", f"PP {s.pp if s.pp is not None else '∞'}"]
         if s.hp_cost_pct:
             stats.append(f"耗当前 HP {s.hp_cost_pct}%")
@@ -19,6 +22,10 @@ def describe(b, side, command):
             stats.append("献祭首个存活替补 · 限一次")
         if s.id == EXILE:
             stats.append("独立指令 · 仍需选本次行动")
+        if s.id == 500000:
+            stats.append("本次行动后变身 · 仍需选择技能或道具")
+        if s.id in IMMORTAL_COSTS:
+            stats.append(f"消耗不朽者体力 {IMMORTAL_COSTS[s.id]}")
         for label, value in (("威力", s.power), ("光能消耗", s.energy), ("耗血", s.hp_cost),
                              ("回复", s.heal), ("护盾", s.shield), ("冷却", s.cooldown)):
             if value:
@@ -38,10 +45,13 @@ def choose(b, side, interactive):
     legal = b.legal(side)
     if not interactive:
         pair = b.rules.content == "xihe-dragon.singles.v1"
-        if (pair or (b.rules.content == "star-dragon.singles.v1" and side == 0)) and b.request.kind != "replace":
+        du_match = b.rules.content == "du-xihe.singles.v1"
+        if (du_match or pair or (b.rules.content == "star-dragon.singles.v1" and side == 0)) and b.request.kind != "replace":
             choices = [c for c in legal if c.kind == "skill"]
             order = (330082, 330084, 330083, 330077, 410055, 320094)
-            if pair and side == 0:
+            if du_match and side == 0:
+                order = (500000, 490003, 490002, 500004, 500002, 500001)
+            elif (pair and side == 0) or du_match:
                 order = (390113, 390111, 320142, 440133)
             elif pair and b.round == 1:
                 order = (330077, 410055, 320094) + order
@@ -62,8 +72,13 @@ def show_events(events, names, skills):
         kind = e["kind"]
         who = names.get(e.get("uid"), "")
         if kind == "use":
-            source = {"combo": "连击", "counter": "反击", "extra": "额外行动"}.get(e["source"], "使用")
+            source = {"combo": "连击", "counter": "反击", "extra": "额外行动", "du_suit": "套装行动",
+                      "shadow": "叠影斩", "du_form": "变身行动"}.get(e["source"], "使用")
             print(f"{who} {source}「{skills.get((e['uid'], e['skill']), e['skill'])}」")
+        elif kind == "du_form":
+            print("渡变为不朽者" if e["form"] == 5226 else "渡恢复本体")
+        elif kind == "du_cost":
+            print(f"  不朽者消耗 {e['amount']} 体力，剩余 {e['remaining']}")
         elif kind == "damage":
             print(f"  {who} 护盾吸收 {e['absorbed']}，损失 {e['lost']} HP，剩余 {e['hp_after']} HP")
         elif kind == "heal":
@@ -105,10 +120,15 @@ def run(b, play=False):
             print(f"\n第 {b.round} 回合  {phase}")
             if b.request.source == "after_exile_choice":
                 print("已选择晷界逐离，请继续选择行动。")
+            if b.request.source == "after_core_choice":
+                print("已选择生命之核，请继续选择行动。")
             for side in range(2):
                 u = b.current(side)
                 if u:
                     print(f"{names[u.uid]}  HP {u.hp}/{u.max_hp}  盾 {u.shield}  光能 {u.energy}")
+                    if "mtsk" in u.gear_state and not u.gear_state.get("body_lost"):
+                        _, hp, cap = u.gear_state["mtsk"]
+                        print(f"  不朽者体力 {hp}/{cap}")
         start = len(b.events)
         commands = {s: choose(b, s, play and s == 0) for s in b.request.sides}
         b.step(commands, b.request.id)
@@ -130,10 +150,11 @@ def main():
     presets = parser.add_mutually_exclusive_group()
     presets.add_argument("--dragon", action="store_true", help="使用上古星龙 6v6 单打演练阵容")
     presets.add_argument("--xihe", action="store_true", help="我方羲和对上古星龙，6v6 单打")
+    presets.add_argument("--du", action="store_true", help="我方渡对羲和，6v6 单打")
     parser.add_argument("--attack", type=int, choices=(330077, 410055, 320094),
                         help="指定星龙的可替换攻击技能")
     args = parser.parse_args()
-    if (args.dragon or args.xihe) and args.input:
+    if (args.dragon or args.xihe or args.du) and args.input:
         parser.error("presets and --input are alternative setups")
     if args.attack and not (args.dragon or args.xihe):
         parser.error("--attack requires --dragon or --xihe")
@@ -147,7 +168,10 @@ def main():
     if args.mode == "replay":
         b = replay(data)
     else:
-        if args.xihe:
+        if args.du:
+            from .content.du import practice
+            b = practice(args.seed, args.rounds)
+        elif args.xihe:
             from .content.xihe import practice
             b = practice(args.seed, args.rounds, args.attack or 330077)
         elif args.dragon:

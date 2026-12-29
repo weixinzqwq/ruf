@@ -1,4 +1,4 @@
-"""500000 in 6v6 singles. Only the observed passive, not Du's transformation."""
+"""500000 in 6v6 singles. The active transformation lives in du.py."""
 from . import dragon, dragon_gear
 
 
@@ -17,11 +17,13 @@ def on_end(battle, side):
             # R11: double a truncated 5% tick. Do not apply fixed resistance twice.
             raw = min(cap, 2 * (unit.max_hp // 20))
             amount = min(cap, 2 * (unit.max_hp * 5 * pct // 10000))
-            if unit is not owner and not unit.boss and 0 < unit.hp < threshold:
+            consume = unit is not owner and not unit.boss and 0 < unit.hp < threshold
+            if consume:
                 raw = amount = unit.hp
             if team_side == side and not active:
                 raw = amount = min(amount, max(0, unit.hp - (unit.max_hp*40 + 99)//100))
-            total += raw
+            # Low-HP targets convert in full, other burns at 25%.
+            total += raw * (4 if consume else 1)
             if not amount:
                 continue
             before = unit.hp

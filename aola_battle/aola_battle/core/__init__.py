@@ -5,7 +5,7 @@ from dataclasses import asdict
 
 from ..domain import Action, Command, Decision, Rules, Unit, GRADES
 from ..formula import speed
-from ..content import bonuses, dragon_gear, xihe
+from ..content import bonuses, dragon_gear, du, du_loadout, xihe
 from .audit import Audit, ResolutionError
 from .effects import Effects
 from .release import Releases
@@ -43,6 +43,7 @@ class Battle(Audit, Effects, Releases):
         self.first_hits = set()
         self.pending_overflow = {}
         self.pending_tracks = {}
+        self._exiled_slots = set()
         self.fallen = [[], []]
         self._actions = []
         self._reactions = deque()
@@ -83,20 +84,28 @@ class Battle(Audit, Effects, Releases):
             return swaps
         u = self.current(side)
         skills = []
+        armed = any(a.uid == u.uid and a.source == "life_core" for a in self._actions)
         for i, s in enumerate(u.skills):
+            if s.id == 500000 and (armed or req.kind != "normal" or not du.can_arm(self, u)):
+                continue
             if s.id == xihe.EXILE and (not xihe.can_exile(self) or any(
                     a.uid == u.uid and a.source == "exile" for a in self._actions)):
                 continue
             if self._payable(u, s):
                 skills.append(Command("skill", i))
         if req.kind == "extra":
+            if req.source in ("du_suit", "du_form") and self.items[side] and "no_item" not in u.effects:
+                skills.append(Command("item"))
             return skills
+        if not any(u.skills[c.index].id != 500000 for c in skills) and (
+                not self.items[side] or "no_item" in u.effects):
+            skills = []
         choices = skills.copy()
-        if not u.cannot_switch and "no_switch" not in u.effects:
+        if not armed and not u.cannot_switch and ("no_switch" not in u.effects or du_loadout.equipped(u)):
             choices += swaps
         if self.items[side] and "no_item" not in u.effects:
             choices.append(Command("item"))
-        if self.rules.allow_skip or not skills:
+        if not armed and (self.rules.allow_skip or not skills):
             choices.append(Command("skip"))
         return choices
 
@@ -140,13 +149,16 @@ class Battle(Audit, Effects, Releases):
             remaining = []
             for side in req.sides:
                 c = commands[side]
-                if c.kind == "skill" and self.current(side).skills[c.index].id == xihe.EXILE:
-                    self._enqueue(side, c, "exile")
+                code = self.current(side).skills[c.index].id if c.kind == "skill" else None
+                if code in (xihe.EXILE, 500000):
+                    self._enqueue(side, c, "exile" if code == xihe.EXILE else "life_core")
                     remaining.append(side)
                 else:
-                    self._enqueue(side, c, req.kind)
+                    source = req.source if req.source in ("du_suit", "du_form") else req.kind
+                    self._enqueue(side, c, source)
             if remaining:
-                self._ask(req.kind, remaining, "after_exile_choice")
+                self._ask(req.kind, remaining, "after_core_choice" if any(
+                    self.current(i).form == 5225 for i in remaining) else "after_exile_choice")
                 return
         self.run_until_pause()
 
@@ -157,7 +169,7 @@ class Battle(Audit, Effects, Releases):
         u = self.current(side)
         self._actions.append(Action(side, u.uid, command, source, self._parent, depth, self._order))
         self._event("enqueue", uid=u.uid, order=self._order, source=source, depth=depth,
-                    target_side=1-side, source_release=self._release if source in ("counter","combo") else None)
+                    target_side=1-side, source_release=self._release if source in ("counter","combo","shadow") else None)
 
     def _discard(self, uid):
         for a in self._actions:
@@ -169,8 +181,10 @@ class Battle(Audit, Effects, Releases):
     def _key(self, a):
         u = self.current(a.side)
         c = a.command
-        if a.source == "exile":
+        if a.source in ("exile", "life_core"):
             priority = u.skills[c.index].priority
+        elif a.source == "du_suit":
+            priority = 300
         elif a.source != "normal":
             priority = 250
         elif c.kind == "skill":
@@ -199,10 +213,10 @@ class Battle(Audit, Effects, Releases):
         return chosen
 
     def _entry_passive(self, u, side, source):
-        bonuses.on_entry(self, u)
+        bonuses.on_entry(self, u, source)
         if u.equipment:
             dragon_gear.on_entry(self, u)
-        if u.cards:
+        if u.cards and u.form not in (5225, 5226):
             from ..content import dragon_cards
             dragon_cards.on_entry(self, u)
         if u.entry_cd:
@@ -210,6 +224,8 @@ class Battle(Audit, Effects, Releases):
         self._event("entry_passive", uid=u.uid)
         if u.passive_id == xihe.PASSIVE:
             xihe.on_entry(self, u, side, source)
+        elif u.passive_id in (490004, 500005):
+            du.on_entry(self, u)
         elif u.passive_id:
             from ..content import dragon
             dragon.on_entry(self, u)
@@ -232,14 +248,22 @@ class Battle(Audit, Effects, Releases):
         xihe.transfer_track(self, side, u)
         if source != "initial" and self.current(1-side) and self.current(1-side).equipment:
             dragon_gear.on_opponent_entry(self, side)
+            du_loadout.on_opponent_entry(self, side, "exile" if side in self._exiled_slots else source)
+        self._exiled_slots.discard(side)
         if u.extra_entry and source != "initial":
             self._extras.append((side, u.uid, "entry"))
 
     def _leave(self, side, reason):
         u = self.current(side)
         self._discard(u.uid)
+        if reason == "exile":
+            self._exiled_slots.add(side)
+        du.restore(self, u)
+        u.gear_state.pop("du_armed", None)
         u.gear_state.pop("summoner_resist", None)
         u.gear_state.pop("counter_stacks", None)
+        u.gear_state.pop("fixed_shield", None)
+        u.gear_state.pop("fixed_shield_max", None)
         if xihe.TRACK in u.effects:
             self.pending_tracks[side] = u.effects.pop(xihe.TRACK)
         u.effects = {k: v for k, v in u.effects.items() if v.retain}
@@ -256,6 +280,8 @@ class Battle(Audit, Effects, Releases):
         for side in self.entry_order:
             u = self.current(side)
             if u is None or u.hp:
+                continue
+            if du.survive(self, side):
                 continue
             if u.revive:
                 self.pending_overflow.pop(side, None)
@@ -284,8 +310,14 @@ class Battle(Audit, Effects, Releases):
 
     def _act(self, a):
         u, cmd = self.current(a.side), a.command
+        if a.source == "life_core":
+            u.gear_state["du_armed"] = True
+            self._event("du_arm", uid=u.uid, skill=500000)
+            self._book(u, "du_arm")
+            return
         if cmd.kind == "switch":
-            if not u.cannot_switch and "no_switch" not in u.effects and self.teams[a.side][cmd.index].hp:
+            if (not u.cannot_switch and ("no_switch" not in u.effects or du_loadout.equipped(u))
+                    and self.teams[a.side][cmd.index].hp):
                 self._leave(a.side, "switch")
                 self._enter(a.side, cmd.index, "switch")
             else:
@@ -301,6 +333,14 @@ class Battle(Audit, Effects, Releases):
             self._event("skip", uid=u.uid)
         else:
             self._use(a)
+        if self.current(a.side) is u and u.hp and a.source in ("normal", "shadow"):
+            if u.gear_state.get("du_armed") and not any(
+                    p.uid == u.uid and p.source in ("normal", "shadow") for p in self._actions):
+                del u.gear_state["du_armed"]
+                du.to_immortal(self, a.side)
+        if u.form == 5226 and not any(p.uid == u.uid for p in self._actions) and not any(
+                uid == u.uid for _, uid, _ in self._extras):
+            du.restore(self, u)
         if a.source != "exile" and self.current(a.side) is u and "fate" in u.effects and u.hp:
             del u.effects["fate"]
             self._book(u, "fate")
@@ -332,8 +372,9 @@ class Battle(Audit, Effects, Releases):
         while self.request is None and self.result is None:
             if self._extras:
                 side, uid, source = self._extras.pop(0)
-                if any(s.id != xihe.EXILE and self._payable(self.current(side), s)
-                       for s in self.current(side).skills):
+                actor = self.current(side)
+                if ((source in ("du_suit", "du_form") and self.items[side] and "no_item" not in actor.effects)
+                        or any(s.id not in (xihe.EXILE, 500000) and self._payable(actor, s) for s in actor.skills)):
                     self._extra_count += 1
                     if self._extra_count > self.rules.chain_limit:
                         raise ResolutionError("extra decisions exceeded per-round budget", self.events)
