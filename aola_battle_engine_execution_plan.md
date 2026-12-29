@@ -1,6 +1,6 @@
 # 奥拉星离线对战引擎与强化学习环境｜Agent 分阶段执行方案
 
-> 已交付[可运行的离线单打子项目](aola_battle/README.md)。[P0](aola_battle/reports/P0.md)、[P1](aola_battle/reports/P1.md)、[P2](aola_battle/reports/P2.md)、[P3](aola_battle/reports/P3.md) 和 [P4.1](aola_battle/reports/P4.1.md) 分别登记实测与缺口。[上古星龙专项](aola_battle/reports/P2-star-dragon.md)已接入 6v6 单打两形态、专属与可替换技能、1343 套装和两套魂卡。[羲和专项](aola_battle/reports/P2-xihe.md)加入 5939、[晶钥、召唤师和账号](aola_battle/docs/bonuses.md)及[双方伤害差分](aola_battle/reports/xihe_compare.md)。模拟双向 38 段复算一致，实战羲和对渡 3 段尚未精确匹配。[羲和对星龙实战差分](aola_battle/reports/duel_211548.md)中 16/20 段落入暂用区间，体力增伤函数、取整、背包固伤与溢伤仍需核查。[回合末与 2423 实战差分](aola_battle/reports/end_2423.md)覆盖 5 场 12 轮，330076 的 CD 仍有 1 处差异。当前 249 项测试通过，真实 PVP 阵容准入为 0，未启动正式训练。下文保留完整验收目标，已完成范围以阶段报告为准。用户已确认 [后端伤害计算](doc/后端伤害计算.md) 是经过验证的伤害公式，只有原文未覆盖的机制或缺失输入才需另外确认。
+> 已交付[可运行的离线单打子项目](aola_battle/README.md)。[P0](aola_battle/reports/P0.md)、[P1](aola_battle/reports/P1.md)、[P2](aola_battle/reports/P2.md)、[P3](aola_battle/reports/P3.md) 和 [P4.1](aola_battle/reports/P4.1.md) 分别登记实测与缺口。[上古星龙专项](aola_battle/reports/P2-star-dragon.md)已接入 6v6 单打两形态、专属与可替换技能、1343 套装和两套魂卡。[羲和专项](aola_battle/reports/P2-xihe.md)加入 5939、[晶钥、召唤师和账号](aola_battle/docs/bonuses.md)及[双方伤害差分](aola_battle/reports/xihe_compare.md)。模拟双向 38 段复算一致，实战羲和对渡 3 段尚未精确匹配。[羲和对星龙实战差分](aola_battle/reports/duel_211548.md)中 16/20 段落入暂用区间，体力增伤函数、取整、背包固伤与溢伤仍需核查。[回合末与 2423 实战差分](aola_battle/reports/end_2423.md)覆盖 5 场 12 轮，330076 的 CD 仍有 1 处差异。当前 255 项测试通过，真实 PVP 阵容准入为 0，未启动正式训练。下文保留完整验收目标，已完成范围以阶段报告为准。用户已确认 [后端伤害计算](doc/后端伤害计算.md) 是经过验证的伤害公式，只有原文未覆盖的机制或缺失输入才需另外确认。
 
 ## 1. 交接与执行顺序
 
@@ -281,7 +281,7 @@ HP 降到 0 只记录本段结果。此时仍要保留并结算后续段的“�
 
 **R09-6　回合末在场被动。** 双方在同一回合末触发回血、扣血等在场被动时，开局先入场方先结算，另一方后结算。换宠后仍沿用本局的阵营顺序，不比较当前速度，不进行同速抽签。主动换宠和技能出手仍按 R06 排序。
 
-同方回合末按效果类别的固定优先级结算，与获得顺序无关。由扣血、回血或破盾触发的额外响应等本方直接效果全部完成再执行。双方都结算结束后统一检查阵亡和补位，后结算方即使已降至 0 HP 仍可通过自身回血存活。跨方响应的归属、各类别具体先后和 2423 的已验证范围见[回合末专项](aola_battle/reports/end_2423.md)。
+普通回合末回血与扣血同先发度，均以进入回合末时的体力为计算基准。双方触发结束后再汇总到各自目标，按最终体力检查阵亡和补位。甲方的直接效果导致乙方受伤并触发回血时，甲方全批完成后、乙方开始前执行响应。后续效果仍读取起始体力。星轨归零的特殊时点待验证。人工用例和 2423 的实测边界见[回合末专项](aola_battle/reports/end_2423.md)。
 
 **R09-7　原地复活与胜负。** 原地复活成功时，逐个检查上场被动自身的 CD。无 CD 或 CD 已就绪的上场被动触发，仍在冷却中的不触发。不得为了触发上场被动而执行换下、重新选宠或清空已保留的行动。段间回血存活不属于复活。
 

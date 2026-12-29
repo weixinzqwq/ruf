@@ -87,14 +87,24 @@ class Effects:
         return self._damage(u, amount, reason)
 
     def _damage(self, u, amount, reason, *, bypass_shield=False):
+        if self._end_deltas is not None:
+            # Spend shield once. Keep the full uncovered amount, including overkill.
+            absorbed = 0 if bypass_shield else min(u.shield, amount)
+            u.shield -= absorbed
+            self._end_change(u, absorbed - amount, reason, absorbed)
+            if absorbed:
+                self._book(u, reason)
+                if not u.shield:
+                    self._emit(u, "break")
+            if amount > absorbed:
+                self._emit(u, "end_loss")
+            return
         trace = apply_damage(amount, u.hp, u.shield, u.prevention, bypass_shield=bypass_shield)
         u.hp, u.shield, u.prevention = trace.hp_after, trace.shield_after, trace.prevention_after
         self._event("damage", uid=u.uid, source=reason, **trace.as_dict())
         self._book(u, reason)
         if trace.absorbed and not trace.shield_after:
             self._emit(u, "break")
-        if trace.lost and self._ending and self.completed < self.round:
-            self._emit(u, "end_loss")
         if trace.lost and u.bonuses:
             bonuses.after_damage(self, u)
         return trace
@@ -104,6 +114,14 @@ class Effects:
             return
         if "reverse_heal" in u.effects:
             self._damage(u, amount, "reverse_heal")
+            return
+        if self._end_deltas is not None:
+            gain = 0 if "no_heal" in u.effects else amount
+            # A chained heal must stop retriggering once its pending total fills HP.
+            base = u.hp + (self._end_deltas.get(u.uid, 0) if self._reaction_depth else 0)
+            self._end_change(u, gain, reason)
+            if gain and base < u.max_hp:
+                self._emit(u, "heal")
             return
         before = u.hp
         if "no_heal" not in u.effects:
@@ -154,9 +172,34 @@ class Effects:
             blocked |= self.control[key]
         return blocked
 
+    def _end_change(self, u, delta, source, absorbed=0):
+        self._end_deltas[u.uid] = self._end_deltas.get(u.uid, 0) + delta
+        self._event("end_delta", uid=u.uid, source=source, base_hp=u.hp,
+                    delta=delta, absorbed=absorbed)
+
+    def _apply_end_hp(self):
+        for side in self.entry_order:
+            for u in self.teams[side]:
+                if u.uid not in self._end_deltas:
+                    continue
+                delta = self._end_deltas[u.uid]
+                before = u.hp
+                active = u is self.current(side)
+                prevented = active and before + delta <= 0 and u.prevention > 0
+                if prevented:
+                    u.prevention -= 1
+                u.hp = 1 if prevented else min(u.max_hp, max(0, before + delta))
+                self._event("end_hp", uid=u.uid, hp_before=before, delta=delta,
+                            hp_after=u.hp, prevented=prevented)
+                self._book(u, "end_hp")
+                if not active and not u.hp:
+                    self.fallen[side].append(u.uid)
+                    self._event("faint", uid=u.uid, bench=True)
+        self._end_deltas = None
+
     def _tick(self):
         # All due passives see the pre-expiration effects regardless of registration order.
-        bench_losses = []
+        self._end_deltas = {}
         for side in self.entry_order:
             u = self.current(side)
             self._event("end_passive", uid=u.uid)
@@ -164,7 +207,7 @@ class Effects:
             self._grades(u, u.end_grades, "end_grade")
             if u.form == 5225 and any(s.id == 500000 for s in u.skills):
                 from ..content import life_core
-                bench_losses.extend(life_core.on_end(self, side))
+                life_core.on_end(self, side)
             if xihe.TRACK in u.effects and u.effects[xihe.TRACK].first_tick <= self.round:
                 xihe.reduce_track(self, side, "end")
             bonuses.on_end(self, u)
@@ -173,23 +216,26 @@ class Effects:
                     continue
                 if e.trigger == "end":
                     self._trigger(u, e, "end")
-                if not e.tick_hp or u.effects.get(e.id) is not e:
+                if u.effects.get(e.id) is not e:
                     continue
-                if e.tick_hp < 0:
-                    self._damage(u, -e.tick_hp, e.id)
-                else:
-                    self._heal(u, e.tick_hp, e.id)
+                percent = u.hp * abs(e.tick_hp_pct) // 100
+                tick = e.tick_hp + (percent if e.tick_hp_pct > 0 else -percent)
+                if tick < 0:
+                    self._damage(u, -tick, e.id)
+                elif tick:
+                    self._heal(u, tick, e.id)
             if u.end_effect:
                 self._effect(u, u.end_effect, u.uid, at_end=True)
                 if u.end_effect_once:
                     u.end_effect = None
             # Only now can break/heal reactions run. Neither side has fainted yet.
+            for target in (u, self.current(1-side)):
+                delta = self._end_deltas.get(target.uid, 0)
+                if delta < 0 and target.bonuses:
+                    bonuses.after_damage(self, target, delta)
             self._drain()
+        self._apply_end_hp()
         self._tick_clocks()
-        for side, unit in bench_losses:
-            if not unit.hp:
-                self.fallen[side].append(unit.uid)
-                self._event("faint", uid=unit.uid, bench=True)
 
     def _tick_clocks(self):
         # A replacement chosen after these clocks must never tick in this round.

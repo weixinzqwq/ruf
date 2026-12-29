@@ -68,6 +68,8 @@ def show_events(events, names, skills):
             print(f"  {who} 护盾吸收 {e['absorbed']}，损失 {e['lost']} HP，剩余 {e['hp_after']} HP")
         elif kind == "heal":
             print(f"  {who} 回复 {e['actual']} HP")
+        elif kind == "end_hp":
+            print(f"  {who} 回合末体力 {e['hp_before']} → {e['hp_after']}")
         elif kind == "star_domain":
             print(f"  {who} 的星神之域挡下了本次攻击")
         elif kind == "track":

@@ -6,7 +6,7 @@
 |---|---|---|
 | 晶钥、召唤师、账号、魂器 | [加成与校验](bonuses.md)、[用例](../tests/content/test_bonuses.py) | 同 ID 团队晶钥叠加、部分召唤师交互和巨化作用基数仍需更多样本 |
 | 5939 羲和 | [技能与状态](../reports/P2-xihe.md)、[套装及魂卡](xihe_loadout.md)、[双向差分](../reports/xihe_compare.md) | [羲和与星龙实战](../reports/duel_211548.md)修正星神特攻后 16/20 段在暂用区间内，取整、溢伤、背包扣血与暴击概率待核实 |
-| 回合末、星轨与渡 500000 | [结算顺序与补位](../tests/core/test_round_end.py)、[燃烧与储量](../tests/content/test_life_core.py)、[2423 实战差分](../reports/end_2423.md) | 固定优先级细目、跨方响应、330076 CD、渡主动变身与盾值需补证 |
+| 回合末、星轨与渡 500000 | [结算顺序与补位](../tests/core/test_round_end.py)、[燃烧与储量](../tests/content/test_life_core.py)、[2423 实战差分](../reports/end_2423.md) | 星轨归零、净伤害与免死、330076 CD、渡主动变身与盾值需补证 |
 | 先发、速度、资源、技能失败 | [轮次](../tests/core/test_turns.py)、[交互](../tests/core/test_interactions.py) | 真实先发度表、全部 O03 和 M05 多行动组合 |
 | 持续效果、控制、等级 | [效果](../tests/core/test_effects.py)、[交互](../tests/core/test_interactions.py) | 不同内容的驱散顺序、异常概率和通用免疫 |
 | 公式、护盾、限伤、无效 | [数值](../tests/formula)、[整招结算](../tests/scenarios/test_protection.py) | 随机分布、缺少的乘区输入、单打实际落血 |

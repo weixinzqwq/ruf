@@ -45,6 +45,8 @@ def _restore(row):
         amount = 0
         if key == xihe.TRACK:
             amount = values[1]
+        if key == "cbf_1429":
+            amount = 16
         if key == "cbf_1176":
             amount = {5225: 40, 5623: 30, 5672: 30, 5673: 30, 5939: 30}.get(form, 0)
         u.effects[key] = Effect(key, values[0], amount=amount)
@@ -77,10 +79,8 @@ def predict(window, order):
     units = {u.uid: u for team in battle.teams for u in team}
     changes = {uid: [] for uid in units}
     for event in battle.events:
-        if event["kind"] == "damage" and event["lost"]:
-            changes[event["uid"]].append(-event["lost"])
-        if event["kind"] == "heal" and event["actual"]:
-            changes[event["uid"]].append(event["actual"])
+        if event["kind"] == "end_delta" and event["delta"]:
+            changes[event["uid"]].append(event["delta"])
     return units, changes
 
 

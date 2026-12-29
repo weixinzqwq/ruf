@@ -7,7 +7,6 @@ def on_end(battle, side):
     cap = dragon_gear.stat(owner, "sp_attack")
     threshold = min(15000, owner.sp_attack * 35 // 100)
     total = 0
-    losses = []
     for team_side, team in enumerate(battle.teams):
         for unit in team:
             if unit.exile_turns or not unit.hp:
@@ -28,12 +27,9 @@ def on_end(battle, side):
             if active:
                 battle._damage(unit, amount, "life_core")
             else:
-                unit.hp = max(0, unit.hp - amount)
-                if not unit.hp:
-                    losses.append((team_side, unit))
-                battle._book(unit, "life_core_bench")
+                battle._end_change(unit, -amount, "life_core_bench")
             battle._event("burn", uid=owner.uid, target=unit.uid, amount=amount,
-                          bench=not active, hp=unit.hp)
+                          bench=not active, base_hp=unit.hp)
     # The observed reserve uses pre-resistance burn. Its initial value and
     # ceiling are inputs, never inferred from the amount that was lost.
     reserve = owner.gear_state.get("mtsk")
@@ -41,4 +37,3 @@ def on_end(battle, side):
         reserve[1] = min(reserve[2], reserve[1] + min(cap, total // 4))
         battle._book(owner, "life_core_reserve")
     dragon.steal(battle, owner, battle.current(1-side))
-    return losses
