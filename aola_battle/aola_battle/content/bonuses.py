@@ -267,9 +267,9 @@ def on_end(battle, unit):
         battle._heal(unit, amount, orb.id)
 
 
-def after_damage(battle, unit, pending=0):
+def after_damage(battle, unit):
     """xdwct_31 in st identifies an active berry, with the panel test already passed."""
-    if (unit.bonuses.get("tote") == 31 and 2 * (unit.hp + pending) < unit.max_hp
+    if (unit.bonuses.get("tote") == 31 and 2 * unit.hp < unit.max_hp
             and not unit.gear_state.get("xdwct_31")):
         unit.gear_state["xdwct_31"] = True
         battle._book(unit, "xdwct_31")

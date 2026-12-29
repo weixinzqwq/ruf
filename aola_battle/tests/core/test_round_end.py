@@ -19,28 +19,70 @@ def play(b, left=SKIP, right=SKIP):
 
 
 class RoundEndTests(TestCase):
-    def test_cross_side_net_damage_and_provisional_prevention(self):
-        for seed in (0, 1):
-            for heal, expected, charges in ((60, 10, 1), (50, 1, 0)):
-                def lead(uid):
-                    return Unit(uid, uid, 100, 200, 10, [], prevention=1, effects={
-                        "cbf_1176": Effect("cbf_1176", 1, amount=97),
-                        "hot": Effect("hot", 1, tick_hp=heal)})
-                b = Battle([[lead("a")], [lead("b")]], Rules(), seed)
-                b.thunder_pending[0] = 1  # 5000 * 3% = 150
-                play(b)
-                target = b.current(1)
-                self.assertEqual((target.hp, target.prevention), (expected, charges))
-                self.assertEqual([e["hp_after"] for e in b.events
-                                  if e["kind"] == "end_hp" and e["uid"] == "b"], [expected])
-                b.audit()
+    def cross_side(self, hp, heal, prevention, first):
+        target = Unit("b", "b", hp, 100, 10, [], prevention=prevention, effects={
+            "cbf_1176": Effect("cbf_1176", 1, amount=97),
+            "hot": Effect("hot", 1, tick_hp=heal)})
+        b = Battle([[member("a")], [target]], Rules())
+        b.entry_order = first, 1-first
+        b.thunder_pending[0] = 1  # 5000 * 3% = 150
+        play(b)
+        b.audit()
+        return b
 
-    def test_reverse_heal_and_shield_before_net_hp(self):
+    def test_cross_side_prevention_immediately_protects_the_lethal_tick(self):
+        for first, expected in [(0, 61), (1, 1)]:
+            b = self.cross_side(100, 60, 1, first)
+            self.assertEqual((b.current(1).hp, b.current(1).prevention), (expected, 0))
+            changes = [e for e in b.events if e["kind"] == "end_delta" and e["uid"] == "b"]
+            self.assertEqual([e["hp_after"] for e in changes], [1, 61] if first == 0 else [100, 1])
+            self.assertEqual([e["source"] for e in changes if e["prevented"]], ["summoner_0"])
+
+    def test_negative_hp_and_capped_heal_in_opposite_orders(self):
+        for hp, heal, expected in [(100, 60, 10), (1, 150, 1)]:
+            b = self.cross_side(hp, heal, 0, 0)
+            self.assertEqual(b.current(1).hp, expected)
+            self.assertEqual([e["hp_after"] for e in b.events if e["kind"] == "end_delta"],
+                             [hp-150, expected])
+            self.assertFalse(any(e["kind"] == "faint" for e in b.events))
+            b = self.cross_side(hp, heal, 0, 1)
+            self.assertEqual([e["hp_after"] for e in b.events if e["kind"] == "end_delta"],
+                             [100, -50])
+            self.assertEqual((b.teams[1][0].hp, b.result), (0, (1, -1)))
+
+    def test_zero_after_recovery_is_fatal(self):
+        b = self.cross_side(1, 149, 0, 0)
+        self.assertEqual([e["hp_after"] for e in b.events if e["kind"] == "end_delta"], [-149, 0])
+        self.assertEqual(b.result, (1, -1))
+        self.assertEqual(b.fallen[1], ["b"])
+
+    def test_second_lethal_tick_after_prevention_can_kill(self):
+        a = member("a", Effect("first", 1, tick_hp=-60),
+                   Effect("second", 1, tick_hp=-3, order=1), prevention=1)
+        b = Battle([[a], [member("b")]], Rules())
+        play(b)
+        self.assertEqual([e["hp_after"] for e in b.events if e["kind"] == "end_delta"], [1, -2])
+        self.assertEqual(b.result, (-1, 1))
+        replay(record(b))
+
+    def test_shield_then_prevention_then_heal(self):
+        for shield, expected, charges in [(11, 21, 1), (10, 21, 0), (5, 21, 0)]:
+            a = member("a", Effect("burn", 1, tick_hp=-60),
+                       Effect("hot", 1, tick_hp=20, order=1), shield=shield, prevention=1)
+            b = Battle([[a], [member("b")]], Rules())
+            play(b)
+            self.assertEqual((b.current(0).shield, b.current(0).hp, b.current(0).prevention),
+                             (0, expected, charges))
+            replay(record(b))
+
+    def test_reverse_heal_and_shield(self):
         a = member("a", Effect("reverse_heal", 1), Effect("regen", 1, tick_hp_pct=20),
                    Effect("burn", 1, tick_hp=-20), shield=15)
         b = Battle([[a], [member("b")]], Rules())
         play(b)
-        self.assertEqual((b.current(0).hp, b.current(0).shield), (35, 0))
+        # 15 shield absorbs part of 20. The reversed heal uses 20% of the remaining 45.
+        self.assertEqual([e["hp_after"] for e in b.events if e["kind"] == "end_delta"], [45, 36])
+        self.assertEqual((b.current(0).hp, b.current(0).shield), (36, 0))
         replay(record(b))
 
     def test_end_heal_chain_stops_after_filling_missing_hp(self):
@@ -51,19 +93,21 @@ class RoundEndTests(TestCase):
         self.assertEqual(b.current(0).hp, 100)
         replay(record(b))
 
-    def test_percentages_share_opening_hp_in_both_orders(self):
+    def test_percentages_read_current_hp_in_both_orders(self):
         for order in (-1, 1):
             u = Unit("a", "a", 1000, 1500, 10, [], effects={
                 "dot": Effect("dot", 1, tick_hp_pct=-10, order=order),
                 "hot": Effect("hot", 1, tick_hp_pct=5)})
             b = Battle([[u], [member("b")]], Rules())
             play(b)
-            self.assertEqual(b.current(0).hp, 950)
+            self.assertEqual([e["hp_after"] for e in b.events if e["kind"] == "end_delta"],
+                             [900, 945] if order < 0 else [1050, 945])
+            self.assertEqual(b.current(0).hp, 945)
             replay(record(b))
 
-    def test_no_intermediate_heal_cap_or_zero_floor(self):
-        for damage, heal, result in [(30, 65, 85), (70, 30, 10)]:
-            for order in (-1, 1):
+    def test_intermediate_heal_cap_but_no_zero_floor(self):
+        for damage, heal, results in [(30, 65, (85, 70)), (70, 30, (10, 10))]:
+            for order, result in zip((-1, 1), results):
                 a = member("a", Effect("dot", 1, tick_hp=-damage, order=order),
                            Effect("hot", 1, tick_hp=heal))
                 b = Battle([[a], [member("b")]], Rules())
@@ -71,7 +115,7 @@ class RoundEndTests(TestCase):
                 self.assertEqual(b.current(0).hp, result)
                 replay(record(b))
 
-    def test_enemy_damage_response_precedes_next_side_and_orb_uses_opening_hp(self):
+    def test_enemy_damage_response_precedes_next_side_and_orb_reads_after_response(self):
         for seed in (0, 1):
             def lead(uid):
                 return Unit(uid, uid, 8000, 10000, 10, [], effects={
@@ -81,7 +125,9 @@ class RoundEndTests(TestCase):
             first, last = b.entry_order
             b.thunder_pending[first] = 1
             play(b)
-            self.assertEqual((b.current(first).hp, b.current(last).hp), (8320, 3420))
+            self.assertEqual((b.current(first).hp, b.current(last).hp), (8320, 4204))
+            self.assertEqual([e["hp_after"] for e in b.events if e["kind"] == "end_delta"
+                              and e["uid"] == b.current(last).uid], [3000, 3100, 4204])
             self.assertEqual([(e["kind"], e["uid"]) for e in b.events
                               if e["kind"] in ("end_passive", "trigger")],
                              [("end_passive", b.current(first).uid), ("trigger", b.current(last).uid),
@@ -100,11 +146,11 @@ class RoundEndTests(TestCase):
         self.assertEqual(b.current(0).hp, 35)
         replay(record(b))
 
-    def test_provisional_track_zero_with_orb_using_opening_hp(self):
+    def test_provisional_track_zero_before_orb(self):
         a = member("a", Effect("cbf_1557", 999, amount=1), Effect("cbf_1429", 1, amount=25))
         b = Battle([[a], [member("b")]], Rules())
         play(b)
-        self.assertEqual(b.current(0).hp, 12)  # 50 - 50 + floor(50 * 25%)
+        self.assertEqual(b.current(0).hp, 25)  # 50 - 50 + floor(100 * 25%)
         self.assertFalse(b.current(0).effects)
         self.assertFalse(any(e["kind"] == "faint" for e in b.events))
         replay(record(b))

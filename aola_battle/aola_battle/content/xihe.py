@@ -76,7 +76,7 @@ def reduce_track(battle, side, source):
     battle._event("track", uid=u.uid, layers=mark.amount, source=source)
     if not mark.amount:
         del u.effects[TRACK]
-        battle._damage(u, u.hp, "track", bypass_shield=True)
+        battle._damage(u, max(0, u.hp), "track", bypass_shield=True)
         while battle.fallen[1-side]:
             uid = battle.fallen[1-side].pop()
             ally = next(x for x in battle.teams[1-side] if x.uid == uid)

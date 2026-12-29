@@ -9,7 +9,7 @@ def on_end(battle, side):
     total = 0
     for team_side, team in enumerate(battle.teams):
         for unit in team:
-            if unit.exile_turns or not unit.hp:
+            if unit.exile_turns or battle._end_start.get(unit.uid, unit.hp) <= 0:
                 continue
             active = unit is battle.current(team_side)
             resist = unit.effects.get("cbf_1176") if active else None
@@ -17,19 +17,20 @@ def on_end(battle, side):
             # R11: double a truncated 5% tick. Do not apply fixed resistance twice.
             raw = min(cap, 2 * (unit.max_hp // 20))
             amount = min(cap, 2 * (unit.max_hp * 5 * pct // 10000))
-            if unit is not owner and not unit.boss and unit.hp < threshold:
+            if unit is not owner and not unit.boss and 0 < unit.hp < threshold:
                 raw = amount = unit.hp
             if team_side == side and not active:
                 raw = amount = min(amount, max(0, unit.hp - (unit.max_hp*40 + 99)//100))
             total += raw
             if not amount:
                 continue
+            before = unit.hp
             if active:
                 battle._damage(unit, amount, "life_core")
             else:
-                battle._end_change(unit, -amount, "life_core_bench")
+                battle._end_change(unit, -amount, "life_core_bench", bench=True)
             battle._event("burn", uid=owner.uid, target=unit.uid, amount=amount,
-                          bench=not active, base_hp=unit.hp)
+                          bench=not active, base_hp=before)
     # The observed reserve uses pre-resistance burn. Its initial value and
     # ceiling are inputs, never inferred from the amount that was lost.
     reserve = owner.gear_state.get("mtsk")

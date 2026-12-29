@@ -56,7 +56,7 @@ class Effect:
     charges: int | None = None
     order: int = 0
     amount: int = 0
-    tick_hp_pct: int = 0  # signed percent of HP at the start of round end
+    tick_hp_pct: int = 0  # signed percent of current HP when this effect ticks
 
     def __post_init__(self):
         if not self.id or self.turns <= 0 or not 0 <= self.chance <= 100:

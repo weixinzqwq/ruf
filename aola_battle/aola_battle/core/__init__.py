@@ -49,7 +49,7 @@ class Battle(Audit, Effects, Releases):
         self._reaction_depth = 0
         self._extras = []
         self._ending = False
-        self._end_deltas = None
+        self._end_start = None
         self._extra_count = 0
         self.failure = None
         self._decision = self._order = self._release = 0
