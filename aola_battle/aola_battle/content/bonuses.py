@@ -273,7 +273,11 @@ def after_damage(battle, unit):
             and not unit.gear_state.get("xdwct_31")):
         unit.gear_state["xdwct_31"] = True
         battle._book(unit, "xdwct_31")
-        battle._heal(unit, min(20000, unit.max_hp // 4), "xdwct_31")
+        amount = min(20000, unit.max_hp // 4)
+        if battle._ending and battle.completed < battle.round:
+            battle._queue_reaction(battle._heal, unit, amount, "xdwct_31")
+        else:
+            battle._heal(unit, amount, "xdwct_31")
 
 
 def critical_rate(battle, u, t, rate):

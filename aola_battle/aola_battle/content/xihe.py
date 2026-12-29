@@ -40,7 +40,7 @@ def xihe(uid="xihe", *, optional=(320142, 440133), critical=0, anti_crit=0,
         Skill(EXILE, "晷界逐离", 109, None, element=38, uses_left=1),
     ]
     unit = Unit(uid, "羲和", skills=skills, form=5939, light=True, element=38,
-                energy=0, entry_energy=2, end_energy=2, passive_id=PASSIVE,
+                energy=0, energy_max=6, entry_energy=2, end_energy=2, passive_id=PASSIVE,
                 **(xihe_loadout.panel() if stats is None else stats))
     xihe_loadout.equip(unit, profile)
     bonuses.equip(unit, "R11" if profile == "R11" else "BC_XIHE", account=account)

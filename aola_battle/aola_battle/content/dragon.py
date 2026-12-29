@@ -62,7 +62,7 @@ def star_dragon(uid="dragon", *, optional=330077, critical=0, anti_crit=0,
         unit = Unit(uid, "上古星龙·星神之躯" if star else "上古星龙·凡世之躯",
                     skills=table, form=form, element=50 if star else 32, light=True,
                     passive_id=330085 if star else 330080, cannot_switch=star,
-                    energy=0, entry_energy=2, end_energy=2, **spec)
+                    energy=0, energy_max=6, entry_energy=2, end_energy=2, **spec)
         if cards:
             dragon_cards.equip(unit, cards, apply_all_stats=True)
         if equipment:

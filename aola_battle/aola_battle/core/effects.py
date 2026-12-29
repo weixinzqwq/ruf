@@ -16,29 +16,34 @@ def adjusted(grades, changes):
 
 
 class Effects:
+    def _queue_reaction(self, callback, *args):
+        self._reactions.append((self._reaction_depth + 1, callback, args))
+
     def _emit(self, u, when):
         # Snapshot registrations. A replacement with the same ID is a new effect.
-        for effect in sorted(u.effects.values(), key=lambda e: e.order):
+        for effect in sorted(u.effects.values(), key=lambda e: (e.order, e.id if self._ending else "")):
             if effect.trigger == when:
-                self._reactions.append((u, effect, when, self._reaction_depth + 1))
+                self._queue_reaction(self._trigger, u, effect, when)
+
+    def _trigger(self, u, e, when):
+        if u.effects.get(e.id) is not e:
+            return
+        if self._reaction_depth > self.rules.chain_limit:
+            raise ResolutionError("effect chain exceeded budget", self.events)
+        if e.charges is not None:
+            e.charges -= 1
+            if not e.charges:
+                del u.effects[e.id]
+            self._book(u, "consume_effect")
+        self._event("trigger", uid=u.uid, effect=e.id, when=when, depth=self._reaction_depth)
+        self._energy(u, e.trigger_energy, e.id)
+        self._heal(u, e.trigger_heal, e.id)
 
     def _drain(self):
         try:
             while self._reactions:
-                u, e, when, depth = self._reactions.popleft()
-                if u.effects.get(e.id) is not e:
-                    continue
-                if depth > self.rules.chain_limit:
-                    raise ResolutionError("effect chain exceeded budget", self.events)
-                self._reaction_depth = depth
-                if e.charges is not None:
-                    e.charges -= 1
-                    if not e.charges:
-                        del u.effects[e.id]
-                    self._book(u, "consume_effect")
-                self._event("trigger", uid=u.uid, effect=e.id, when=when, depth=depth)
-                self._energy(u, e.trigger_energy, e.id)
-                self._heal(u, e.trigger_heal, e.id)
+                self._reaction_depth, callback, args = self._reactions.popleft()
+                callback(*args)
         finally:
             self._reaction_depth = 0
 
@@ -88,6 +93,8 @@ class Effects:
         self._book(u, reason)
         if trace.absorbed and not trace.shield_after:
             self._emit(u, "break")
+        if trace.lost and self._ending and self.completed < self.round:
+            self._emit(u, "end_loss")
         if trace.lost and u.bonuses:
             bonuses.after_damage(self, u)
         return trace
@@ -113,7 +120,7 @@ class Effects:
             self._event("immune", uid=u.uid, effect=spec.id, source="eternal")
             return
         effect = deepcopy(spec)
-        effect.first_tick = self.round + int(at_end)
+        effect.first_tick = self.round + int(at_end or self._ending)
         effect.source = source
         u.effects.pop(effect.id, None)
         u.effects[effect.id] = effect
@@ -149,30 +156,43 @@ class Effects:
 
     def _tick(self):
         # All due passives see the pre-expiration effects regardless of registration order.
+        bench_losses = []
         for side in self.entry_order:
             u = self.current(side)
-            if u is None:
-                continue
             self._event("end_passive", uid=u.uid)
             self._energy(u, u.end_energy, "end_energy")
             self._grades(u, u.end_grades, "end_grade")
-            if xihe.TRACK in u.effects:
+            if u.form == 5225 and any(s.id == 500000 for s in u.skills):
+                from ..content import life_core
+                bench_losses.extend(life_core.on_end(self, side))
+            if xihe.TRACK in u.effects and u.effects[xihe.TRACK].first_tick <= self.round:
                 xihe.reduce_track(self, side, "end")
             bonuses.on_end(self, u)
-            self._emit(u, "end")
-            self._drain()
-            for e in sorted(u.effects.values(), key=lambda effect: effect.order):
+            for e in sorted(u.effects.values(), key=lambda e: (e.order, e.id)):
                 if e.first_tick > self.round:
+                    continue
+                if e.trigger == "end":
+                    self._trigger(u, e, "end")
+                if not e.tick_hp or u.effects.get(e.id) is not e:
                     continue
                 if e.tick_hp < 0:
                     self._damage(u, -e.tick_hp, e.id)
-                elif e.tick_hp > 0:
+                else:
                     self._heal(u, e.tick_hp, e.id)
-            self._drain()
             if u.end_effect:
                 self._effect(u, u.end_effect, u.uid, at_end=True)
                 if u.end_effect_once:
                     u.end_effect = None
+            # Only now can break/heal reactions run. Neither side has fainted yet.
+            self._drain()
+        self._tick_clocks()
+        for side, unit in bench_losses:
+            if not unit.hp:
+                self.fallen[side].append(unit.uid)
+                self._event("faint", uid=unit.uid, bench=True)
+
+    def _tick_clocks(self):
+        # A replacement chosen after these clocks must never tick in this round.
         for side in self.entry_order:
             u = self.current(side)
             if u.equipment:

@@ -61,7 +61,7 @@ class Effect:
         if not self.id or self.turns <= 0 or not 0 <= self.chance <= 100:
             raise ValueError("invalid effect")
         if self.trigger not in ("", "use", "hit", "first_hit", "miss", "damage",
-                                "received", "break", "heal", "entry", "end"):
+                                "received", "break", "heal", "entry", "end", "end_loss"):
             raise ValueError("unknown reaction")
         if self.charges is not None and self.charges < 1:
             raise ValueError("invalid charges")

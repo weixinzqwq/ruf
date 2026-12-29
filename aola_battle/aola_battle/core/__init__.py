@@ -305,6 +305,26 @@ class Battle(Audit, Effects, Releases):
             self._book(u, "fate")
             self._extras.append((a.side, u.uid, "fate"))
 
+    def run_round_end(self):
+        """Resolve one post-action checkpoint, before the next round's opening."""
+        if self.failure is not None:
+            raise ResolutionError(self.failure, self.events)
+        if (self.request is not None or self.result is not None or self._ending
+                or self._actions or self._extras or self._reactions or -1 in self.active
+                or self.completed != self.round - 1):
+            raise ValueError("not at the post-action round-end boundary")
+        self._ending = True
+        try:
+            self._tick()
+            self.completed += 1
+            self._event("round_end", completed=self.completed)
+            self.audit(False)
+            self._settle()
+        except Exception as exc:
+            self.failure = str(exc)
+            raise
+        return self.request
+
     def run_until_pause(self):
         if self.failure is not None:
             raise ResolutionError(self.failure, self.events)
@@ -325,12 +345,7 @@ class Battle(Audit, Effects, Releases):
                 self._settle()
                 self._parent = None
             elif not self._ending:
-                self._ending = True
-                self._tick()
-                self.completed += 1
-                self._event("round_end", completed=self.completed)
-                self.audit(False)
-                self._settle()
+                self.run_round_end()
             elif self.completed >= self.rules.max_rounds:
                 self.truncated = True
                 self._finish((0, 0), "round_budget")
