@@ -28,6 +28,7 @@ package {
             trace("settings",callbacks.onAolaOpenPanel("theme-settings"),Object(game.content).lastPanel);
             trace("summoner",callbacks.onAolaOpenPanel("summoner"),Object(game.content).lastPanel);
             trace("unknown",callbacks.onAolaOpenPanel("unknown"));
+            trace("gate",callbacks.onAolaNavigate("","pet/petcard2/petcard2manufactory","mmo.petcard2manufactory.Petcard2ManufactoryMain",""),Object(game.content).lastPanel);
             Object(game.content).fighting=true;
             trace("battle",JSON.parse(callbacks.onAolaThemeApply(10,1)).status,callbacks.onAolaOpenPanel("summoner"));
             Object(game.content).fighting=false;

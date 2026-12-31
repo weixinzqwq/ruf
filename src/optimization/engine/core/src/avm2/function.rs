@@ -249,6 +249,10 @@ pub fn exec<'gc>(
         && crate::aola_panel_diagnostics::begin_method(method.profile_name());
     let detail = activation.context.tick_profile.begin_detail(method.detail_root(), || method.profile_name());
     let operation = method.swf_operation();
+    // A cached class may be constructed and shown inside the loading call itself.
+    if matches!(operation, Operation::LoadSingleResource | Operation::ScheduleResource) {
+        observe_panel(user_arguments, if operation == Operation::ScheduleResource { 2 } else { 1 }, "panel-load");
+    }
     let previous_managers = if operation == Operation::DisposeFight && Operation::tracks_battle_lifecycle() {
         activation.context.battle_maintenance.managers_returned.take()
     } else { None };
@@ -286,7 +290,15 @@ pub fn exec<'gc>(
             Operation::ConstructFight | Operation::DisposeFight => {
                 activation.context.reset_battle_input_state();
             }
-            Operation::OpenActivityPanel => observe_panel(user_arguments, succeeded),
+            Operation::OpenActivityPanel => observe_panel(user_arguments, 1, if succeeded { "panel" } else { "panel-error" }),
+            Operation::ShowPanel if succeeded && crate::wx_observer::recording() => {
+                if let Some(obj) = receiver.as_object() {
+                    let class = obj.instance_class();
+                    let name = class.name().to_qualified_name_err_message(activation.gc());
+                    let movie = class.translation_unit().map(|unit| unit.movie());
+                    crate::wx_observer::observe("panel-shown", movie.as_ref().map_or("", |m| m.url()), &name.to_utf8_lossy());
+                }
+            }
             _ => {}
         }
         observe_swf_return(operation, receiver, succeeded, previous_managers, activation);
@@ -302,11 +314,11 @@ pub fn exec<'gc>(
 
 // Only the handful of bound battle/backpack methods need this frame.
 #[cold]
-fn observe_panel(arguments: FunctionArgs<'_, '_>, succeeded: bool) {
-    if crate::wx_observer::recording() && arguments.len() >= 2
-        && let (Value::String(url), Value::String(class)) = (arguments.get_at(0), arguments.get_at(1))
+fn observe_panel(arguments: FunctionArgs<'_, '_>, class_index: usize, kind: &str) {
+    if crate::wx_observer::recording() && arguments.len() > class_index
+        && let (Value::String(url), Value::String(class)) = (arguments.get_at(0), arguments.get_at(class_index))
         && url.len() <= 768 && class.len() <= 192 {
-        crate::wx_observer::observe(if succeeded {"panel"} else {"panel-error"}, &url.to_utf8_lossy(), &class.to_utf8_lossy());
+        crate::wx_observer::observe(kind, &url.to_utf8_lossy(), &class.to_utf8_lossy());
     }
 }
 

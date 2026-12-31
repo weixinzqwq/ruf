@@ -47,6 +47,7 @@ child only false 0
 settings requested activityres/activity240927/controlbarskinsetting/controlbarskinsetting_code mmo.activity240927.controlbarskinsetting.panel.CBSS_MainPl
 summoner requested activityres/activity250516/newzhaohuanshi/newzhaohuanshi_code mmo.activity250516.newzhaohuanshi.panel.NZHS_MainPl
 unknown blocked
+gate requested pet/petcard2/petcard2manufactory mmo.petcard2manufactory.Petcard2ManufactoryMain
 battle WaitingBattleEnd blocked
 after Applied 10
 native Applied 0

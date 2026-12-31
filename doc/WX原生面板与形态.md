@@ -1,5 +1,19 @@
 # WX 原生面板与亚比形态
 
+## 面板采集与直接打开
+
+在「面板采集」开始采集，再从背包的「进阶培养 → 特性 → 猎取特性」进入「命运之门」。关闭活动后，选中记录并点「打开选中」即可再次请求打开。也可以复制或填入以下两项。
+
+| 资源路径（url） | 类名（cls） |
+| --- | --- |
+| `pet/petcard2/petcard2manufactory` | `mmo.petcard2manufactory.Petcard2ManufactoryMain` |
+
+本周 `ShowOtherPanelHelper.showPetCard2Manufactory` 调用 `SimpleCustomLoader.loadSingleResource`，回调中调用面板的 `showPanel()`，绕过了原来唯一的采集点 `Panel_Helper.loadResAndShow`。在 [swf_operation.rs](../src/optimization/engine/core/src/avm2/swf_operation.rs) 绑定上述入口以及 `ResScheduler.getResource/getTempResource`。[function.rs](../src/optimization/engine/core/src/avm2/function.rs) 在加载前报告路径和类名，覆盖缓存同步回调。在可无参调用的游戏实例方法 `showPanel` 成功返回后报告实际类名。[wx_services.rs](../src/optimization/engine/desktop/src/wx_services.rs) 按类名匹配最近的加载记录，缺失时尝试从官方 SWF 地址还原路径。仅加载图标不会新增记录。
+
+[game_ui.rs](../src/optimization/engine/desktop/src/wx_features/game_ui.rs) 经 `onAolaNavigate` 向游戏提交路径和类名。预设 ID 仍兼容。保留游戏资源相对路径、类名校验和战斗中拦截。采集不会保存原入口的额外参数和上下文，受理请求不保证面板最终显示。
+
+12 月 31 日在开发目录完成快速检查、4 项核心和 6 项桌面定向测试。离线对照使用本周背包的入口脚本和模拟加载服务。[原版](../build/panel-hunt-20261231/pre-control.log)只捕获面板助手调用，[新版](../build/panel-hunt-20261231/runtime.log)捕获命运之门、调度器加载、原面板助手和直接显示四种样本，重复打开未增加行数，图标未入表。[工具窗](../build/panel-hunt-20261231/ui.log)与[本地启动补丁](../build/panel-hunt-20261231/avm.log)分别验证按钮提交和游戏桥接。未登录实服。 备份分支补齐了开发目录已有的启动回调，恢复构建时需按[源码备份](工程构建与迁移.md#源码备份)重新生成校验表。
+
 ## 保留日志与 TCP 原始收包
 
 进入游戏后、开战前点「保留日志」，战斗结束后点「停止保留日志」。同一轮记录在 `aola-data/logs/` 下共用时间和 PID 后缀。
@@ -285,7 +299,7 @@ cargo check @opts -j 4 -p ruffle_desktop --bin ruffle_desktop
 
 本轮已生成[运行包](../dist/aola-panel-reorg-20261126/run-game.cmd)，源码已推送至独立备份仓库的 `rust原生前端` 分支。[源码 7b8f6c90](https://github.com/weixinzqwq/ruf/commit/7b8f6c90e3963fbda2a9d228db935949d7fbd95d)
 
-「采集」只接收 `Panel_Helper.loadResAndShow(url, cls)`。开始后可查看扩展名省略时的原始资源路径和类名，暂停会保留表格，可单独清空。选中后可复制，或填入「消息 → 发包 → 打开游戏面板」。控制栏装扮和召唤师可从该入口交给游戏打开。[采集服务](../src/optimization/engine/desktop/src/wx_services.rs)
+开始[面板采集](#面板采集与直接打开)后，选中记录可直接打开、复制或填入打开面板表单。暂停保留列表，清空同时重置加载记录。
 
 「形态」按备注、源 ID 或目标 ID 搜索规则，可选一行编辑或删除。底部录入行可加入草稿，保存后才发布规则。可以导入 JSON 数组或含 `skins` 的旧配置。恢复官方会关闭启用并保留规则，原有战斗边界和背包修订刷新仍生效。
 
@@ -351,7 +365,7 @@ cargo check @opts -j 4 -p ruffle_desktop --bin ruffle_desktop
 
 | 入口 | 操作 | 游戏端依据 |
 | --- | --- | --- |
-| 工坊 → 打开游戏面板 | 打开「控制栏装扮」或「召唤师」。游戏受理加载后才显示受理结果；窗口真正可见仍以游戏画面为准 | 按原游戏入口固定映射到资源和面板类，调用 `Panel_Helper.loadResAndShow` |
+| 打开游戏面板 | 选中采集记录直接打开，或手填路径和类名。是否显示以游戏画面为准 | 由游戏调用 `Panel_Helper.loadResAndShow` |
 | 表现 → 游戏主题 | 选择主题 1～10 或恢复游戏默认，点击「切换主题」即保存。战斗结束、控制栏就绪后自动应用。界面分别展示已选主题、请求状态和游戏当前主题 | 固定入口 `onAolaThemeApply` 对接 `ControlBarSkinHandler`，皮肤取自包内 Live 版本 |
 | 阵容 | 在战外打开自己的亚比背包，输入名称保存；选中方案后可分别恢复背包顺序、魂卡、魂器、晶钥。已有同名方案会提示另起名称 | `PetPackagePanel.setData` 提供当前背包，真实个体 ID 和角色 ID 用于归属校验。顺序调用 PetClient，其他项目走游戏 HKClient、ToteClient、CrystalKeyClient 的对应操作，再回读确认 |
 | 形态 → 海报目标 ID | 按原展示 ID 或原皮肤 ID 匹配规则。海报留空时，使用皮肤表中已登记的背包目标 | 两份已知版本背包通过原生皮肤服务查询整片背景、粒子、过场和语音 |
@@ -472,7 +486,7 @@ python src/tools/swf-patches/patch_wx_battle.py --weekly-source 'D:\新原件\pe
 | 能力 | 来源与边界 |
 | --- | --- |
 | 暂停、继续、显示或隐藏工具窗 | 暂停和继续操作当前 Player。关闭工具窗只隐藏该窗，主窗工具栏按钮可再次调出 |
-| 面板采集 | AVM2 捕捉 `Panel_Helper.loadResAndShow` 的路径和类名，保留当前会话最近 512 次调用 |
+| 面板采集 | 记录原面板助手及加载后显示的面板。按路径和类名去重，最多保留 512 条 |
 | 消息 | 播放器自身 TCP 的实际收发由后台分帧、解码并脱敏。可独立开启发送列表或双向 JSONL 日志 |
 | 战况 | SWF 提供战斗边界和换宠次数。已识别的单人战斗消息提供敌方六维、HP、技能 PP/CD 及四组配置，字段缺失时保留未知状态 |
 | 表现 | 浮字、变身立绘、战斗背景、出手和替换演出可分别设置。设置应用于后续相应的表现调用。[出手与替换演出](#出手与替换演出) |

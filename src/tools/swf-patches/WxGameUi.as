@@ -11,6 +11,7 @@ package aola.tools {
             try {
                 if (!ExternalInterface.available) return;
                 ExternalInterface.addCallback("onAolaOpenPanel", openPanel);
+                ExternalInterface.addCallback("onAolaNavigate", navigate);
                 ExternalInterface.addCallback("onAolaThemeApply", applyTheme);
                 ExternalInterface.addCallback("onAolaThemeRead", readTheme);
                 ExternalInterface.addCallback("onAolaWorkshopReady", workshopReady);
@@ -60,6 +61,33 @@ package aola.tools {
                 socket.sendXtMsg(int(packet.id), packet.cmd, param);
                 return '{"ok":true}';
             } catch (error:Error) { return '{"ok":false,"reason":"SendFailed"}'; }
+        }
+
+        private static function navigate(key:String, file:String, cls:String, data:String):String {
+            try {
+                var services:Object = definition("mmo.interfaces.ServiceContainer");
+                var fightClass:Object = definition("mmo.interfaces.pet.fight.IPetFight");
+                if (!services || !fightClass) return "unavailable";
+                var fight:Object = services.getService(fightClass);
+                if (!fight) return "unavailable";
+                if (fight.isFighting()) return "blocked";
+                if (key) {
+                    var scenes:Object = definition("mmo.play.scene.SceneManager");
+                    if (!scenes) return "unavailable";
+                    scenes.getInstance().loadScene(key);
+                } else {
+                    var helper:Object = definition("mmo.play.activity.helper.Panel_Helper");
+                    if (!helper || !file || !cls) return "unavailable";
+                    var params:Object = null;
+                    if (data) {
+                        params = {};
+                        var fields:Array = data.split("_");
+                        for (var i:int=0; i+1<fields.length; i+=2) params[fields[i]]=fields[i+1];
+                    }
+                    helper.loadResAndShow(file, cls, params);
+                }
+                return "requested";
+            } catch (error:Error) { return "failed"; }
         }
 
         private static function openPanel(id:String):String {

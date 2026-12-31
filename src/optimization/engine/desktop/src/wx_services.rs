@@ -18,6 +18,7 @@ fn now_ms() -> u64 {
 #[derive(Default)]
 struct Live {
     rows: VecDeque<Value>,
+    panel_sources: VecDeque<(String, String)>,
     dropped: u64,
     next_seq: u64,
     enabled: bool,
@@ -29,8 +30,34 @@ struct Live {
 }
 
 impl Live {
+    fn panel_event(&mut self, kind: &str, raw: &str, cls: &str) {
+        if !self.enabled || !panel_class(cls) {
+            return;
+        }
+        match kind {
+            "panel-load" if panel_asset_url(raw).is_some() => {
+                // A loader also returns icons and clips. Only showPanel confirms a panel.
+                if self.panel_sources.len() == LIMIT {
+                    self.panel_sources.pop_front();
+                }
+                self.panel_sources.push_back((cls.to_owned(), raw.to_owned()));
+            }
+            "panel-shown" => {
+                if let Some((_, url)) = self.panel_sources.iter().rev().find(|(name, _)| name == cls) {
+                    let url = url.clone();
+                    self.push_panel(&url, cls);
+                } else if let Some(url) = panel_movie_path(raw) {
+                    self.push_panel(url, cls);
+                }
+            }
+            "panel" | "panel-error" if panel_asset_url(raw).is_some() => self.push_panel(raw, cls),
+            _ => {}
+        }
+    }
+
     fn push_panel(&mut self, url: &str, cls: &str) {
-        if !self.enabled {
+        // A single open can pass through the helper, loader and the panel itself.
+        if self.rows.iter().any(|row| row["url"] == url && row["cls"] == cls) {
             return;
         }
         self.next_seq += 1;
@@ -106,16 +133,27 @@ fn panel_asset_url(raw: &str) -> Option<&str> {
     Some(raw)
 }
 
+fn panel_movie_path(raw: &str) -> Option<&str> {
+    let path = raw.strip_prefix("https://aola.100bt.com/play/")?.strip_suffix(".swf")?;
+    let path = match path.rsplit_once('~') {
+        Some((name, version)) if !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => path,
+    };
+    panel_asset_url(path)
+}
+
+fn panel_class(cls: &str) -> bool {
+    !cls.is_empty() && cls.len() <= 192
+        && cls.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:$".contains(&b))
+}
+
+pub(crate) fn valid_panel(url: &str, cls: &str) -> bool {
+    panel_asset_url(url).is_some() && panel_class(cls)
+}
+
 fn asset_event(kind: &str, raw: &str, cls: &str) {
-    if !matches!(kind, "panel" | "panel-error")
-        || cls.is_empty()
-        || cls.len() > 192
-        || !cls.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:$".contains(&b))
-    {
-        return;
-    }
-    if let (Some(live), Some(url)) = (LIVE.get(), panel_asset_url(raw)) {
-        live.lock().unwrap().push_panel(url, cls);
+    if let Some(live) = LIVE.get() {
+        live.lock().unwrap().panel_event(kind, raw, cls);
     }
 }
 
@@ -220,6 +258,7 @@ impl ToolsService {
             "panel_capture.clear" => {
                 let mut live = LIVE.get().unwrap().lock().unwrap();
                 live.rows.clear();
+                live.panel_sources.clear();
                 live.dropped = 0;
                 Ok(json!({"enabled": live.enabled}))
             }
@@ -259,10 +298,30 @@ mod tests {
     }
 
     #[test]
+    fn wx_panel_capture_confirms_loaded_classes_and_merges_duplicate_paths() {
+        let mut live = Live { enabled: true, ..Default::default() };
+        let gate = "pet/petcard2/petcard2manufactory";
+        let class = "mmo.petcard2manufactory.Petcard2ManufactoryMain";
+        live.panel_event("panel-load", gate, class);
+        live.panel_event("panel-load", "peticon/view", "mmo.petcard2.view1");
+        assert!(live.rows.is_empty());
+        live.panel_event("panel-shown", "https://aola.100bt.com/play/start.swf/[[DYNAMIC]]/1", class);
+        live.panel_event("panel", gate, class);
+        live.panel_event("panel-shown", "", class);
+        assert_eq!(live.rows.len(), 1);
+        assert_eq!(live.rows[0]["url"], gate);
+        live.panel_event("panel-shown", "https://aola.100bt.com/play/activity/demo~123.swf", "mmo.demo.Main");
+        live.panel_event("panel-shown", "https://example.org/play/demo.swf", "mmo.other.Main");
+        live.panel_event("panel-shown", "https://aola.100bt.com/play/start.swf/[[DYNAMIC]]/1", "mmo.other.Main");
+        assert_eq!(live.rows.len(), 2);
+        assert_eq!(live.rows[1]["url"], "activity/demo");
+    }
+
+    #[test]
     fn wx_panel_capture_is_bounded_and_counts_discarded_rows() {
         let mut live = Live { enabled: true, ..Default::default() };
-        for _ in 0..LIMIT + 3 {
-            live.push_panel("activity/demo", "Panel");
+        for i in 0..LIMIT + 3 {
+            live.push_panel(&format!("activity/demo{i}"), "Panel");
         }
         assert_eq!(live.rows.len(), LIMIT);
         assert_eq!(live.dropped, 3);

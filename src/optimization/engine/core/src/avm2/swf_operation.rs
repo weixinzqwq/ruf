@@ -19,6 +19,9 @@ pub(super) enum Operation {
     DisposeFight,
     SwitchPet,
     OpenActivityPanel,
+    LoadSingleResource,
+    ScheduleResource,
+    ShowPanel,
 }
 
 impl Operation {
@@ -68,6 +71,17 @@ impl Operation {
                         traits = &class.traits;
                         (None, &[(b"loadResAndShow", Self::OpenActivityPanel)])
                     }
+                    (Some(b"mmo.loader"), Some(b"SimpleCustomLoader")) => {
+                        let Some(class) = abc.classes.get(class_index) else { continue };
+                        traits = &class.traits;
+                        (None, &[(b"loadSingleResource", Self::LoadSingleResource)])
+                    }
+                    (Some(b"mmo.loader.scheduler"), Some(b"ResScheduler")) => {
+                        let Some(class) = abc.classes.get(class_index) else { continue };
+                        traits = &class.traits;
+                        (None, &[(b"getResource", Self::ScheduleResource),
+                            (b"getTempResource", Self::ScheduleResource)])
+                    }
                     (Some(b"mmo.petfightnew.common.fightcontroller"), Some(b"SwitchPm"))
                         if pet_switch_timing =>
                     {
@@ -91,6 +105,8 @@ impl Operation {
                         None,
                         &[(b"onClickMe", Self::ClickView), (b"changeStyle", Self::ChangeStyle)],
                     ),
+                    (Some(pkg), _) if pkg.starts_with(b"mmo.") && !owner.is_interface =>
+                        (None, &[(b"showPanel", Self::ShowPanel)]),
                     _ => continue,
             };
             if let Some(operation) = constructor {
@@ -100,12 +116,19 @@ impl Operation {
                 let TraitKind::Method { method, .. } = member.kind else { continue };
                 let Some(name) = typename(member.name) else { continue };
                 let Some(&(_, operation)) = members.iter().find(|(member, _)| *member == name) else { continue };
-                if operation == Self::OpenActivityPanel {
+                if matches!(operation, Self::OpenActivityPanel | Self::LoadSingleResource | Self::ScheduleResource | Self::ShowPanel) {
                     let Some(signature) = abc.methods.get(method.0 as usize) else { continue };
-                    let types: [&[u8]; 6] = [b"String", b"String", b"Object", b"ResDomain", b"Function", b"int"];
-                    if signature.params.len() != types.len()
-                        || typename(signature.return_type) != Some(b"void")
-                        || !signature.params.iter().zip(types).all(|(param, name)| typename(param.kind) == Some(name))
+                    let types: &[&[u8]] = match operation {
+                        Self::OpenActivityPanel => &[b"String", b"String", b"Object", b"ResDomain", b"Function", b"int"],
+                        Self::LoadSingleResource => &[b"String", b"String", b"int", b"String", b"Function"],
+                        Self::ScheduleResource => &[b"String", b"Function", b"String"],
+                        _ => &[],
+                    };
+                    if signature.params.len() < types.len()
+                        || (operation == Self::OpenActivityPanel && signature.params.len() != types.len())
+                        || (operation == Self::ShowPanel && signature.params.iter().any(|p| p.default_value.is_none()))
+                        || (operation != Self::ScheduleResource && typename(signature.return_type) != Some(b"void"))
+                        || !signature.params.iter().zip(types).all(|(param, &name)| typename(param.kind) == Some(name))
                     {
                         continue;
                     }
@@ -260,6 +283,10 @@ mod tests {
             traits,
         };
         let load = qname("", "loadResAndShow");
+        let single = qname("", "loadSingleResource");
+        let resource = qname("", "getResource");
+        let temp = qname("", "getTempResource");
+        let show = qname("", "showPanel");
         let instances = vec![
             class(qname("mmo.play.activity.helper", "Panel_Helper"), 0, vec![member(load, 9)]),
             class(qname("mmo.petfightnew.common.fightcontroller", "SwitchPm"), 0,
@@ -270,9 +297,15 @@ mod tests {
                 vec![member(qname("", "disposeEvent"), 6)]),
             class(qname("mmo.petpackage.panel", "SimpleViewController"), 0,
                 vec![member(qname("", "onClickMe"), 7), member(qname("", "changeStyle"), 8)]),
+            class(qname("mmo.loader", "SimpleCustomLoader"), 0, vec![]),
+            class(qname("mmo.loader.scheduler", "ResScheduler"), 0, vec![]),
+            class(qname("mmo.petcard2manufactory", "Petcard2ManufactoryMain"), 0, vec![member(show, 13)]),
+            class(qname("mmo.example", "Service"), 0, vec![member(show, 14)]),
         ];
         let mut classes = vec![Class { init_method: Index::new(0), traits: vec![] }; instances.len()];
         classes[0].traits.push(member(load, 1));
+        classes[5].traits.push(member(single, 10));
+        classes[6].traits.extend([member(resource, 11), member(temp, 12)]);
         let empty = Method {
             name: Index::new(0),
             return_type: qname("", "void"),
@@ -280,11 +313,22 @@ mod tests {
             flags: MethodFlags::empty(),
             body: None,
         };
-        let mut methods = vec![empty.clone(); 10];
+        let mut methods = vec![empty.clone(); 15];
         methods[1].params = ["String", "String", "Object", "ResDomain", "Function", "int"]
             .map(|name| MethodParam { kind: qname("", name), name: None, default_value: None })
             .into();
         methods[9] = methods[1].clone();
+        for (index, params) in [
+            (10, vec!["String", "String", "int", "String", "Function", "Object", "Function", "DisplayObjectContainer", "ResDomain"]),
+            (11, vec!["String", "Function", "String", "Function", "Function", "int", "Boolean", "ApplicationDomain"]),
+            (12, vec!["String", "Function", "String", "Function", "Function", "int"]),
+            (14, vec!["int"]),
+        ] {
+            methods[index].params = params.into_iter().map(|name| MethodParam {
+                kind: qname("", name), name: None, default_value: None,
+            }).collect();
+        }
+        methods[12].return_type = qname("flash.system", "ApplicationDomain");
         let mut abc = AbcFile {
             major_version: 46,
             minor_version: 16,
@@ -306,9 +350,11 @@ mod tests {
         assert_eq!(Operation::for_method(9, &bindings), Other); // Same name and signature, instance trait.
 
         let no_sampling = Operation::bind_methods_with_options(&abc, false, true, false);
-        assert_eq!(no_sampling.as_ref(), &[(1, OpenActivityPanel), (2, SwitchPet)]);
+        assert_eq!(no_sampling.as_ref(), &[(1, OpenActivityPanel), (2, SwitchPet),
+            (10, LoadSingleResource), (11, ScheduleResource), (12, ScheduleResource), (13, ShowPanel)]);
         let cleanup = Operation::bind_methods_with_options(&abc, false, false, true);
-        assert_eq!(cleanup.as_ref(), &[(1, OpenActivityPanel), (4, DisposeSkin), (6, DisposePanel)]);
+        assert_eq!(cleanup.as_ref(), &[(1, OpenActivityPanel), (4, DisposeSkin), (6, DisposePanel),
+            (10, LoadSingleResource), (11, ScheduleResource), (12, ScheduleResource), (13, ShowPanel)]);
         let no_switch_timing = Operation::bind_methods_with_options(&abc, true, false, false);
         assert_eq!(Operation::for_method(2, &no_switch_timing), Other);
 

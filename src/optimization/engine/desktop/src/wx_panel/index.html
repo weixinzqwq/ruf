@@ -158,7 +158,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
     <div class="row"><button class="btn primary" id="record" aria-pressed="false" disabled>开始采集</button>
       <button class="btn" id="capture-clear" disabled>清空列表</button>
       <button class="btn" id="capture-copy" disabled>复制选中</button>
-      <button class="btn" id="capture-fill" disabled>填入打开游戏面板</button></div>
+      <button class="btn" id="capture-fill" disabled>填入打开游戏面板</button>
+      <button class="btn primary" id="capture-open" disabled>打开选中</button></div>
     <p id="capture-state" class="hint" role="status"></p>
     <div class="table-scroll"><table class="data-table" aria-label="面板采集记录">
       <thead><tr><th scope="col" class="compact">时间</th><th scope="col">资源路径 (url)</th><th scope="col">类名 (cls)</th></tr></thead>
@@ -819,9 +820,7 @@ function enteredGamePanel() {
 }
 function updateGamePanelOpen() {
   const {url,cls}=enteredGamePanel();
-  const allowed=gamePanelEntries.some(panel=>panel.url===url && panel.cls===cls);
-  setButton("game-panel-open",cap("game.panel.open") && allowed,
-    url && cls && !allowed ? "这组资源路径与类名暂未收录为可打开面板" : "");
+  setButton("game-panel-open",cap("game.panel.open") && Boolean(url && cls));
 }
 async function openGamePanel(payload) {
   const version=sessionVersion;
@@ -1264,6 +1263,7 @@ function updateCaptureControls() {
   setButton("capture-clear",!captureWriting && Boolean(capturePage?.rows.length) && cap("panel_capture.clear"));
   setButton("capture-copy",selected);
   setButton("capture-fill",selected);
+  setButton("capture-open",selected && cap("game.panel.open"));
 }
 function resetCapture() {
   ++captureQuery;
@@ -1327,6 +1327,7 @@ async function changeCapture(name,payload={}) {
 }
 $("record").onclick=operation(()=>changeCapture("toggle",{enabled:!capturePage?.enabled}));
 $("capture-clear").onclick=operation(()=>changeCapture("clear"));
+$("capture-open").onclick=operation(()=>openGamePanel({url:captureSelected.url,cls:captureSelected.cls}));
 $("capture-copy").onclick=operation(async()=>{
   await copyText(captureSelected.url+"\t"+captureSelected.cls);
   notify("已复制资源路径和类名。");

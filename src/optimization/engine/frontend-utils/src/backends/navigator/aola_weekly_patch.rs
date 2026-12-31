@@ -62,7 +62,7 @@ impl Resource {
                 b"aola/tools/WxBackpackMorph/smooth-v1\0", b"disposeHead", b"seenOnStage", b"headAddedToStage", b"reloadOnStageHead",
                 b"aolaPendingDetailPaint", b"aolaFlushDetection", b"aolaLoadTote"],
             Self::Control => &[b"aola.tools.WxGameUiDomain\0"],
-            Self::Start => &[b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend"],
+            Self::Start => &[b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend", b"onAolaNavigate"],
             Self::Notice => &[],
         }
     }

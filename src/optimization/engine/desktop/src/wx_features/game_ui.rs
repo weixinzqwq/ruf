@@ -137,7 +137,7 @@ impl GameUi {
     }
 }
 
-const PANELS: [(&str, &str, &str, &str); 2] = [
+const PANEL_PRESETS: [(&str, &str, &str, &str); 2] = [
     (
         "theme-settings",
         "控制栏装扮",
@@ -152,6 +152,16 @@ const PANELS: [(&str, &str, &str, &str); 2] = [
     ),
 ];
 
+fn panel_target(payload: &Value) -> Option<(&str, &str)> {
+    if let Some(id) = payload["id"].as_str() {
+        let &(_, _, url, cls) = PANEL_PRESETS.iter().find(|p| p.0 == id)?;
+        return Some((url, cls));
+    }
+    let url = payload["url"].as_str()?.trim();
+    let cls = payload["cls"].as_str()?.trim();
+    crate::wx_services::valid_panel(url, cls).then_some((url, cls))
+}
+
 impl GameUi {
     pub fn command(
         &mut self,
@@ -161,24 +171,17 @@ impl GameUi {
     ) -> Option<Result<Value, String>> {
         match name {
             "game.panels" => {
-                let panels: Vec<_> = PANELS.iter().map(|&(id, name, url, cls)| {
+                let panels: Vec<_> = PANEL_PRESETS.iter().map(|&(id, name, url, cls)| {
                     json!({"id":id,"name":name,"url":url,"cls":cls})
                 }).collect();
                 Some(Ok(json!({"panels":panels})))
             }
             "game.panel.open" => {
-                let panel = PANELS.iter().find(|&&(id, _, url, cls)| {
-                    if let Some(requested) = payload["id"].as_str() {
-                        requested == id
-                    } else {
-                        payload["url"] == url && payload["cls"] == cls
-                    }
-                });
-                let Some(&(id, _, _, _)) = panel else {
-                    return Some(Err("InvalidArguments: 未知游戏面板".into()));
+                let Some((url, cls)) = panel_target(payload) else {
+                    return Some(Err("InvalidArguments: 请填写游戏内资源路径和类名".into()));
                 };
                 let result = player.get().and_then(|mut p| {
-                    p.try_call_internal_interface("onAolaOpenPanel", [Flash::from(id.to_owned())])
+                    p.try_call_internal_interface("onAolaNavigate", ["", url, cls, ""].map(|s| Flash::from(s.to_owned())))
                 });
                 let status = match result.as_ref() {
                     Some(Flash::String(value))
@@ -188,7 +191,7 @@ impl GameUi {
                     }
                     _ => "unavailable",
                 };
-                Some(Ok(json!({"id":id,"status":status,"message":""})))
+                Some(Ok(json!({"id":payload["id"],"status":status,"message":""})))
             }
             "theme.read" => {
                 self.sync(player);
@@ -218,6 +221,19 @@ impl GameUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wx_panel_target_accepts_game_resources_without_preset() {
+        let url = "pet/petcard2/petcard2manufactory";
+        let cls = "mmo.petcard2manufactory.Petcard2ManufactoryMain";
+        assert_eq!(panel_target(&json!({"url":url,"cls":cls})), Some((url, cls)));
+        assert_eq!(panel_target(&json!({"id":"summoner"})), Some((PANEL_PRESETS[1].2, PANEL_PRESETS[1].3)));
+        for bad in ["", "https://example.org/file", "../bad", "//host", "foo/%2e%2e/bar", "x?key=y"] {
+            assert!(panel_target(&json!({"url":bad,"cls":cls})).is_none());
+        }
+        assert!(panel_target(&json!({"url":url,"cls":"bad class"})).is_none());
+    }
+
 
     #[test]
     fn aola_theme_confirms_only_the_current_request_after_battle() {

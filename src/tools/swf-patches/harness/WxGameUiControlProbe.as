@@ -46,7 +46,7 @@ package mmo.interfaces {
 package mmo.play.activity.helper {
     public class Panel_Helper {
         public static var last:String;
-        public static function loadResAndShow(resource:String,cls:String):void { last=resource+" "+cls; }
+        public static function loadResAndShow(resource:String,cls:String,params:Object=null):void { last=resource+" "+cls; }
     }
 }
 package mmo.controlv2.controlbarskin {

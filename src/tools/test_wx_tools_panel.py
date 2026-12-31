@@ -13,6 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 PANEL = Path(__file__).resolve().parents[1] / "optimization/engine/desktop/src/wx_panel/index.html"
 PANEL_URL = "http://wx.localhost/index.html"
+GATE = {"url": "pet/petcard2/petcard2manufactory", "cls": "mmo.petcard2manufactory.Petcard2ManufactoryMain"}
 ASSETS = PANEL.parents[2] / "assets/battle-assistant"
 SUMMONER = {"id": "summoner", "name": "召唤师",
             "url": "activityres/activity250516/newzhaohuanshi/newzhaohuanshi_code",
@@ -159,7 +160,7 @@ class Fixture:
         if command == "game.panels":
             return {"panels": [SUMMONER]}
         if command == "game.panel.open":
-            assert args in ({"id": "summoner"}, {k: SUMMONER[k] for k in ("url", "cls")})
+            assert args in (GATE, {"id": "summoner"}, {k: SUMMONER[k] for k in ("url", "cls")})
             return {"status": "requested"}
         if command.startswith("theme."):
             if command == "theme.apply":
@@ -429,6 +430,16 @@ def capture(page, fixture):
     expect(page.locator("#game-panel-cls")).to_have_value(SUMMONER["cls"])
     page.locator("#game-panel-open").click()
     expect(page.locator("#game-panel-status")).to_contain_text("已受理")
+    page.locator("[data-tab=capture]").click()
+    fixture.capture_rows.append({"seq": 2, "timeMs": 1800000001000, **GATE})
+    page.locator("#capture-rows").get_by_role("row").filter(has_text=GATE["url"]).click()
+    page.locator("#capture-open").click()
+    page.locator("#capture-fill").click()
+    expect(page.locator("#game-panel-url")).to_have_value(GATE["url"])
+    expect(page.locator("#game-panel-cls")).to_have_value(GATE["cls"])
+    page.locator("#game-panel-open").click()
+    expect(page.locator("#game-panel-status")).to_contain_text("已受理")
+    assert sum(c == "game.panel.open" and args == GATE for c, args, _ in fixture.calls) == 2
     page.locator("[data-tab=capture]").click()
     page.locator("#record").click()
     expect(page.locator("#record")).to_have_text("开始采集")
