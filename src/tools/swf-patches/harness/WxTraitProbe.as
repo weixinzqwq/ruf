@@ -19,6 +19,10 @@ package {
             var panel:Object = new panelClass();
             panel.showPanelByData(1);
             var btn:Object = panel.getChildByName("wxTraitMaterials");
+            var priority:Object = panel.getChildByName("wxTraitPriority");
+            var bounds:Object = priority.getBounds(panel);
+            trace("switch",bounds.left > panel.usenum.getBounds(panel).right,
+                  bounds.right < panel.btngsa.getBounds(panel).left,priority.getChildAt(0).text);
             trace("layout",btn.y > panel.btngsa.getBounds(panel).bottom,btn.x > panel.btncancel.getBounds(panel).right);
             panel.btngsa.dispatchEvent(new MouseEvent("click"));
             trace("original",panel.txtabsorbedexp.text);
@@ -29,9 +33,17 @@ package {
             trace("full",panel.txtabsorbedexp.text,panel.c.getChildAt(0).isSelected,panel.c.getChildAt(1).isSelected,panel.c.numChildren);
             click();
             trace("again",panel.txtabsorbedexp.text);
-            service.items[1].petcard2Material.fullELevelExperience = 18;
+            function toggle():void { priority.dispatchEvent(new MouseEvent("click")); }
+            toggle();
+            trace("traits",priority.getChildAt(0).text,panel.txtabsorbedexp.text,btn.getChildAt(0).text);
             click();
-            trace("fruit",panel.txtabsorbedexp.text);
+            trace("repeat",panel.txtabsorbedexp.text);
+            service.items[1].petcard2Material.fullELevelExperience = 1770;
+            click();
+            trace("fallback",panel.txtabsorbedexp.text);
+            service.items[1].petcard2Material.fullELevelExperience = 18;
+            toggle();
+            trace("fruit",priority.getChildAt(0).text,panel.txtabsorbedexp.text);
             panel.btnok.dispatchEvent(new MouseEvent("click"));
             service.items[1].petcard2Material.fullELevelExperience = 5000;
             click();

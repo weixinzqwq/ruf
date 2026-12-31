@@ -60,9 +60,9 @@ final class WxTraitPatch extends PetTabSwitchPatch {
         // This clears old selections and rebuilds the full list via the game's canFeed.
         call(choose, abc, panel, "updatePetcardsData");
         choose.op(GetLex, helper);
-        for (String name : new String[]{"myAvailabilityPetcards", "currentUPC2", "selectedData"})
+        for (String name : new String[]{"myAvailabilityPetcards", "currentUPC2", "selectedData", "btngSelectAll"})
             field(choose, abc, panel, name);
-        choose.op(CallPropVoid, c.getPublicQnameId("choose", true), 3);
+        choose.op(CallPropVoid, c.getPublicQnameId("choose", true), 4);
         for (String name : new String[]{"refreshViews", "refreshSelectedExp", "refreshButton"})
             call(choose, abc, panel, name);
         choose.land(busy);

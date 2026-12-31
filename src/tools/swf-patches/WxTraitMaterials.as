@@ -10,9 +10,13 @@ package aola.tools {
         private static const KEY:String = "wxTraitMaterials";
         private var action:Function;
         private var count:TextField;
+        private var priority:Sprite = new Sprite();
+        private var mode:TextField;
+        private var traitsFirst:Boolean = false;
 
-        // The original canFeed list spans the whole bag. Use fruit before green and blue cards.
-        public static function choose(cards:Array, target:Object, selected:Array):void {
+        // Keep the choice local to this dialog, including when the user switches pages.
+        public static function choose(cards:Array, target:Object, selected:Array, anchor:MovieClip):void {
+            var button:WxTraitMaterials = anchor.parent.getChildByName(KEY) as WxTraitMaterials;
             var remaining:int = target.petcard2Material.fullELevelExperience - target.experience;
             selected.length = 0;
             var fruit:Array = [], green:Array = [], blue:Array = [];
@@ -25,7 +29,8 @@ package aola.tools {
                 if (kind.level == 3) green.push(card);
                 if (kind.level == 4) blue.push(card);
             }
-            for each (var group:Array in [fruit, green, blue]) {
+            var groups:Array = button.traitsFirst ? [green, blue, fruit] : [fruit, green, blue];
+            for each (var group:Array in groups) {
                 group.sortOn("absorbedExp", Array.NUMERIC);
                 for each (card in group) {
                     if (remaining <= 0) return;
@@ -43,10 +48,14 @@ package aola.tools {
                 button.x = Math.round(anchor.getBounds(host).right - 130);
                 button.y = Math.round(anchor.getBounds(host).bottom + 6);
                 host.addChild(button);
+                button.priority.x = Math.round(anchor.getBounds(host).left - 122);
+                button.priority.y = Math.round(anchor.getBounds(host).top);
+                host.addChild(button.priority);
             }
             button.count.text = "跨页选材 · " + selected.length + "张";
-            button.mouseEnabled = !busy;
-            button.alpha = busy ? 0.55 : 1;
+            button.mode.text = button.traitsFirst ? "特性优先" : "能量果优先";
+            button.mouseEnabled = button.priority.mouseEnabled = !busy;
+            button.alpha = button.priority.alpha = busy ? 0.55 : 1;
         }
 
         public function WxTraitMaterials(callback:Function) {
@@ -62,12 +71,28 @@ package aola.tools {
             graphics.beginFill(0x0982C5);
             graphics.drawRoundRect(2, 2, 126, 36, 14);
             graphics.endFill();
-            count = label("", 1, 14, 0xFFFFFF);
-            label("果子优先 · 留紫金", 20, 12, 0xFFF394);
+            count = label(this, "", 1, 14, 0xFFFFFF);
+            label(this, "保留紫色和金色", 20, 12, 0xFFF394);
             addEventListener(MouseEvent.CLICK, clicked);
+
+            priority.name = "wxTraitPriority";
+            priority.mouseChildren = false;
+            priority.buttonMode = true;
+            var g:flash.display.Graphics = priority.graphics;
+            g.lineStyle(1.5, 0x07366D);
+            g.beginFill(0x0757A6);
+            g.drawRoundRect(0, 0, 114, 25, 14);
+            g.endFill();
+            g.lineStyle(2, 0x86EFFF);
+            g.moveTo(10, 10); g.lineTo(24, 10); g.lineTo(20, 6);
+            g.moveTo(24, 15); g.lineTo(10, 15); g.lineTo(14, 19);
+            mode = label(priority, "", 2, 14, 0xFFF394);
+            mode.x = 27;
+            mode.width = 82;
+            priority.addEventListener(MouseEvent.CLICK, switchPriority);
         }
 
-        private function label(text:String, top:int, size:int, color:uint):TextField {
+        private function label(parentSprite:Sprite, text:String, top:int, size:int, color:uint):TextField {
             var t:TextField = new TextField();
             t.defaultTextFormat = new TextFormat("Microsoft YaHei", size, color, true, null, null, null, null, "center");
             t.width = 130;
@@ -75,13 +100,18 @@ package aola.tools {
             t.y = top;
             t.selectable = false;
             t.text = text;
-            addChild(t);
+            parentSprite.addChild(t);
             return t;
         }
 
         private function clicked(event:MouseEvent):void {
             event.stopImmediatePropagation();
             action();
+        }
+
+        private function switchPriority(event:MouseEvent):void {
+            traitsFirst = !traitsFirst;
+            clicked(event);
         }
     }
 }

@@ -53,7 +53,7 @@ PATCH_MARKERS = {
                  b"aolaPendingDetailPaint", b"aolaFlushDetection", b"aolaLoadTote"),
     "start": (b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend", b"onAolaNavigate"),
     "control": (b"aola.tools.WxGameUiDomain\0",),
-    "traitUpgrade": (b"WxTraitMaterials", b"wxSelectMaterials"),
+    "traitUpgrade": (b"WxTraitMaterials", b"wxSelectMaterials", b"wxTraitPriority"),
 }
 
 

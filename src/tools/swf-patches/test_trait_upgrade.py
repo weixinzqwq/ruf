@@ -28,8 +28,10 @@ def test(candidate, runner, work):
     (fixture / "test.swf").write_bytes(b"FWS\x12" + struct.pack("<I", len(body) + 8) + body)
     (fixture / "test.toml").write_text("num_frames = 3\n", encoding="ascii")
     (fixture / "output.txt").write_text(
-        "layout true true\noriginal 480\nfiltered 1\nfull 100 false false 20\n"
-        "again 100\nfruit 20\nconfirm overflow 2\nall 1780\ndisposed 1780\n", encoding="ascii")
+        "switch true true 能量果优先\nlayout true true\noriginal 480\nfiltered 1\n"
+        "full 100 false false 20\nagain 100\ntraits 特性优先 160 跨页选材 · 2张\n"
+        "repeat 160\nfallback 1780\nfruit 能量果优先 20\nconfirm overflow 2\n"
+        "all 1780\ndisposed 1780\n", encoding="utf-8")
     result = subprocess.run([runner, "trait_upgrade", "--exact", "--nocapture"], cwd=work,
                             env={**os.environ, "RUFFLE_TEST_OPTS": "--compile-mode use-precompiled"},
                             capture_output=True, timeout=60)
