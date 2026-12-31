@@ -272,13 +272,27 @@ final class PetLifecyclePatch extends PetTabSwitchPatch {
         readDisplaySnapshot(abc, method(abc, detect, "onSelectedData"), snapshot);
 
         var base = abc.instance_info.get(abc.findClassByName(PACKAGE + "PetDetailBase"));
+        int baseDispose = field(abc, base, "dispose");
         for (var name : List.of("AstralSpirit", "Inscription", "PetCard2")) {
             var leaf = abc.instance_info.get(abc.findClassByName(PACKAGE + name));
             var body = method(abc, leaf, "dispose");
-            require(leaf.super_index == base.name_index && body.getCode().code.stream().noneMatch(i ->
-                i.definition.instructionCode == CallSuperVoid || i.definition.instructionCode == CallSuper), name);
+            require(leaf.super_index == base.name_index, name);
+            var ops = body.getCode().code;
+            var calls = ops.stream().filter(i -> i.definition.instructionCode == CallSuperVoid
+                || i.definition.instructionCode == CallSuper).toList();
+            if (!calls.isEmpty()) {
+                // PetCard2 already starts with super.dispose() in the 2026-12-30 backpack.
+                var call = calls.getFirst();
+                require(calls.size() == 1 && ops.indexOf(call) == 3 && body.exceptions.length == 0
+                    && ops.get(0).definition.instructionCode == GetLocal0
+                    && ops.get(1).definition.instructionCode == PushScope
+                    && ops.get(2).definition.instructionCode == GetLocal0
+                    && call.definition.instructionCode == CallSuperVoid
+                    && call.operands[0] == baseDispose && call.operands[1] == 0, name);
+                continue;
+            }
             var code = new Code(0);
-            code.op(GetLocal0); code.op(CallSuperVoid, field(abc, base, "dispose"), 0);
+            code.op(GetLocal0); code.op(CallSuperVoid, baseDispose, 0);
             insert(body, 2, code);
         }
         var bar = abc.instance_info.get(abc.findClassByName(INCLUSION + "PackageControlBar"));

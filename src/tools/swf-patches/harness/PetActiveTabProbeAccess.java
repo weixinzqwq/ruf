@@ -91,8 +91,12 @@ class PetActiveTabProbeAccess {
             out.reset(); out.writeBytes(op(GetLocal0)); out.writeBytes(op(PushScope));
             for (var i : eventCode.subList(pos - 1 - call.operands[1], pos + 1)) out.writeBytes(i.getBytes());
             out.writeBytes(op(ReturnVoid)); event.setCodeBytes(out.toByteArray());
-            var needed = Set.of("mcskill", "mutexTabGroup0", "mutexTabGroup1Ary", "mutexInfos", "setTabInfoVisible", "onCurrentPetUpdate");
+            var needed = Set.of("mcskill", "mutexTabGroup0", "mutexTabGroup1Ary", "mutexInfos",
+                    "setTabInfoVisible", "onCurrentPetUpdate", "canShowPetCard2");
             cls.instance_traits.traits.removeIf(t -> !needed.contains(c.getString(t.getName(abc).name_index)));
+            // The skill fixture has no card or pet data service. Keep the panel's real tab traversal.
+            if (cls.instance_traits.traits.stream().anyMatch(t -> "canShowPetCard2".equals(c.getString(t.getName(abc).name_index))))
+                body(abc, cls, "canShowPetCard2").setCodeBytes(new byte[]{(byte)PushFalse, (byte)ReturnValue});
             cls.instance_traits.traits.forEach(t -> t.getName(abc).namespace_index = publicNs);
         }
         abc.script_info.removeIf(s -> s.traits.traits.stream().noneMatch(

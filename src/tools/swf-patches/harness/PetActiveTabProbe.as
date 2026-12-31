@@ -19,8 +19,8 @@ package {
             var row:MutexAry = new MutexAry();
             panel.mcskill = skill;
             panel.mutexTabGroup0 = new MutexAry();
-            panel.mutexTabGroup1Ary = [row];
-            panel.mutexInfos = [[skill]];
+            panel.mutexTabGroup1Ary = [row, new MutexAry(), new MutexAry()]; // Card group starts on its first tab.
+            panel.mutexInfos = [[skill], [], []];
             Paint.inits = 0; Paint.ids = [];
             panel.setTabInfoVisible(); // ordinary init before the detail or service is ready
             send(1); skill.setCanUpdate(); // exercise the actual completion method

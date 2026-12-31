@@ -72,7 +72,7 @@ def locate(resource, text):
     for (_, method, file, line) in frames:
         at = source_line(file, line)
         if resource == "notice" and file == "notice_patch.java" and method == "main":
-            match = re.search(r'patch\(abc, "(\w+)", "(\w+)", (\d+),', at)
+            match = re.search(r'patch\(abc, "(\w+)", "(\w+)",', at)
             if match:
                 target = ("mmo.MessageSend." + match[1], match[2])
         elif resource == "battle" and file == "battle_patch.java":

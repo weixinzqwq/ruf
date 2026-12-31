@@ -376,13 +376,26 @@ def qualify(resource, official, candidate, runner, work):
     return data
 
 
+def runner_candidates(path, probe):
+    if path is not None:
+        yield path.resolve(strict=True)
+        return
+    builds = (candidate for profile in ("ci", "release")
+              for candidate in (BUILD / "optimization-target" / profile / "deps").glob("tests-*.exe"))
+    yield from sorted(builds, key=lambda file: file.stat().st_mtime, reverse=True)
+
+    # Only build after all cached runners have failed the probe.
+    log = probe / "build.log"
+    print(f"Building offline AVM2 runner (Release). Log: {log}", flush=True)
+    with log.open("wb") as stream:
+        result = subprocess.run(["pwsh", "-NoProfile", "-File", HERE.parent / "build.ps1",
+                                 "-Action", "swf-runner"], stdout=subprocess.PIPE, stderr=stream)
+    if result.returncode or not result.stdout.strip():
+        raise ValueError(f"Offline AVM2 runner build failed; see {log}")
+    yield Path(result.stdout.decode("utf-8").strip())
+
+
 def find_runner(path, work):
-    if path is None:
-        builds = (candidate for profile in ("ci", "release")
-                  for candidate in (BUILD / "optimization-target" / profile / "deps").glob("tests-*.exe"))
-        candidates = sorted(builds, key=lambda file: file.stat().st_mtime, reverse=True)
-    else:
-        candidates = [path.resolve(strict=True)]
     probe = work / "runner-probe"
     fixture = probe / "tests/swfs/weekly_sync_runner_probe"
     fixture.mkdir(parents=True)
@@ -391,13 +404,18 @@ def find_runner(path, work):
     (fixture / "test.toml").write_text("num_frames = 1\n", encoding="ascii")
     (fixture / "output.txt").touch()
     with (probe / "runner.log").open("wb") as log:
-        for candidate in candidates:
-            result = subprocess.run([candidate, "weekly_sync_runner_probe", "--exact", "--list"],
-                                    cwd=probe, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
-            log.write(str(candidate).encode("utf-8") + b"\n" + result.stdout)
+        for candidate in runner_candidates(path, probe):
+            log.write(str(candidate).encode("utf-8") + b"\n")
+            try:
+                result = subprocess.run([candidate, "weekly_sync_runner_probe", "--exact", "--list"],
+                                        cwd=probe, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                log.write(f"{error}\n".encode("utf-8"))
+                continue
+            log.write(result.stdout)
             if result.returncode == 0 and b"weekly_sync_runner_probe: test" in result.stdout:
                 return candidate
-    raise ValueError("Offline AVM2 runner not found in the ci or release profile. "
+    raise ValueError("Offline AVM2 runner failed the probe. "
                      f"Pass --runner with the Ruffle tests executable; see {probe / 'runner.log'}")
 
 

@@ -29,15 +29,19 @@ class NoticePatch {
         return matches.getFirst();
     }
 
-    static void patch(ABC abc, String ownerName, String methodName, int expectedBody, String channel) {
+    static void patch(ABC abc, String ownerName, String methodName, int eventType, String channel) {
         var constants = abc.constants;
         int ownerId = abc.findClassByName("mmo.MessageSend." + ownerName);
         if (ownerId < 0) throw new IllegalArgumentException("Missing class: " + ownerName);
         var owner = abc.instance_info.get(ownerId);
         var method = (TraitMethodGetterSetter) trait(abc, owner, methodName);
-        if (abc.findBodyIndex(method.method_info) != expectedBody)
-            throw new IllegalArgumentException("Unexpected body for " + methodName);
-        MethodBody body = abc.bodies.get(expectedBody);
+        // Method bodies move when the weekly SWF is recompiled. Match the declared signature.
+        var signature = abc.method_info.get(method.method_info);
+        MethodBody body = abc.findBody(method.method_info);
+        if (body == null || signature.ret_type != constants.getPublicQnameId("void", false)
+                || (eventType == 0 ? signature.param_types.length != 0
+                    : signature.param_types.length != 1 || signature.param_types[0] != eventType))
+            throw new IllegalArgumentException("Unexpected signature for " + methodName);
         byte[] before = body.getCodeBytes();
         if (before.length < 3 || before[0] != (byte) GetLocal0 || before[1] != (byte) PushScope ||
             body.exceptions.length != 0)
@@ -82,7 +86,7 @@ class NoticePatch {
         result.write(before, 2, before.length - 2);
         body.max_stack = Math.max(body.max_stack, 3);
         body.setCodeBytes(result.toByteArray());
-        System.out.println(ownerName + "." + methodName + " body=" + expectedBody +
+        System.out.println(ownerName + "." + methodName + " body=" + abc.findBodyIndex(method.method_info) +
                            " channel=" + channel + " inserted=" + prefix.size());
     }
 
@@ -102,12 +106,19 @@ class NoticePatch {
         if (abc.constants.getStringId("aolaHideNotice", false) > 0)
             throw new IllegalArgumentException("Input already contains a notice patch");
         save(abc, args[1]);
-        patch(abc, "MessageRandomShow", "initSystemdMsg", 13, "random");
-        patch(abc, "MessageRandomShow", "onSystemMsgComes", 15, "random");
-        patch(abc, "MessageSendService", "onHonorMsgDispatch", 63, "honor");
-        patch(abc, "MessageSendService", "onTitleHandle", 64, "title");
-        patch(abc, "MessageSendService", "onReturnBroadcast", 65, "broadcast");
-        patch(abc, "MessageSendService", "messageComing", 71, "coming");
+        var c = abc.constants;
+        int timer = c.getQnameId("TimerEvent", Namespace.KIND_PACKAGE, "flash.events", false);
+        int socket = c.getQnameId("SocketClientEvent", Namespace.KIND_PACKAGE, "mmo.framework.comm", false);
+        int title = c.getQnameId("TitleEvent", Namespace.KIND_PACKAGE, "mmo.interfaces.title", false);
+        int event = c.getQnameId("Event", Namespace.KIND_PACKAGE, "flash.events", false);
+        if (timer <= 0 || socket <= 0 || title <= 0 || event <= 0)
+            throw new IllegalArgumentException("Missing notice event type");
+        patch(abc, "MessageRandomShow", "initSystemdMsg", 0, "random");
+        patch(abc, "MessageRandomShow", "onSystemMsgComes", timer, "random");
+        patch(abc, "MessageSendService", "onHonorMsgDispatch", socket, "honor");
+        patch(abc, "MessageSendService", "onTitleHandle", title, "title");
+        patch(abc, "MessageSendService", "onReturnBroadcast", socket, "broadcast");
+        patch(abc, "MessageSendService", "messageComing", event, "coming");
         save(abc, args[2]);
     }
 }

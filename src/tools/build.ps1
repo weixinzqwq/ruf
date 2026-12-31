@@ -1,6 +1,6 @@
 param(
     [ValidateSet('optimization')][string]$Component='optimization',
-    [ValidateSet('metadata','check','test','build','swf-build','swf-test','swf-loopback','pet-switch-build','wx-build')][string]$Action='metadata',
+    [ValidateSet('metadata','check','test','build','swf-build','swf-test','swf-loopback','swf-runner','pet-switch-build','wx-build')][string]$Action='metadata',
     [string]$OutputDirectory='',
     [string]$RoundtripDirectory='',
     [switch]$ClosePhases,
@@ -146,7 +146,8 @@ try {
                 }
                 & "$taskRust\cargo.exe" test @taskCommon @taskNavigator aola_ -- --include-ignored --test-threads=1 | Out-Host
                 if ($LASTEXITCODE -ne 0) { throw 'SWF navigator regression failed.' }
-
+            }
+            { $_ -in @('swf-test','swf-runner') } {
                 # Cargo identifies the executable for this invocation among any older artifacts in deps.
                 $taskRunner=@(& "$taskRust\cargo.exe" test @taskCommon --release -p tests --test tests --no-run --message-format=json-render-diagnostics | ForEach-Object {
                     $message=ConvertFrom-Json -InputObject $_

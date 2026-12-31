@@ -1,5 +1,13 @@
 # 背包详情与SWF去重
 
+## 12 月 31 日背包周更兼容
+
+对照两份官方 `newpetpackage` 的 ABC，`2026122432763035` 的 `PetCard2.dispose()` 缺少父类清理，`2026123095735436` 已在方法开头调用 `super.dispose()`。原补丁要求方法内没有父类调用，因此新版在发布前报 `Unrecognized pet lifecycle layout: PetCard2`。
+
+[PetLifecyclePatch.backpack](../src/tools/swf-patches/PetLifecyclePatch.java) 对 `PetCard2`、`AstralSpirit`、`Inscription` 仍要求直接继承 `PetDetailBase`。缺少父类调用时沿用原插入逻辑。已有调用时，只接受无异常表、标准作用域开头、以当前实例无参调用父类 `dispose` 且全方法只有这一处父类调用的结构。两版实测补丁应用后，三个类各调用一次父类清理，新版 `PetCard2.dispose()` 的方法字节保持原样。[原始指令对照](../build/weekly-petcard/compare.txt) · [两版验证](../build/weekly-petcard/verification.txt)
+
+新版 `PetPackagePanel.setTabInfoVisible()` 在遍历前调用 `canShowPetCard2()` 并读取第三组标签。原离线探针删掉了这个方法且只有一组标签，导致官方原版先报 `#1069`。[测试类裁剪](../src/tools/swf-patches/harness/PetActiveTabProbeAccess.java)在存在此方法时保留入口，在隔离环境中模拟无卡片服务的返回值。[技能页探针](../src/tools/swf-patches/harness/PetActiveTabProbe.as)补齐标签组和对应的空页面数组。保留正式背包的卡片资格判断和测试的两种监听顺序、原预期输出。两版原件与各自补丁共四组均通过。另测重复调用、目标错误和参数数量错误均被拒绝。[切页指令](../build/weekly-petcard/tabs.txt) · [异常结构](../build/weekly-petcard/negative.txt)
+
 ## 12 月 13 日切宠实测
 
 [PID 28664 启动日志](../dist/aola-wx/aola-data/diagnostics/startup-1797133921472-28664.jsonl) 第 149 行命中 ToteBag 版本 `2026111247635694`，之后记录了 29 次 `backpack-close-gc`。从第 30 轮至第 205 轮共 49 份独立分组快照，`ToteBag_Code`、`ToteBag_MainPl`、`ToteBag_LineUpTipsView` 每组均为 1 份。上版 PID 9088 第 4 场后各 4 份，旧 PID 10384 第 20 场后各 20 份。
