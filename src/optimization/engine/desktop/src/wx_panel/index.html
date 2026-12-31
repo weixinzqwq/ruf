@@ -78,6 +78,14 @@ details>summary{color:var(--blue);font-size:13px;font-weight:600}
 .btn.danger:not(:disabled):hover{background:#952635}
 .btn[aria-pressed=true]:not(.danger){background:var(--wash);border-color:var(--blue);color:var(--blue)}
 .messages-pane{display:grid;gap:14px}
+.workshop-files{margin-top:8px}
+#workshop-status{min-height:1lh}
+#workshop-stop{min-width:65px}
+#workshop-steps:empty{display:none}
+.inline-field{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--sub);white-space:nowrap}
+.inline-field input{padding:4px 6px;min-height:32px}
+#workshop-rounds{width:68px}
+#workshop-interval{width:76px}
 #enemy-pets.enemy-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;align-items:stretch}
 .enemy-pet{display:flex;flex-direction:column;gap:5px;min-width:0;border:2px solid var(--line);border-radius:7px;padding:6px;background:#f9fbfe;font-size:11px;line-height:1.35}
 .enemy-pet.top-atk{border-color:#dc2626;background:#fff8f8}
@@ -254,7 +262,16 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;pa
   <article class="card"><h2>消息发包脚本</h2>
     <label class="field">文本序列<textarea id="workshop-text" rows="6" spellcheck="false" placeholder="#time = 0.5 | #wait"></textarea></label>
     <p class="hint">用 | 分隔指令。#send 发送消息，#time 等待指定秒数，#wait 等待战斗结束。</p>
-    <div class="row"><button class="btn primary" id="workshop-run" disabled>发送执行</button><button class="btn" id="workshop-validate" disabled>仅校验</button><button class="btn" id="workshop-stop" hidden>停止</button></div>
+    <div class="row">
+      <label class="inline-field">轮数<input id="workshop-rounds" type="number" min="1" max="10000" step="1" value="1" aria-label="发送轮数"></label>
+      <label class="inline-field">每轮间隔(秒)<input id="workshop-interval" type="number" min="0" step="0.1" value="0" aria-label="每轮间隔"></label>
+      <button class="btn primary" id="workshop-run" disabled>发送执行</button><button class="btn" id="workshop-validate" disabled>仅校验</button><button class="btn" id="workshop-stop" hidden>停止</button>
+    </div>
+    <div class="row workshop-files">
+      <input id="workshop-file" type="file" accept=".txt,text/plain" hidden>
+      <button class="btn" id="workshop-import" title="用 TXT 文件替换当前文本，不会自动发送">从文件导入</button>
+      <button class="btn" id="workshop-export" disabled>导出到文件</button>
+    </div>
     <p class="hint" role="status" id="workshop-status"></p><ol id="workshop-steps"></ol>
     <div id="own-bag-action" hidden><button class="btn" id="own-bag-read">在游戏中读取自己的背包</button>
     <p class="hint" id="own-bag-status" role="status"></p></div>
@@ -730,6 +747,8 @@ $("lineup-save").onclick=operation(()=>changeLineup("save",{name:$("lineup-name"
 $("lineup-restore").onclick=operation(()=>changeLineup("restore",{name:$("lineup-plans").value,section:$("lineup-section").value}));
 function workshopTextButtons() {
   const text=$("workshop-text"), editable=!text.disabled && text.value.length>0;
+  $("workshop-import").disabled=text.disabled;
+  $("workshop-export").disabled=!text.value.length;
   setButton("packet-clear-text",editable);
   setButton("workshop-run",editable && cap("workshop.start"),snapshot?.capabilities?.["workshop.start"]?.reason);
   setButton("workshop-validate",editable && cap("workshop.validate"));
@@ -740,6 +759,9 @@ function workshopButtons() {
     $("workshop-text").disabled=locked;
     updatePacketControls();
   } else workshopTextButtons();
+  $("workshop-rounds").disabled=locked;
+  $("workshop-interval").disabled=locked;
+  $("workshop-validate").hidden=running;
   $("workshop-stop").hidden=!running;
   setButton("workshop-stop",running && !workshopBusy && cap("workshop.stop"));
 }
@@ -747,43 +769,51 @@ function renderWorkshopSteps(steps) {
   const signature=JSON.stringify(steps);
   if(signature===workshopStepsSignature) return;
   workshopStepsSignature=signature;
-  const statuses={pending:"待执行",sent:"已发送",delaying:"等待延时",waiting:"等待战斗结束",done:"已完成",failed:"失败"};
   $("workshop-steps").replaceChildren(...steps.map(step=>{
     const row=document.createElement("li");
     const detail=step.kind==="wait" ? "等待退场" : step.kind==="delay" ? "等待 "+step.seconds+" 秒" :
       step.id+" / "+step.cmd+(step.fields==null ? "" : " · "+step.fields+" 个参数");
-    row.textContent=["第 "+step.line+" 行",detail,statuses[step.status],step.reason].filter(Boolean).join(" · ");
+    row.textContent="第 "+step.line+" 行 · "+detail;
     return row;
   }));
 }
 function showWorkshopStatus(status) {
   workshopState=status.state;
   const labels={running:"正在执行",finished:"执行完成",stopped:"已停止",failed:"执行失败"};
-  const waiting={delay:"等待延时",battle:"等待战斗结束"};
-  $("workshop-status").textContent=[waiting[status.waiting] || labels[status.state],
-    status.state==="running" && status.step ? "第 "+status.step+" 步" : "",
-    status.sent ? "已发送 "+status.sent+" 条" : "",status.reason].filter(Boolean).join(" · ");
-  renderWorkshopSteps(status.results || []);
+  const summary=[labels[status.state],status.rounds>1 ? "已完成 "+status.completedRounds+"/"+status.rounds+" 轮" : "",
+    status.reason].filter(Boolean).join(" · ");
+  if($("workshop-status").textContent!==summary) $("workshop-status").textContent=summary;
+  renderWorkshopSteps([]);
   workshopButtons();
 }
 function resetWorkshop() {
   ++workshopVersion; workshopBusy=false;
   showWorkshopStatus({state:"idle",results:[]});
 }
+function workshopSchedule() {
+  const roundsRaw=$("workshop-rounds").value.trim(), intervalRaw=$("workshop-interval").value.trim();
+  const rounds=roundsRaw==="" ? 1 : Number(roundsRaw);
+  const roundInterval=intervalRaw==="" ? 0 : Number(intervalRaw);
+  if(!Number.isInteger(rounds) || rounds<1 || rounds>10000) throw new Error("发送轮数须为 1 到 10000 的整数。");
+  if(!Number.isFinite(roundInterval) || roundInterval<0) throw new Error("每轮间隔须为不小于 0 的数字。");
+  return {rounds,roundInterval};
+}
 async function changeWorkshop(action) {
   if(workshopBusy) return;
   const version=++workshopVersion, text=$("workshop-text").value;
+  const schedule=action==="stop" ? null : workshopSchedule();
   if(action!=="stop") {
     clearOwnBagAction(); renderWorkshopSteps([]); $("workshop-status").textContent="";
   }
   workshopBusy=true; workshopButtons();
   try {
-    const result=await command("workshop."+action,action==="stop" ? {} : {text});
+    const result=await command("workshop."+action,action==="stop" ? {} : {text,...schedule});
     if(version!==workshopVersion) return;
     if(action!=="validate") {
       showWorkshopStatus(result);
     } else {
-      $("workshop-status").textContent="校验通过";
+      $("workshop-status").textContent=schedule.rounds>1 ?
+        `校验通过 · 共 ${schedule.rounds} 轮，每轮间隔 ${schedule.roundInterval} 秒` : "校验通过";
       renderWorkshopSteps(result.steps);
       if(result.canReadOwnBag && cap("workshop.readOwnBag")) {
         ownBagText=text; $("own-bag-action").hidden=false; $("own-bag-read").disabled=false;
@@ -814,6 +844,39 @@ async function readWorkshopStatus() {
 $("workshop-run").onclick=operation(()=>changeWorkshop("start"));
 $("workshop-validate").onclick=operation(()=>changeWorkshop("validate"));
 $("workshop-stop").onclick=operation(()=>changeWorkshop("stop"));
+$("workshop-import").onclick=()=>$("workshop-file").click();
+$("workshop-file").onchange=operation(async()=>{
+  const input=$("workshop-file"), file=input.files[0], editor=$("workshop-text");
+  input.value="";
+  if(!file || editor.disabled) return;
+  if(!/\.txt$/i.test(file.name)) throw new Error("请选择 TXT 文本文件。");
+  const before=editor.value, version=sessionVersion;
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  const encoding=bytes[0]===0xff && bytes[1]===0xfe ? "utf-16le" :
+    bytes[0]===0xfe && bytes[1]===0xff ? "utf-16be" : "utf-8";
+  let text;
+  try { text=new TextDecoder(encoding,{fatal:true}).decode(bytes); }
+  catch { text=new TextDecoder("gb18030",{fatal:true}).decode(bytes); }
+  if(text.includes("\0")) throw new Error("无法导入，请选择纯文本 TXT 文件。");
+  if(editor.disabled || version!==sessionVersion || editor.value!==before) return;
+  writeWorkshopText(text);
+  renderWorkshopSteps([]); $("workshop-status").textContent="";
+});
+$("workshop-export").onclick=operation(async()=>{
+  const text=$("workshop-text").value;
+  if(!text) return;
+  let handle;
+  try {
+    handle=await window.showSaveFilePicker({suggestedName:"发包脚本.txt",excludeAcceptAllOption:true,
+      types:[{description:"文本文件",accept:{"text/plain":[".txt"]}}]});
+  } catch(e) {
+    if(e.name==="AbortError") return;
+    throw e;
+  }
+  const writer=await handle.createWritable();
+  await writer.write(text);
+  await writer.close();
+});
 let gamePanelEntries=[], gamePanelsLoaded=false;
 function enteredGamePanel() {
   return {url:$("game-panel-url").value.trim(),cls:$("game-panel-cls").value.trim()};

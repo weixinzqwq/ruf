@@ -128,10 +128,41 @@ fn parse(payload: &Value) -> Result<Vec<Step>, String> {
     Ok(steps)
 }
 
+const MAX_ROUNDS: usize = 10_000;
+
+fn parse_schedule(payload: &Value) -> Result<(usize, Duration), String> {
+    let rounds = match payload.get("rounds") {
+        None | Some(Value::Null) => 1,
+        Some(value) => {
+            let count = value
+                .as_u64()
+                .ok_or("InvalidArguments: 发送轮数须为 1 到 10000 的整数")?;
+            let count = usize::try_from(count)
+                .ok()
+                .filter(|&n| (1..=MAX_ROUNDS).contains(&n))
+                .ok_or("InvalidArguments: 发送轮数须为 1 到 10000 的整数")?;
+            count
+        }
+    };
+    let interval = match payload.get("roundInterval") {
+        None | Some(Value::Null) => Duration::ZERO,
+        Some(value) => {
+            let seconds = value
+                .as_f64()
+                .filter(|s| s.is_finite() && *s >= 0.0)
+                .ok_or("InvalidArguments: 每轮间隔须为不小于 0 的有限秒数")?;
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|_| "InvalidArguments: 每轮间隔超出可用范围".to_owned())?
+        }
+    };
+    Ok((rounds, interval))
+}
+
 pub(crate) fn validate(payload: &Value) -> Result<Value, String> {
+    let (rounds, interval) = parse_schedule(payload)?;
     let steps: Vec<_> = parse(payload)?.iter().map(Step::summary).collect();
-    let own_bag = steps.len() == 1 && steps[0]["action"] == "readOwnBag";
-    Ok(json!({"steps":steps,"canReadOwnBag":own_bag}))
+    let own_bag = rounds == 1 && steps.len() == 1 && steps[0]["action"] == "readOwnBag";
+    Ok(json!({"steps":steps,"canReadOwnBag":own_bag,"rounds":rounds,"roundInterval":interval.as_secs_f64()}))
 }
 
 const SEND_INTERVAL: Duration = Duration::from_millis(200);
@@ -164,6 +195,10 @@ pub(crate) struct WorkshopRunner {
     steps: Vec<(Step, Progress)>,
     index: usize,
     sent: usize,
+    rounds: usize,
+    round: usize,
+    round_interval: Duration,
+    waiting_round: bool,
     next_at: Option<Instant>,
     send_after: Option<Instant>,
     reason: Option<String>,
@@ -178,6 +213,10 @@ impl WorkshopRunner {
         if self.state == RunState::Running {
             return Err("Busy: 有脚本正在执行".into());
         }
+        let (rounds, round_interval) = parse_schedule(payload)?;
+        if rounds > 1 && now.checked_add(round_interval).is_none() {
+            return Err("InvalidArguments: 每轮间隔超出可用范围".into());
+        }
         let steps = parse(payload)?;
         for step in &steps {
             if let Action::Delay(seconds) = step.action
@@ -190,6 +229,10 @@ impl WorkshopRunner {
         self.state = RunState::Running;
         self.index = 0;
         self.sent = 0;
+        self.rounds = rounds;
+        self.round = 1;
+        self.round_interval = round_interval;
+        self.waiting_round = false;
         self.next_at = Some(self.send_after.map_or(now, |deadline| deadline.max(now)));
         self.reason = None;
         Ok(self.status())
@@ -198,6 +241,7 @@ impl WorkshopRunner {
     pub(crate) fn stop(&mut self) -> Value {
         if self.state == RunState::Running {
             self.state = RunState::Stopped;
+            self.waiting_round = false;
             self.next_at = None;
         }
         self.status()
@@ -213,6 +257,16 @@ impl WorkshopRunner {
 
     pub(crate) fn tick(&mut self, now: Instant, in_battle: bool, send: impl FnOnce(&Value) -> Result<(), String>) {
         if self.state != RunState::Running || self.next_at.is_some_and(|deadline| now < deadline) {
+            return;
+        }
+        if self.waiting_round {
+            self.waiting_round = false;
+            self.round += 1;
+            self.index = 0;
+            for (_, progress) in &mut self.steps {
+                *progress = Progress::Pending;
+            }
+            self.next_at = Some(self.send_after.map_or(now, |deadline| deadline.max(now)));
             return;
         }
         let (step, progress) = &mut self.steps[self.index];
@@ -248,13 +302,32 @@ impl WorkshopRunner {
                 *progress = result;
                 self.index += 1;
                 if self.index == self.steps.len() {
-                    self.state = RunState::Finished;
-                    self.next_at = None;
+                    if self.round < self.rounds {
+                        if self.round_interval.is_zero() {
+                            self.round += 1;
+                            self.index = 0;
+                            for (_, step_progress) in &mut self.steps {
+                                *step_progress = Progress::Pending;
+                            }
+                            self.next_at = Some(self.send_after.map_or(now, |deadline| deadline.max(now)));
+                        } else if let Some(deadline) = now.checked_add(self.round_interval) {
+                            self.waiting_round = true;
+                            self.next_at = Some(self.send_after.map_or(deadline, |cool| cool.max(deadline)));
+                        } else {
+                            self.state = RunState::Failed;
+                            self.next_at = None;
+                            self.reason = Some("每轮间隔超出可用范围".into());
+                        }
+                    } else {
+                        self.state = RunState::Finished;
+                        self.next_at = None;
+                    }
                 }
             }
             Err(reason) => {
                 *progress = Progress::Failed;
                 self.state = RunState::Failed;
+                self.waiting_round = false;
                 self.next_at = None;
                 self.reason = Some(reason);
             }
@@ -271,16 +344,27 @@ impl WorkshopRunner {
             row
         }).collect();
         let waiting = if self.state == RunState::Running {
-            match self.steps.get(self.index).map(|(_, progress)| progress) {
-                Some(Progress::Delaying) => Some("delay"),
-                Some(Progress::Waiting) => Some("battle"),
-                _ => None,
+            if self.waiting_round {
+                Some("round")
+            } else {
+                match self.steps.get(self.index).map(|(_, progress)| progress) {
+                    Some(Progress::Delaying) => Some("delay"),
+                    Some(Progress::Waiting) => Some("battle"),
+                    _ => None,
+                }
             }
         } else {
             None
         };
-        json!({"state":self.state,"step":self.index+1,"sent":self.sent,"waiting":waiting,
-              "results":results,"reason":self.reason})
+        // During an interval (even if stopped there), the last step has already completed.
+        let completed = if self.index == self.steps.len() {
+            self.round
+        } else {
+            self.round.saturating_sub(1)
+        };
+        json!({"state":self.state,"step":self.index+1,"sent":self.sent,"round":self.round,"rounds":self.rounds,
+              "completedRounds":completed,
+              "waiting":waiting,"results":results,"reason":self.reason})
     }
 }
 
@@ -436,5 +520,71 @@ mod tests {
         assert!(error.contains("第 2 行"), "{error}");
         assert_eq!(runner.status()["state"], "idle");
         runner.tick(now, false, |_| panic!("sent despite invalid later step"));
+    }
+
+    #[test]
+    fn completed_rounds_exclude_partial_rounds_and_survive_stop() {
+        let now = Instant::now();
+        let mut runner = WorkshopRunner::default();
+        let mut script = json!({"text":"#wait | #wait","rounds":3,"roundInterval":1});
+        assert_eq!(runner.start(&script, now).unwrap()["completedRounds"], 0);
+        runner.tick(now, false, |_| unreachable!());
+        assert_eq!(runner.status()["completedRounds"], 0);
+        runner.tick(now, false, |_| unreachable!());
+        assert_eq!(runner.stop()["completedRounds"], 1);
+
+        script["roundInterval"] = json!(0);
+        runner.start(&script, now).unwrap();
+        for _ in 0..3 {
+            runner.tick(now, false, |_| unreachable!());
+        }
+        assert_eq!(runner.stop()["completedRounds"], 1);
+    }
+
+    #[test]
+    fn runner_repeats_multiple_rounds_with_round_interval() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let mut runner = WorkshopRunner::default();
+        let script = json!({
+            "text": r#"#send={"id":42,"cmd":"ping","param":{"i":1}}|"#,
+            "rounds": 3,
+            "roundInterval": 0.5
+        });
+        assert!(validate(&script).is_ok());
+        assert!(validate(&json!({"text": r#"#send={"id":42,"cmd":"ping","param":{}}|"#, "rounds": 0})).is_err());
+        assert!(validate(&json!({"text": r#"#send={"id":42,"cmd":"ping","param":{}}|"#, "roundInterval": -0.1})).is_err());
+
+        let status = runner.start(&script, now).unwrap();
+        assert_eq!(status["round"], 1);
+        assert_eq!(status["rounds"], 3);
+
+        let mut sent = 0;
+        runner.tick(now, false, |_| { sent += 1; Ok(()) });
+        assert_eq!(sent, 1);
+        assert_eq!(runner.status()["waiting"], "round");
+        assert_eq!(runner.next_wake(), Some(at(500)));
+
+        runner.tick(at(499), false, |_| panic!("sent before round interval"));
+        runner.tick(at(500), false, |_| panic!("should only transition round first"));
+        assert_eq!(runner.status()["round"], 2);
+        assert_eq!(runner.status()["completedRounds"], 1);
+        assert_eq!(runner.status()["waiting"], Value::Null);
+        runner.tick(at(500), false, |_| { sent += 1; Ok(()) });
+        assert_eq!(sent, 2);
+        assert_eq!(runner.status()["waiting"], "round");
+        assert_eq!(runner.next_wake(), Some(at(1000)));
+
+        runner.tick(at(1000), false, |_| panic!("should only transition round 3"));
+        assert_eq!(runner.status()["round"], 3);
+        runner.tick(at(1000), false, |_| { sent += 1; Ok(()) });
+        assert_eq!(sent, 3);
+        let final_status = runner.status();
+        assert_eq!(final_status["state"], "finished");
+        assert_eq!(final_status["sent"], 3);
+        assert_eq!(final_status["round"], 3);
+        assert_eq!(final_status["rounds"], 3);
+        assert_eq!(final_status["completedRounds"], 3);
+        assert_eq!(runner.next_wake(), None);
     }
 }

@@ -148,7 +148,9 @@ class Fixture:
             return {"steps": [{"line": 1, "kind": "delay", "seconds": 0.5}, {"line": 1, "kind": "wait"}]}
         if command == "workshop.start":
             assert args["text"] == WORKSHOP_TEXT
-            self.workshop = {"state": "running", "step": 2, "sent": 1, "waiting": "delay", "results": [
+            rounds = args.get("rounds", 1)
+            self.workshop = {"state": "running", "step": 2, "sent": 1, "round": 1, "rounds": rounds,
+                             "completedRounds": 0, "waiting": "delay", "results": [
                 {"line": 1, "kind": "message", "id": 1, "cmd": "fixtureCommand", "status": "sent"},
                 {"line": 1, "kind": "delay", "seconds": 0.5, "status": "delaying"},
                 {"line": 1, "kind": "wait", "status": "pending"},
@@ -340,6 +342,46 @@ def packets(page, fixture):
     expect(text).to_have_value("")
 
 
+def workshop_files(page, fixture):
+    editor = page.locator("#workshop-text")
+    load = page.locator("#workshop-import")
+    save = page.locator("#workshop-export")
+    run = page.locator("#workshop-run").bounding_box()
+    assert load.bounding_box()["y"] >= run["y"] + run["height"]
+    assert load.bounding_box()["y"] == save.bounding_box()["y"]
+    before = [call for call in fixture.calls if call[0].startswith("workshop.")]
+    editor.fill("")
+    expect(save).to_be_disabled()
+    content = '  #send={"id":1,"cmd":"中文","param":{}}|\n#wait  \n'
+    for encoding in ("utf-8-sig", "gbk", "utf-16"):
+        editor.fill("old")
+        with page.expect_file_chooser() as chosen:
+            load.click()
+        chosen.value.set_files({"name": "测试.TXT", "mimeType": "text/plain",
+                                "buffer": content.replace("\n", "\r\n").encode(encoding)})
+        expect(editor).to_have_value(content)
+    expect(page.locator("#workshop-steps")).to_be_empty()
+    expect(page.locator("#workshop-status")).to_be_empty()
+    page.evaluate("""() => {
+        window.showSaveFilePicker = async options => ({
+            createWritable: async () => ({
+                write: async text => window.saved = [options.suggestedName, text],
+                close: async () => window.saved.push("closed")
+            })
+        });
+    }""")
+    editor.fill(content + "  ")
+    save.click()
+    assert page.evaluate("window.saved") == ["发包脚本.txt", content + "  ", "closed"]
+    page.evaluate("""() => {window.showSaveFilePicker = async () => {throw new DOMException("", "AbortError")}}""")
+    save.click()
+    expect(page.locator("#notice")).to_be_hidden()
+    page.locator("#workshop-file").set_input_files({"name": "bad.txt", "mimeType": "text/plain", "buffer": b"x\0y"})
+    expect(page.locator("#notice")).to_contain_text("纯文本")
+    expect(editor).to_have_value(content + "  ")
+    assert [call for call in fixture.calls if call[0].startswith("workshop.")] == before
+
+
 def workshop(page, fixture):
     text = page.locator("#workshop-text")
     result = page.locator("#workshop-status")
@@ -362,15 +404,31 @@ def workshop(page, fixture):
       return window.fixturePosted === before;
     }""")
 
+    rounds = page.locator("#workshop-rounds")
+    interval = page.locator("#workshop-interval")
+    assert page.evaluate("""() => {
+      const r = document.getElementById('workshop-rounds').getBoundingClientRect();
+      const iv = document.getElementById('workshop-interval').getBoundingClientRect();
+      const btn = document.getElementById('workshop-run').getBoundingClientRect();
+      return r.right <= iv.left && iv.right <= btn.left;
+    }"""), "Rounds and interval inputs should be to the left of Send button"
+    rounds.fill("3")
+    interval.fill("1.5")
+
     before_panels = sum(command == "game.panels" for command, _, _ in fixture.calls)
     await_refresh = "async () => { await refresh(); await refresh(); }"
     page.evaluate(await_refresh)
     assert sum(command == "game.panels" for command, _, _ in fixture.calls) == before_panels
 
     run.click()
-    expect(result).to_contain_text("等待延时")
-    expect(steps).to_contain_text("fixtureCommand · 已发送")
+    expect(result).to_have_text("正在执行 · 已完成 0/3 轮")
+    expect(steps).to_be_empty()
+    expect(page.locator("#workshop-validate")).to_be_hidden()
+    expect(page.locator("#workshop-import")).to_be_disabled()
     expect(text).to_be_disabled()
+    expect(rounds).to_be_disabled()
+    expect(interval).to_be_disabled()
+    assert fixture.calls[-1][0] == "workshop.start" and fixture.calls[-1][1]["rounds"] == 3 and fixture.calls[-1][1]["roundInterval"] == 1.5
     expect(page.locator("#packet-clear-text")).to_be_disabled()
     page.evaluate("window.wxVisible(false)")
     page.wait_for_function("() => !busy && workshopStatusRequest === null")
@@ -378,29 +436,38 @@ def workshop(page, fixture):
     page.reload()
     page.locator("[data-tab=messages]").click()
     page.locator("#messages-tab-send").click()
-    expect(result).to_contain_text("等待延时")
+    expect(result).to_have_text("正在执行 · 已完成 0/3 轮")
     expect(text).to_be_disabled()
-    fixture.workshop.update(step=3, waiting="battle")
+    fixture.workshop.update(step=4, round=2, waiting="round", completedRounds=2)
+    expect(result).to_have_text("正在执行 · 已完成 2/3 轮")
+    fixture.workshop.update(step=3, round=3, waiting="battle")
     fixture.workshop["results"][1]["status"] = "done"
     fixture.workshop["results"][2]["status"] = "waiting"
-    expect(result).to_contain_text("等待战斗结束")
-    fixture.workshop.update(state="finished", step=4, waiting=None)
+    page.evaluate("async () => await readWorkshopStatus()")
+    expect(result).to_have_text("正在执行 · 已完成 2/3 轮")
+    expect(steps).to_be_empty()
+    fixture.workshop.update(state="finished", step=4, waiting=None, completedRounds=3)
     fixture.workshop["results"][2]["status"] = "done"
-    expect(result).to_contain_text("执行完成")
+    expect(result).to_have_text("执行完成 · 已完成 3/3 轮")
+    expect(steps).to_be_empty()
+    expect(page.locator("#workshop-validate")).to_be_visible()
+    expect(page.locator("#workshop-import")).to_be_enabled()
     expect(text).to_be_enabled()
+    expect(rounds).to_be_enabled()
+    expect(interval).to_be_enabled()
     before_status = sum(command == "workshop.status" for command, _, _ in fixture.calls)
     page.evaluate(await_refresh)
     assert sum(command == "workshop.status" for command, _, _ in fixture.calls) == before_status
 
     text.fill(WORKSHOP_TEXT)
     run.click()
-    expect(result).to_contain_text("等待延时")
+    expect(result).to_have_text("正在执行")
     stop.click()
-    expect(result).to_contain_text("已停止")
+    expect(result).to_have_text("已停止")
     expect(stop).to_be_hidden()
 
     run.click()
-    expect(result).to_contain_text("等待延时")
+    expect(result).to_have_text("正在执行")
     page.evaluate("window.holdNext = 'workshop.status'; window.heldReply = null")
     page.wait_for_function("() => typeof window.heldReply === 'function'")
     switch_session(page, fixture, "fixture-workshop-next")
@@ -868,6 +935,7 @@ def main():
         expect(page.locator("#workshop-status")).to_have_text("校验通过")
         expect(page.locator("#workshop-steps")).to_contain_text("等待 0.5 秒")
         expect(page.locator("#workshop-steps")).to_contain_text("等待退场")
+        workshop_files(page, fixture)
         expect(page.locator("#own-bag-action")).to_be_hidden()
         page.locator("#workshop-text").fill('#send={"id":13,"cmd":"1212","param":{}}|')
         page.locator("#workshop-validate").click()
