@@ -1,4 +1,4 @@
-//! Verified external replacements for the five versioned Aola main movies.
+//! Verified external replacements for versioned Aola movies.
 use super::{aola_display_patch, aola_game_ui, fetch};
 use ruffle_core::backend::navigator::{NavigationMethod, Request, SuccessResponse};
 use ruffle_core::wx_observer::{
@@ -30,10 +30,11 @@ enum Resource {
     Notice,
     Control,
     Start,
+    TraitUpgrade,
 }
 
 impl Resource {
-    const ALL: [Self; 5] = [Self::Battle, Self::Backpack, Self::Notice, Self::Control, Self::Start];
+    const ALL: [Self; 6] = [Self::Battle, Self::Backpack, Self::Notice, Self::Control, Self::Start, Self::TraitUpgrade];
 
     fn name(self) -> &'static str {
         match self {
@@ -42,6 +43,7 @@ impl Resource {
             Self::Notice => "notice",
             Self::Control => "control",
             Self::Start => "start",
+            Self::TraitUpgrade => "traitUpgrade",
         }
     }
 
@@ -52,6 +54,7 @@ impl Resource {
             Self::Notice => "/play/messagesend/messagesendservice",
             Self::Control => "/play/control/controlv2",
             Self::Start => "/play/start",
+            Self::TraitUpgrade => "/play/pet/petcard2/petcard2levelup",
         }
     }
 
@@ -64,6 +67,7 @@ impl Resource {
             Self::Control => &[b"aola.tools.WxGameUiDomain\0"],
             Self::Start => &[b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend", b"onAolaNavigate"],
             Self::Notice => &[],
+            Self::TraitUpgrade => &[b"WxTraitMaterials", b"wxSelectMaterials"],
         }
     }
 
@@ -424,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn only_five_exact_official_complete_gets_qualify() {
+    fn only_exact_official_complete_gets_qualify() {
         for resource in Resource::ALL {
             let (get, url) = request(resource, "261127000000000");
             assert_eq!(Resource::requested(&get, &url), Some((resource, "261127000000000")));
@@ -505,7 +509,7 @@ mod tests {
         let original = movie(1);
         let candidate = movie(2);
         let file = "old-panel.fws.swf";
-        for resource in [Resource::Battle, Resource::Backpack, Resource::Control, Resource::Start] {
+        for resource in [Resource::Battle, Resource::Backpack, Resource::Control, Resource::Start, Resource::TraitUpgrade] {
             let patches = write_manifest(data.path(), &[
                 entry(resource, "261127000000000", file, &original, &candidate),
             ]);

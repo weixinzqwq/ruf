@@ -32,6 +32,7 @@ RESOURCES = {
     "battle": "pet/petfightnew",
     "backpack": "pet/newpetpackage",
     "notice": "messagesend/messagesendservice",
+    "traitUpgrade": "pet/petcard2/petcard2levelup",
     "control": "control/controlv2",
     "start": "start",
 }
@@ -52,6 +53,7 @@ PATCH_MARKERS = {
                  b"aolaPendingDetailPaint", b"aolaFlushDetection", b"aolaLoadTote"),
     "start": (b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend", b"onAolaNavigate"),
     "control": (b"aola.tools.WxGameUiDomain\0",),
+    "traitUpgrade": (b"WxTraitMaterials", b"wxSelectMaterials"),
 }
 
 
@@ -332,6 +334,8 @@ def build_candidate(resource, official, work):
         script, output = "patch_wx_backpack.py", "swf-backpack/weekly-wx.swf"
     elif resource == "notice":
         script, output = "patch_notice.py", "swf-notice/messagesendservice-notice.swf"
+    elif resource == "traitUpgrade":
+        script, output = "patch_trait_upgrade.py", "trait-upgrade.fws.swf"
     else:
         out = work / "patch"
         run_script("patch", "wx_game_ui.py",
@@ -347,6 +351,7 @@ REGRESSIONS = {
                 "test_wx_battle_background.py", "test_wx_battle_auto.py", "test_battle_pet_cleanup.py"),
     "backpack": ("test_wx_backpack.py", "test_wx_lineup.py"),
     "notice": ("test_notice_patch.py",),
+    "traitUpgrade": ("test_trait_upgrade.py",),
 }
 
 

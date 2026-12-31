@@ -834,6 +834,9 @@ def main():
         fixture.patch_mismatches = [{"resource": "battle", "officialVersion": "261127000000000",
                                      "localVersion": "261112849126071"}]
         expect(patch_note).to_contain_text("检测到官方 petfightnew 已更新至 261127000000000")
+        fixture.patch_mismatches = [{"resource": "traitUpgrade", "officialVersion": "20261231001",
+                                     "localVersion": "20261230001"}]
+        expect(patch_note).to_contain_text("检测到官方 petcard2levelup 已更新至 20261231001")
         expect(patch_note).to_contain_text("sync-weekly-swfs.ps1")
         fixture.patch_mismatches = []
         expect(patch_note).to_be_hidden()

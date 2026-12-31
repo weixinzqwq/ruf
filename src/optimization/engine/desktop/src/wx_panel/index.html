@@ -448,7 +448,7 @@ function showOverview() {
   statusState("play-state",s.hasMovie ? (s.playing ? "正在播放" : "已暂停") : "等待游戏加载",s.hasMovie && s.playing);
   $("play").textContent=s.hasMovie && !s.playing ? "继续播放" : "暂停播放";
   setButton("play",s.hasMovie && cap(playCommand),s.capabilities?.[playCommand]?.reason);
-  const resources={battle:"petfightnew",backpack:"newpetpackage",notice:"messagesendservice",control:"controlv2",start:"start"};
+  const resources={battle:"petfightnew",backpack:"newpetpackage",notice:"messagesendservice",control:"controlv2",start:"start",traitUpgrade:"petcard2levelup"};
   const patchNote=$("patch-version-note");
   const mismatches=Array.isArray(s.patchVersionMismatches) ? s.patchVersionMismatches : [];
   const message=mismatches.filter(item=>Object.hasOwn(resources,item.resource)).map(item=>
