@@ -71,7 +71,7 @@ pub fn compare_patch_versions(left: &str, right: &str) -> VersionOrdering {
 }
 
 pub fn observe_patch_version_mismatch(resource: &str, official_version: &str, local_version: Option<&str>) {
-    if !matches!(resource, "battle" | "backpack" | "notice" | "control" | "start" | "traitUpgrade")
+    if !matches!(resource, "battle" | "backpack" | "notice" | "control" | "start" | "traitUpgrade" | "traitBag")
         || official_version.is_empty() || !official_version.bytes().all(|byte| byte.is_ascii_digit())
     {
         return;
@@ -112,12 +112,14 @@ mod tests {
     use super::compare_patch_versions;
 
     #[test]
-    fn trait_upgrade_reports_newer_official_version_until_covered() {
-        let pending = || super::patch_version_mismatches().iter().any(|m| m.resource == "traitUpgrade");
-        super::observe_patch_version_mismatch("traitUpgrade", "20261231001", Some("20261230001"));
-        assert!(pending());
-        super::clear_patch_version_mismatch("traitUpgrade", "20261231001");
-        assert!(!pending());
+    fn trait_panels_report_newer_official_version_until_covered() {
+        for resource in ["traitUpgrade", "traitBag"] {
+            let pending = || super::patch_version_mismatches().iter().any(|m| m.resource == resource);
+            super::observe_patch_version_mismatch(resource, "20261231001", Some("20261230001"));
+            assert!(pending());
+            super::clear_patch_version_mismatch(resource, "20261231001");
+            assert!(!pending());
+        }
     }
 
     #[test]

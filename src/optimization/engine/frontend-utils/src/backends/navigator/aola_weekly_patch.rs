@@ -31,10 +31,11 @@ enum Resource {
     Control,
     Start,
     TraitUpgrade,
+    TraitBag,
 }
 
 impl Resource {
-    const ALL: [Self; 6] = [Self::Battle, Self::Backpack, Self::Notice, Self::Control, Self::Start, Self::TraitUpgrade];
+    const ALL: [Self; 7] = [Self::Battle, Self::Backpack, Self::Notice, Self::Control, Self::Start, Self::TraitUpgrade, Self::TraitBag];
 
     fn name(self) -> &'static str {
         match self {
@@ -44,6 +45,7 @@ impl Resource {
             Self::Control => "control",
             Self::Start => "start",
             Self::TraitUpgrade => "traitUpgrade",
+            Self::TraitBag => "traitBag",
         }
     }
 
@@ -55,6 +57,7 @@ impl Resource {
             Self::Control => "/play/control/controlv2",
             Self::Start => "/play/start",
             Self::TraitUpgrade => "/play/pet/petcard2/petcard2levelup",
+            Self::TraitBag => "/play/petcardpanel/petcard2package",
         }
     }
 
@@ -68,6 +71,7 @@ impl Resource {
             Self::Start => &[b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend", b"onAolaNavigate"],
             Self::Notice => &[],
             Self::TraitUpgrade => &[b"WxTraitMaterials", b"wxSelectMaterials"],
+            Self::TraitBag => &[b"mmo.pet.petcard2package.Petcard2Package\0", b"s59\0"],
         }
     }
 
@@ -509,7 +513,7 @@ mod tests {
         let original = movie(1);
         let candidate = movie(2);
         let file = "old-panel.fws.swf";
-        for resource in [Resource::Battle, Resource::Backpack, Resource::Control, Resource::Start, Resource::TraitUpgrade] {
+        for resource in [Resource::Battle, Resource::Backpack, Resource::Control, Resource::Start, Resource::TraitUpgrade, Resource::TraitBag] {
             let patches = write_manifest(data.path(), &[
                 entry(resource, "261127000000000", file, &original, &candidate),
             ]);
