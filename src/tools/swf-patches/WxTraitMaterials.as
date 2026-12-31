@@ -45,12 +45,13 @@ package aola.tools {
             var button:WxTraitMaterials = host.getChildByName(KEY) as WxTraitMaterials;
             if (!button) {
                 button = new WxTraitMaterials(chooseAction);
-                button.x = Math.round(anchor.getBounds(host).right - 130);
-                button.y = Math.round(anchor.getBounds(host).bottom + 6);
+                button.x = 690;
+                button.y = 362;
                 host.addChild(button);
-                button.priority.x = Math.round(anchor.getBounds(host).left - 122);
+                button.priority.x = 634;
                 button.priority.y = Math.round(anchor.getBounds(host).top);
                 host.addChild(button.priority);
+                host.setChildIndex(host.getChildByName("cb"), host.numChildren - 1);
             }
             button.count.text = "跨页选材 · " + selected.length + "张";
             button.mode.text = button.traitsFirst ? "特性优先" : "能量果优先";

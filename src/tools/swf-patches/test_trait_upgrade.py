@@ -44,7 +44,8 @@ if __name__ == "__main__":
         parser.add_argument("--" + flag, type=Path, required=True)
     args = parser.parse_args()
     run_probe(args.candidate.resolve(), args.runner.resolve(), args.work.resolve(), "trait_upgrade", "WxTraitProbe",
-              "switch true true 能量果优先\nlayout true true\noriginal 480\nfiltered 1\n"
-              "full 100 false false 20\nagain 100\ntraits 特性优先 160 跨页选材 · 2张\n"
-              "repeat 160\nfallback 1780\nfruit 能量果优先 20\nconfirm overflow 2\n"
-              "all 1780\ndisposed 1780\n")
+              "switch true true 能量果优先\nlayout true true true\ngrid true 2 60 62\n"
+              "next 4 63 80\nback true\noriginal 480\npage only 5200 true false\nother page false\nfiltered 1 1 1\n"
+              "full 100 false false 60\nselected fruit true\nagain 100\ntraits 特性优先 160 跨页选材 · 2张\n"
+              "repeat 160\nfallback 4980\nfruit 能量果优先 20\nconfirm overflow 2\n"
+              "all 4980\ndisposed 4980\n")

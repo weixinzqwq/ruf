@@ -5,6 +5,7 @@ package {
     import mmo.common.eventdispatcher.CommonEvent;
     import mmo.interfaces.ServiceContainer;
     import mmo.interfaces.material.petcard2.UserPetCard2;
+    import mmo.interfaces.uicomponent.UseNumericComponent;
     public class WxTraitProbe extends MovieClip {
         public function WxTraitProbe() {
             var panelClass:Class = getDefinitionByName("mmo.petcard2levelup.Petcard2LevelupMain") as Class;
@@ -14,23 +15,50 @@ package {
             service.add(3,7,1680);
             service.add(4,3,80,1);
             service.add(5,4,160);
-            for (var i:int=6; i<=25; i++) service.add(i,3,80);
-            service.add(26,6,20);
+            for (var i:int=6; i<=65; i++) service.add(i,3,80);
+            service.add(66,6,20);
             var panel:Object = new panelClass();
             panel.showPanelByData(1);
             var btn:Object = panel.getChildByName("wxTraitMaterials");
             var priority:Object = panel.getChildByName("wxTraitPriority");
             var bounds:Object = priority.getBounds(panel);
-            trace("switch",bounds.left > panel.usenum.getBounds(panel).right,
+            trace("switch",bounds.top > panel.usenum.getBounds(panel).bottom,
                   bounds.right < panel.btngsa.getBounds(panel).left,priority.getChildAt(0).text);
-            trace("layout",btn.y > panel.btngsa.getBounds(panel).bottom,btn.x > panel.btncancel.getBounds(panel).right);
+            trace("layout",btn.y > panel.btngsa.getBounds(panel).bottom,
+                  btn.getBounds(panel).bottom < panel.btnok.getBounds(panel).top,
+                  panel.getChildIndex(panel.cb) > panel.getChildIndex(priority));
+            var pages:Object = UseNumericComponent.current;
+            var aligned:Boolean = true;
+            for (i=0; i<60; i++) {
+                var slot:Object = panel["c_"+i], cell:Object = panel.c.getChildAt(i);
+                if (slot.x!=cell.x || slot.y!=cell.y || slot.x!=panel["c_"+(i%10)].x ||
+                    slot.y!=panel["c_"+(10*int(i/10))].y || slot.x>565 || slot.y>480) aligned=false;
+                if (i%10 && slot.x-panel["c_"+(i-1)].x < 50) aligned=false;
+                if (i>=10 && slot.y-panel["c_"+(i-10)].y < 77) aligned=false;
+            }
+            trace("grid",aligned,pages.max,panel.c.numChildren,cell.upc2.serial);
+            cell.mcselect.dispatchEvent(new MouseEvent("click"));
+            pages.changeValue(2);
+            trace("next",panel.c.numChildren,panel.c.getChildAt(0).upc2.serial,panel.txtabsorbedexp.text);
+            pages.changeValue(1);
+            trace("back",panel.c.getChildAt(59).isSelected);
+            panel.cb.dispatchEvent(new CommonEvent("mmo.petcard2levelup.component.ComboBox:EVENT_LEVEL_CHANGE",0));
             panel.btngsa.dispatchEvent(new MouseEvent("click"));
             trace("original",panel.txtabsorbedexp.text);
+            service.items[1].petcard2Material.fullELevelExperience = 10000;
+            panel.cb.dispatchEvent(new CommonEvent("mmo.petcard2levelup.component.ComboBox:EVENT_LEVEL_CHANGE",0));
+            panel.btngsa.dispatchEvent(new MouseEvent("click"));
+            trace("page only",panel.txtabsorbedexp.text,panel.c.getChildAt(59).isSelected,panel.c.getChildAt(1).isSelected);
+            pages.changeValue(2);
+            trace("other page",panel.c.getChildAt(0).isSelected);
+            service.items[1].petcard2Material.fullELevelExperience = 100;
             panel.cb.dispatchEvent(new CommonEvent("mmo.petcard2levelup.component.ComboBox:EVENT_LEVEL_CHANGE",7));
-            trace("filtered",panel.c.numChildren);
+            trace("filtered",panel.c.numChildren,pages.value,pages.max);
             function click():void { btn.dispatchEvent(new MouseEvent("click")); }
             click();
             trace("full",panel.txtabsorbedexp.text,panel.c.getChildAt(0).isSelected,panel.c.getChildAt(1).isSelected,panel.c.numChildren);
+            pages.changeValue(2);
+            trace("selected fruit",panel.c.getChildAt(3).isSelected);
             click();
             trace("again",panel.txtabsorbedexp.text);
             function toggle():void { priority.dispatchEvent(new MouseEvent("click")); }
@@ -38,7 +66,7 @@ package {
             trace("traits",priority.getChildAt(0).text,panel.txtabsorbedexp.text,btn.getChildAt(0).text);
             click();
             trace("repeat",panel.txtabsorbedexp.text);
-            service.items[1].petcard2Material.fullELevelExperience = 1770;
+            service.items[1].petcard2Material.fullELevelExperience = 4970;
             click();
             trace("fallback",panel.txtabsorbedexp.text);
             service.items[1].petcard2Material.fullELevelExperience = 18;
@@ -118,10 +146,11 @@ package mmo.interfaces.uicomponent {
         public function UIComponentEvent() {super("update");}
     }
     public class UseNumericComponent extends EventDispatcher {
-        public var value:int=1;
-        public function registerComponent(c:Object):void {}
-        public function setLimit(a:int,b:int):void {}
-        public function changeValue(v:int):void {value=v;}
+        public static var current:UseNumericComponent;
+        public var value:int=1, max:int;
+        public function registerComponent(c:Object):void {current=this;}
+        public function setLimit(a:int,b:int):void {max=b;}
+        public function changeValue(v:int):void {value=v;dispatchEvent(new UIComponentEvent());}
         public function dispose():void {}
     }
 }

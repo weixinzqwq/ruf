@@ -1,5 +1,11 @@
 # 背包详情与SWF去重
 
+## 特性升级每页六十格
+
+12 月 31 日将 `Petcard2LevelupMain` 从 10 列 × 2 行扩为 10 列 × 6 行，保留原格子大小。面板使用 `AlignType.NONE`，按 960 × 560 舞台定位。[WxTraitPatch.java](../src/tools/swf-patches/WxTraitPatch.java)同步修改 `ppage` 常量、类初始化赋值、`cellPlaces` 和时间轴的 `c_0` 至 `c_59`。等级与名称底板单独分层，避免遮住页码。右侧集中显示目标、经验和操作按钮，筛选菜单展开时覆盖优先级按钮。
+
+[离线测试](../src/tools/swf-patches/harness/WxTraitProbe.as)用 64 件可用材料核对 60 + 4 分页、末格勾选与翻页回显、全选本页、筛选后回到首页、跨页选果、切换优先级、满级停止和溢出确认。「跨页选材」跳过紫色和金色，原版「全选本页」仍可选中紫色。[Ruffle 离线预览](../build/trait-up-grid-20261231/preview2.png)用编号代替材料图标，未登录实服或吞噬材料。
+
 ## 特性背包每页六十格
 
 「进阶培养 → 特性 → 特性背包」由 `PetCard2Panel.onClickPC2P` 经 `IPetcard2PackageService.showPanel` 打开 `mmo.pet.petcard2package.Petcard2Package`。本周原件版本为 `2026123095735436`。原版 4 列 × 3 行，`PageComponent` 和格子初始化都读取 `perPage`。仅改默认常量会被类初始化器重新赋为 12。

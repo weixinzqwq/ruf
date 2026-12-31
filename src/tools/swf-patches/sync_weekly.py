@@ -54,7 +54,7 @@ PATCH_MARKERS = {
                  b"aolaPendingDetailPaint", b"aolaFlushDetection", b"aolaLoadTote"),
     "start": (b"aola.tools.WxGameUi\0", b"onAolaWorkshopReady", b"onAolaWorkshopSend", b"onAolaNavigate"),
     "control": (b"aola.tools.WxGameUiDomain\0",),
-    "traitUpgrade": (b"WxTraitMaterials", b"wxSelectMaterials", b"wxTraitPriority"),
+    "traitUpgrade": (b"WxTraitMaterials", b"wxSelectMaterials", b"wxTraitPriority", b"c_59\0"),
     "traitBag": (b"mmo.pet.petcard2package.Petcard2Package\0", b"s59\0"),
 }
 

@@ -20,8 +20,12 @@ def build(source, work):
     helper = compile_script(work, "WxTraitMaterials")
     tag = struct.pack("<HI", (82 << 6) | 63, len(helper)) + helper
     body = patched[8:]
+    panel = (work / "panel.bin").read_bytes()
+    (pos, raw), = [(pos, raw) for kind, pos, data, raw in iter_tags(body)
+                   if kind == 39 and data[:2] == panel[:2]]
+    body = body[:pos] + struct.pack("<HI", (39 << 6) | 63, len(panel)) + panel + body[pos + len(raw):]
     offset, = [pos for kind, pos, _, _ in iter_tags(body) if kind == 82]
-    out = patched[:4] + struct.pack("<I", len(patched) + len(tag)) + body[:offset] + tag + body[offset:]
+    out = patched[:4] + struct.pack("<I", 8 + len(body) + len(tag)) + body[:offset] + tag + body[offset:]
     (work / "trait-upgrade.fws.swf").write_bytes(out)
 
 
